@@ -5823,6 +5823,13 @@ and the composites (this effect's apply, the fog composite, AmbientLight's) mult
   shadow and the shade matches the cascade shadows next to it; deep shade is a little darker, with less detail (sky light only, as in
   the cascades' shade). Luma within 1-1.5 of the old way. Cost (one run, Deferred 1/0/1 holds of 1200 frames, slow-clock bench GPU):
   Deferred sun +0.010 ms, first-person run +0.000, SunFar -0.001, frame total no change beyond noise. Log gate: no new lines.
+- Far land fix (2026-11-29, owner: the shadows 'cut off' from far away): the G-buffer's distance (COLOR3 b) is a half float, which ends
+  at 65504 units; land past that (a high camera) stored it saturated, DeferredSun.comp rebuilt the point short of the land, in the air, and
+  the land's shadow there read lit (the debug view, which SunFar draws from the exact depth, showed it). Now the exact depth is used where
+  the stored distance is 65000 or more. Proven (bench, Bend SSS off, 07:00, 16000/30000/60000 up): before, nothing shadowed past that
+  distance (60000 up: none at all); after, shadow to the horizon; with the mountain shadows off the picture is unchanged (0.1-0.2% of pixels,
+  noise). The old SunFar composite, by its own design, leaves out land the game's fog covers: from 8000+ up it showed no mountain shadow
+  (only Deferred false and forward-drawn things use it now). Believed, not checked: other readers of COLOR3 b far away.
 
 ## ShadowsInteriors
 

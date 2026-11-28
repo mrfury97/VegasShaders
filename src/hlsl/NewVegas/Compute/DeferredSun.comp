@@ -930,9 +930,13 @@ void main() {
     }
 
     float viewZ = storedZ;
+    // UNOFFICIAL 2026-11-29 (owner: mountain shadows "cut off" from far away): the G-buffer's distance is a half float, which ends at 65504
+    // units; the far land past that (a high camera, DeferredDistant) stored it saturated, so the point was rebuilt short of the land, in
+    // the air, and the land's shadow there read lit. Past that the exact depth is the only distance there is.
+    const bool storedSaturated = !(normals.b < 65000.0);
     if (cb.dsCtrl.y > 0.5) {
         const float linearZ = HasFlag(kFlagDepthIsLinear) ? rawDepth : DDViewZ(rawDepth, cb.dd[2].w, cb.dd[4].w);
-        if (!HasFlag(kFlagDepthAgree) || abs(linearZ - storedZ) <= storedZ * (1.0 / 512.0) + 0.5) {
+        if (storedSaturated || !HasFlag(kFlagDepthAgree) || abs(linearZ - storedZ) <= storedZ * (1.0 / 512.0) + 0.5) {
             viewZ = linearZ;
         }
     }
