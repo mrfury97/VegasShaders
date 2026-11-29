@@ -18,6 +18,7 @@
 #include "PointShadowForward.h"
 #include "DeferredLamps.h"	// UNOFFICIAL 2026-10-31 DeferredLamps (the deferred records)
 #include "DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth
+#include "Occlusion.h"	// UNOFFICIAL 2026-11-29 Occlusion: the grid pass
 #include "DeferredSun.h"	// UNOFFICIAL 2026-11-14 DeferredSun
 #include "LightFreeRecords.h"	// UNOFFICIAL 2026-11-14 full deferred renderer phase 0 (the lighting-free records)
 #include "DeferredRenderer.h"	// UNOFFICIAL 2026-11-14 full deferred renderer phase 2
@@ -250,6 +251,7 @@ void ShaderManager::Initialize() {
 	sm->RegisterConstant("TESR_DeferredDepthFrame", DeferredDepth::Frame);	// UNOFFICIAL 2026-11-14 DeferredDepth (Includes/DeferredDepth.hlsl)
 	sm->InitializeConstants();
 	DeferredDepth::LoadShaders();	// UNOFFICIAL 2026-11-14 DeferredDepth: its linear pass and the probe, at startup (nothing when off)
+	if (Occlusion::GridSurface[0]) Occlusion::LoadShaders();	// UNOFFICIAL 2026-11-29 Occlusion: the grid pass
 	DeferredSun::LoadShaders();	// UNOFFICIAL 2026-11-14 DeferredSun: the sun pass, at startup (only with the lighting-free records)
 	DeferredFirstPerson::Load();	// UNOFFICIAL 2026-11-15 DeferredFirstPerson / GearWeather: their passes, at startup (nothing when off)
 	WorldSurface::Load();	// UNOFFICIAL 2026-11-24 WorldSurface: world-space surface detail & weathering pass

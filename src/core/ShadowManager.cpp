@@ -2,6 +2,7 @@
 #include "ClothWind.h"	// UNOFFICIAL 2026-11-21: sync c248 tracking across ViewModelShadowMap constant restore
 #include "SunFadeDeferred.h"	// UNOFFICIAL 2026-11-21: static/dynamic split during DeferredFade
 #include "ShadowFaceCull.h"
+#include "Occlusion.h"	// UNOFFICIAL 2026-11-29 Occlusion: the grid prepared before the shadow maps
 #include "PortalVisibility.h"	// UNOFFICIAL 2026-11-24: skip occluded-room refs in interior reflections and spot/fallback shadows
 #include "../effects/Puddles/PuddleMap.h"	// 2026-11-12 Puddles map mode
 #include "PointShadowSchedule.h"
@@ -2048,6 +2049,9 @@ static bool DrawSunLayer(IDirect3DDevice9* Device, ShadowsExteriorEffect* Shadow
 }
 
 void ShadowManager::RenderShadowMaps() {
+	// UNOFFICIAL 2026-11-29 Occlusion (core/Occlusion.h): the newest occluder grid moved to this frame's camera, before any shadow map (their
+	// casters are tested against it); the main view's gathering reuses it.
+	if (WorldSceneGraph && WorldSceneGraph->camera) Occlusion::BeginMain(WorldSceneGraph->camera);
 	// UNOFFICIAL 2026-11-04: the Pip-Boy fit's object is the last first-person draw's, last frame's by now and maybe gone (a load, a weapon switch):
 	// ClothWind's partition draws in the shadow passes read it (crashed in PipboyFit::ForPartition, right after a load). Off for them.
 	PipboyFit::Active = nullptr;
@@ -2570,12 +2574,13 @@ void ShadowManager::RenderShadowMaps() {
 				{
 					const ShadowsExteriorEffect::ShadowMapStruct& maps = fx->Settings.ShadowMaps;
 					const unsigned walked = updatedCascades & ~layeredCascades & ~flatCascades;
-					SunCastView = SunCastAny = 0;
+					SunCastView = SunCastAny = SunCastFresh = 0;
 					for (int c = 0; c < 4; c++) {
 						SunCoveringCount[c] = 0;
 						if (captureStaticOld) continue;	// 360-degree unculled static snapshot so turning the camera during fade never reveals culled shadows
 						const unsigned bit = 1u << c;
 						if (!(walked & bit) || !(freshCascades & bit)) continue;
+						SunCastFresh |= bit;	// UNOFFICIAL 2026-11-29 Occlusion
 						SunCastSphere[c] = fx->ShadowMaps[c].ShadowMapCascadeCenterRadius;
 						if (maps.CasterCulling && fx->ShadowMaps[c].CasterPlanesValid) SunCastView |= bit;
 						if (maps.SkipCoveredCasters)
@@ -2592,7 +2597,7 @@ void ShadowManager::RenderShadowMaps() {
 					SunCastDir = -SunCastDir;
 				}
 				WalkSunCascades(updatedCascades & ~layeredCascades & ~flatCascades);
-				SunCastView = SunCastAny = 0;
+				SunCastView = SunCastAny = SunCastFresh = 0;
 				{	// UNOFFICIAL 2026-11-04 CasterCulling: what it left out, every 1800 walks
 					static unsigned walks = 0;
 					if (++walks >= 1800) {

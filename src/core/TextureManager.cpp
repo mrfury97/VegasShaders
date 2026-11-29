@@ -7,6 +7,7 @@
 #include "BackDepth.h"	// UNOFFICIAL 2026-10-31 BackDepth
 #include "RenderRect.h"	// UNOFFICIAL 2026-11-12 (memleak) idle targets: ForgetSurface
 #include "DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth
+#include "Occlusion.h"	// UNOFFICIAL 2026-11-29 Occlusion: the occluder grid and its copies
 #include "ScreenSpaceShadows.h"	// UNOFFICIAL 2026-11-26 Screen-Space Shadows (Bottled Shaders port): their mask
 
 namespace {
@@ -92,6 +93,8 @@ void TextureManager::Initialize() {
 		}
 	}
 	// UNOFFICIAL 2026-11-26 Screen-Space Shadows (core/ScreenSpaceShadows.h, the Bottled Shaders port): their mask, when on and the depth copy exists
+	// UNOFFICIAL 2026-11-29 Occlusion (core/Occlusion.h): the occluder grid, made from the depth copy's view z
+	if (DeferredDepth::Texture && DeferredDepth::LinearSurface) Occlusion::MakeTextures(dev, screenW, screenH);
 	ScreenSpaceShadows::MakeTextures(mgr, screenW, screenH);
 	ScreenSpaceShadows::Lamps::MakeTextures(mgr, screenW, screenH);	// UNOFFICIAL 2026-11-27 the lamps' mask (core/LampScreenShadows.h)
 
