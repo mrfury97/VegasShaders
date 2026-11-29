@@ -5456,6 +5456,8 @@ dark rooms brightening with CubeStrength, or the cube lagging when you turn.
 
 Scope: this spec covers the final apply pass only, the one that multiplies the scene by the sun-shadow term. The sun cascade maps, the contact-shadow march and the point-light passes are producers that write into the buffer this pass reads. They are described only as far as this pass depends on them. Their own specs are separate.
 
+Producer note (2026-11-30): with `[Main.Main.Performance] Occlusion` on, the sun cascades drawn fresh this frame leave out a caster that the main view already hides when the volume its shadow sweeps (along the sun, as far as `CasterCulling`'s sweep) is hidden too: its shadow could only land on hidden ground (`ShadowManager::SunOcclusionMask`, `core/Occlusion.h`; [DESIGN.md "Occlusion culling"](DESIGN.md#occlusion-culling)). Kept cascades and the static snapshot are never touched.
+
 ### 1. Purpose
 
 Outdoors, the sun's shadow term is stored in a screen-sized shadow buffer, one value per pixel. This pass reads the finished frame and darkens each pixel by that term, so that surfaces in the sun's shadow lose light and take on the sky colour. Where the player is lit by the sun, the pass leaves the picture as it was. The visible result is the ordinary sunlit-versus-shadowed contrast on land, buildings and actors, with shadowed areas tinted toward the sky colour rather than going flat grey. The strength of the darkening is set by the Darkness setting.

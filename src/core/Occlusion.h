@@ -124,7 +124,7 @@ namespace Occlusion {
 	inline UInt32 GridFrame = 0;							// the frame the last grid was drawn in (once a frame, even with 2 world lists)
 	inline UINT GridW = 0, GridH = 0;				// the target: one cell per 8 x 8 screen pixels
 	constexpr UINT kMaxCpuW = 320;					// wider grids are halved (max / min of 2 x 2) as they are read back
-	struct Copy { bool drawn, waiting; UInt32 frame, copyFrame; UINT w, h; View view; void* place; };
+	struct Copy { bool drawn, waiting; UInt32 frame, copyFrame; UINT w, h; View view; void* place; IDirect3DQuery9* done; };
 	inline Copy Ring[4] = {};
 	inline std::vector<float> Src;					// the newest grid read back: (farthest, nearest) per cell, SrcW x SrcH
 	inline UINT SrcW = 0, SrcH = 0;
@@ -185,6 +185,9 @@ namespace Occlusion {
 			ok = SUCCEEDED(d->CreateTexture(GridW, GridH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A32B32G32R32F, D3DPOOL_DEFAULT, &GridTexture[i], NULL)) &&
 				SUCCEEDED(GridTexture[i]->GetSurfaceLevel(0, &GridSurface[i])) &&
 				SUCCEEDED(d->CreateOffscreenPlainSurface(GridW, GridH, D3DFMT_A32B32G32R32F, D3DPOOL_SYSTEMMEM, &GridSys[i], NULL));
+		// an event after each copy: the copy is locked only once the GPU has passed it (a lock DXVK would otherwise wait on, up to 27 ms
+		// right after a load on the bench, 2026-11-30)
+		for (int i = 0; ok && i < 4; i++) if (FAILED(d->CreateQuery(D3DQUERYTYPE_EVENT, &Ring[i].done))) Ring[i].done = nullptr;
 		{
 			HMODULE m = GetModuleHandleA("d3d9.dll");
 			char path[MAX_PATH] = {};
@@ -270,6 +273,7 @@ namespace Occlusion {
 		c.drawn = false;
 		c.waiting = SUCCEEDED(hr);
 		c.copyFrame = f;
+		if (c.waiting && c.done) c.done->Issue(D3DISSUE_END);
 	}
 
 	// The newest finished copy into Src (never waits). Wider than kMaxCpuW: halved on the way (farthest of 2 x 2, nearest of 2 x 2).
@@ -280,6 +284,7 @@ namespace Occlusion {
 		for (int k = 0; k < n; k++) {
 			Copy& c = Ring[order[k]];
 			if (f - c.copyFrame < (DelayedCopy ? 1u : 2u)) continue;	// the GPU is most likely still on it
+			if (c.done && c.done->GetData(NULL, 0, 0) != S_OK) { S.late += 1; continue; }	// it is: never wait (no flush asked)
 			D3DLOCKED_RECT lock = {};
 			LARGE_INTEGER tl; QueryPerformanceCounter(&tl);
 			const HRESULT hr = GridSys[order[k]]->LockRect(&lock, NULL, D3DLOCK_READONLY | D3DLOCK_DONOTWAIT);
@@ -432,6 +437,12 @@ namespace Occlusion {
 				const float value = nothing ? kNothing : pz;
 				// the cell's footprint now (closer: it covers more cells), never more than it can cover
 				const float half = (std::min)(zz * iz, 5.0f) * 0.5f;
+				if (half <= 0.5f) {	// no bigger than a cell (the common case): the cell its centre lands in
+					const UINT k = (UINT)w2 * W + (UINT)u;
+					if (!set[k] || value > dst[k]) dst[k] = value;
+					set[k] = 1;
+					continue;
+				}
 				const int x0 = (std::max)((int)std::floor(u - half + 0.001f), 0), x1 = (std::min)((int)std::floor(u + half - 0.001f), (int)W - 1);
 				const int y0 = (std::max)((int)std::floor(w2 - half + 0.001f), 0), y1 = (std::min)((int)std::floor(w2 + half - 0.001f), (int)H - 1);
 				for (int y = y0; y <= (std::max)(y0, y1); y++)

@@ -111,6 +111,7 @@ Not built, ranked by gain:
 - `src/core/SettingManager.cpp`: TOML-backed settings; the ImGui menu is auto-populated from it.
 - `src/core/Paths.h/.cpp`: every runtime file and folder name (see [Runtime paths](#runtime-paths)).
 - `src/core/SkinBones.h`: every reader of skin `BoneObjects` goes through it (bones matched by pointer; NV-SMP-Physics safe).
+- `src/core/Occlusion.h` (+ `Shaders/OcclusionGrid.hlsl`): occlusion culling of the main view and of hidden sun casters ([Main.Main.Performance] Occlusion; [DESIGN.md "Occlusion culling"](DESIGN.md#occlusion-culling)).
 - `lib/imgui`: git submodule, docking branch (`git submodule update --init --recursive` after a fresh clone).
 - xNVSE headers: `src/NewVegas/nvse/`.
 

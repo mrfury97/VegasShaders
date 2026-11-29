@@ -2313,10 +2313,67 @@ PN-triangle remeshing (asset work for room 04, not renderer work), the 60 FPS Pr
 ## Occlusion culling
 
 *Study 2026-11-26, rewritten 2026-11-29 (owner: "how this can be added natively to VS and created better with little to no impact on
-performance"; then "we aren't using forward or the occlusion dll anymore, rewrite it"). Branch `occlusion-study`, doc only, no code.
+performance"; then "we aren't using forward or the occlusion dll anymore, rewrite it"). Branch `occlusion-study`; built 2026-11-30 (below).
 The owner's old plugin (github.com/mrfury97/FNV-Occlusion-Culling 1.2.3, GPL-3, clone `F:\Claude-refs\refs\FNV-Occlusion-Culling`) is
 not used any more; it stays here only as the measured proof that occlusion culling pays with VS. Helper notes with file:line detail:
 `oc-plugin-analysis.md` and `vs-culling-facts.md` in the side-session notes folder.*
+
+### Built (2026-11-30)
+
+*Built on branch `occlusion-study` in one session ("get started and dont stop"); default OFF on Main brain's word (2026-11-30): switch it on
+in the menu (the Main page, Performance: Occlusion = 1) or in `VegasShaders.toml` (`[Main.Main.Performance] Occlusion = 1`). Flip the default to
+on, with a settings migration, once the false-cull counter below reads near zero and the owner has looked in game.*
+
+What was built differs from the design below in these points:
+- **Main thread, no worker.** The test runs inside the engine's `OnVisible` calls (`core/Occlusion.h` `CollectFade` / `CollectMultiBound`);
+  the worker-thread version is the next step for cost.
+- **Grid:** a D3D9 pass (`Shaders/OcclusionGrid.hlsl`) after `DeferredDepth::AtSpanEnd`, one cell per 8 x 8 pixels plus a 1-pixel ring
+  (TAA / DLSS jitter), four values a cell (farthest without actors, nearest, farthest with actors, -), `A32B32G32R32F`, a ring of 4
+  targets and system-memory copies. Under DXVK each grid is copied the frame it is drawn; on native D3D9 the target drawn 2 frames
+  before (the copy would otherwise wait for the GPU). Each copy is followed by an event query and is locked only once the GPU has passed
+  it (a lock DXVK waited on for up to 27 ms right after a load). Read back 2 frames old (DXVK), 3 (native). No `HiZBuild.comp`.
+- **Camera still** (moved under 1 unit and the nearest thing in the grid shifts by under a quarter cell): the boxes are tested in the
+  grid's own view, against the farther of the last two grids (anything that moved between them, swaying leaves, animated signs, a
+  door, never hides). **Moving:** the grid is reprojected to the current camera at half size (footprint splat; a hole is filled only
+  inside one surface, else "nothing in front").
+- **Rules:** hidden only when covered in two back-to-back frames; drawn again the first frame it is not; visible things are tested every
+  3rd frame (spread by node), covered or hidden ones every frame. The decision pads a full cell and keeps a larger depth margin than the
+  false-cull check, so it is always the stricter one. A box is rebuilt when its node's bound moves; nodes with controllers use the
+  bound's cube every frame. A fade node is hidden only once faded in (RT). A grid from another cell or worldspace is dropped.
+- **Frame camera:** prepared once a frame at `ShadowManager::RenderShadowMaps` (before the shadow maps) and reused by the main view;
+  the camera's frustum is read without the TAA / DLSS jitter (applied between the two: it made the two cameras differ every frame).
+- **Shadows:** only the sun, and only casters the main view already hides (`ShadowManager::SunOcclusionMask`: their shadow's sweep, in
+  up to 8 pieces, must be hidden too; fresh cascades only). Testing every caster cost more than it saved (3 of 100 left out in
+  Freeside). Lamp cubes, the deferred lamp pass's tiles and GPU grass / particles are **not built**.
+- **False-cull counter** (F10 frames, log line "OCCLUSION checks"): when a frame's own grid arrives, every box that frame hid is tested
+  again against it, in that frame's own view, NPCs counted as occluders (they hid what was behind them that frame).
+
+**Bench (slot A, 2026-11-30, VS main c6eae2e + this branch, DXVK fork, owner toml with `Occlusion` 0 / 1, still views of the census
+spots, 1,800 frames each; every pair ran alone):**
+
+| Spot | CPU game render, off -> on | World draws | GPU world scene | False culls (of hidden boxes re-tested) |
+|---|---|---|---|---|
+| Freeside, fort entrance | 7.57 -> 4.69 ms (-2.9) | 1,475 -> 269 | 4.83 -> 2.06 ms | 0 of 179,700 |
+| Vault 21 | 9.48 -> 8.00 ms (-1.5) | 1,630 -> 1,222 | 6.45 -> 4.70 ms | 75 of 39,112 (0.19%) |
+| Strip (save spot) | 9.97 -> 8.76 ms (-1.2) | 1,969 -> 1,326 | 5.27 -> 4.14 ms | 166 of 106,511 (0.16%) |
+| Goodsprings (save spot) | 8.05 -> 7.28 ms (-0.8) | 1,160 -> 681 | 3.91 -> 3.47 ms | 0 of 92,700 |
+| Mojave, grid -20,26 | 5.75 -> 5.37 ms (-0.4) | 741 -> 370 | 2.69 -> 2.00 ms | 0 of 97,052 |
+| Strip at night (bench spot) | 9.59 -> 10.28 ms (+0.7) | 1,698 -> 1,619 | 4.77 -> 4.85 ms | 88 of 19,001 (0.46%) |
+
+- Its own cost, per frame: GPU grid 0.06-0.11 ms; CPU lock + copy 0.08-0.12 ms, reprojection 0.03 ms standing still / about 0.2 ms
+  averaged over a walking tour, the tests 0.09-0.40 ms (F10 timing, with its own timer overhead). The +0.7 ms at the Strip-at-night spot
+  is that cost where little is hidden, plus run-to-run noise (an earlier pair there: +0.05 ms).
+- Pictures, culling on vs off, by eye: no missing building, rock, tree, sign or bench in the six spots and in a turn-and-walk tour on the
+  Strip (`occl-move`: 12 headings, 480 frames of walking); differences are random NPCs, grass and the neon animation phase.
+- The remaining false culls (0.1-0.5%, under one object a frame) are boxes at the very edge of what covers them, flat objects on the
+  ground at a grazing angle and things behind animated signs; each a few pixels, for 1-2 frames. What to watch for in game: objects
+  popping at the edges of cover or behind animated signs.
+- Runtime shader gate (`tools/log_gate.py`) against main c6eae2e's own test build in the same scene: PASS (16 problem lines in both).
+- Reviewed (lead-architect, 2026-11-30): approve at default 0; its findings 1-7, 10 and 11 are fixed in this build; 9 is moot (the forward
+  path is gone: DeferredRenderer::Mode() is always 2); 8 (moving occluders) is handled by the two-grid rule while still, not while moving.
+
+**Next:** a worker thread for the tests (the cost), lamp cubes and the deferred lamp tiles, GPU grass and particles against the grid,
+and the false-cull counter towards zero before the default goes on.
 
 ### In short
 - **Why:** FNV culls only by the view cone (frustum), fade distance and LOD. Everything inside the view is drawn, even behind a wall.
@@ -2368,7 +2425,7 @@ not used any more; it stays here only as the measured proof that occlusion culli
 
 ### Recommended design: the visibility service
 Deferred renderer only: the pyramid is built from the deferred depth and the G-buffer, so with `DeferredRenderer 0` the switch does
-nothing (that path still renders as before, unculled). One switch, `[Main.Main.Quality] Occlusion`, on by default once benched, with a
+nothing (that path still renders as before, unculled). One switch, `[Main.Main.Performance] Occlusion`, on by default once benched, with a
 DevOnly debug view (the pyramid over the frame, culled boxes in red).
 
 **Core, once a frame**
