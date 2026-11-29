@@ -51,6 +51,7 @@
 #include "../../core/WorldSurface.h"	// UNOFFICIAL 2026-11-24 world-space detail & weathering over deferred world surfaces
 #include "../../core/DeferredTransparents.h"	// UNOFFICIAL 2026-11-15 forward+ for the blended list ([Main.Main.Quality] DeferredTransparents)
 #include "../../core/DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth: the world depth for the deferred passes
+#include "../../core/Occlusion.h"	// UNOFFICIAL 2026-11-29 Occlusion: the occluder grid after the depth copy
 #include "../../core/LampScreenShadows.h"	// UNOFFICIAL 2026-11-27 the lamps' screen-space shadows (their march at the deferred span's end)
 #include "../../core/ScreenSpaceShadows.h"	// UNOFFICIAL 2026-11-26 Screen-Space Shadows (Bottled Shaders port): the march at the deferred span's end
 #include "../../core/DeferredSun.h"	// UNOFFICIAL 2026-11-14 DeferredSun: the lighting-free records' sun in one pass
@@ -855,6 +856,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 #else
 	ShaderWarmUp2::FrameTick(-1);	// UNOFFICIAL ShaderWarmUp2: frame times + new setups
 #endif
+	Occlusion::OnFrameEnd();	// UNOFFICIAL 2026-11-29 Occlusion: the OCCLUSION log block (F10 profiling)
 	IOWorker2::Tick();	// UNOFFICIAL IOWorker2 (off by default): what the second loading thread did, once a minute
 	// UNOFFICIAL 2026-10-26 (GpuDebug.h): [Main.Develop.Main] RenderDocCaptureKey asks an already-loaded RenderDoc for a capture
 	// of the next frame(s); Tick logs the file it wrote. 0 (the default) = no key, nothing runs.
@@ -3343,7 +3345,7 @@ namespace GrassFirst {
 				IDirect3DDevice9* dev = TheRenderManager->device;
 				ShaderSplit::MarkStage("DISTANT LAND"); DistantLandTerrain::Render(dev);
 				// (2026-11-27 upstream 1.1.5 merge: upstream's layout; our lamps' screen-space shadows march right after the sun's, from the same depth)
-				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); ScreenSpaceShadows::Produce(dev); LampScreenShadows::Produce(dev); DeferredRenderer::AtSpanEnd(dev);
+				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); Occlusion::AtDepth(dev); ScreenSpaceShadows::Produce(dev); LampScreenShadows::Produce(dev); DeferredRenderer::AtSpanEnd(dev);
 				ShaderSplit::MarkStage("DFR SKIN PRE"); DeferredSkin::BeforePasses(dev);
 				ShaderSplit::MarkStage("WORLD SURF"); WorldSurface::Apply(dev);
 				ShaderSplit::MarkStage("DFR SUN"); DeferredSun::Apply(dev);
