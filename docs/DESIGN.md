@@ -1250,6 +1250,7 @@ Low value, recorded so nobody re-checks:
     test56 source + a test switch, `[Main.Main.Water] SkipPlanarTest` (branch `water-skip-probe` 2f5c698, not in main; live, skips the
     whole pass). `ForceReflections` cannot do this: false still draws the game's pass (it only drops the no-shadow / no-parallax setup).
     Owner's settings (toml of 2026-11-29), still view from each save, pass on / off / on, a 20 s Performance probe capture per state.
+    Runs below are `F:\NVR-bench\shots\20261129-<run>-slotA` (reports in `probe-reports\`); bench list `water-probe`, tree `VS-wskip`.
 
     | Spot (scene, runs) | Pass, main thread (CpuSplit "Rnd water reflections") | Render CPU on / off (difference) | Reflection draws / all draws | GPU: pass timer; whole frame on / off |
     | --- | --- | --- | --- | --- |
