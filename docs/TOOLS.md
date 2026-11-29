@@ -796,7 +796,9 @@ What it measures:
 | Part | How | Exact? |
 |---|---|---|
 | Frame times | render start to render start; a 0.1 ms histogram (up to 1 s) gives the percentiles and lows; loading screens and frames of 1 s or more are counted apart | exact (percentiles to 0.1 ms) |
-| DLLs | stack samples of the main thread (timed: 1000 Hz, plus both AI threads; live: LiveSampleHz, main thread only). own = the module the instruction pointer is in (Windows code goes to its caller); near = the first plugin DLL (xNVSE plugins, overlays, Vegas Shaders) among the next NearDepth checked return addresses, else own; incl = anywhere on the copied stack | statistical; near is a heuristic (believed) |
+| DLLs | stack samples of the main thread (timed: 1000 Hz, plus both AI threads; live: LiveSampleHz, main thread only). CPU (own) = the module the instruction pointer is in (Windows code goes to its caller); near = the first plugin DLL (xNVSE plugins, overlays, Vegas Shaders) among the next NearDepth checked return addresses, else own; incl = anywhere on the copied stack. Waits apart (2026-11-29, below): CPU and near count running code only | statistical; near is a heuristic (believed) |
+| Main-thread waits | a sample whose instruction pointer sits at a system-call stub's return in ntdll or win32u (`call edx` then `ret`, the WOW64 stub shape of every bench wait) or in wow64cpu is a wait, charged to the code that called the wait: Windows' 32-bit code keeps EBP frames, so the EBP chain is followed through Windows' frames (in the stack copy, after the resume) to the first return address outside them; the scan goes on from there if the chain breaks. Shown as Wait ms per DLL, a waits table in the report (3a) with each caller's top stage, and "waiting in X" in the spikes | statistical; the caller is exact where the chain holds (1538 bench wait samples: never broke) |
+| Other threads | every thread of the game (Toolhelp snapshot every 2 s, up to 256 at once; a thread that exits is folded into its group's totals and its slot freed), CPU time from QueryThreadCycleTime at 50 Hz, never suspended, grouped by the module its start address is in (the game's two AI threads, once CpuSplit knows their ids, and the probe's sampler, watchdog and writer threads apart). "While main waited" = each poll's new cycles x the share of the main thread's samples since the last poll that were waits | CPU exact (cycles at the TSC rate, believed); "while waited" a heuristic for whom the main thread waited on (believed) |
 | Scripts | detour of `ScriptRunner::Run` 0x005E0D20, TSC per call, nested scripts subtracted, by script and by load-order index | exact |
 | Engine stages | CpuSplit (the F10 profiler's game-update split) per frame; p95 from 0.05 ms bins | exact |
 | GPU | Vegas Shaders' GPU timers (all passes while a capture runs) | exact per pass |
@@ -830,6 +832,8 @@ Sampler safety rules (after a Frame Cost Logger sampler froze a heavily modded g
 - One sampler at a time: one capture at a time, and none while room 01's `FrameCostLogger.dll` is loaded or the test build's CpuSampler or
   ArrivalSampler runs (refused with a message; `Render.cpp` OtherStackSampler).
 - Module headers are read under a `__try` (outside any suspension), for a module unloaded between a VirtualQuery and the read.
+- Other threads are never suspended: query-only handles, their CPU cycles read between samples (`ScanThreads`, `PollThreads`); a wait's
+  caller is found from the stack copy after the resume (2026-11-29).
 - Writer queue: an autosave waits while the writer still has jobs, and AutosaveSeconds is at least 5 (0 = only at stop). At the game's exit
   the final report gets at most 1 s.
 
@@ -844,9 +848,29 @@ game's virtual path). `py -3.10 -I tools\deepprobe_mo2.py [<report folder>] --mo
 enabled mod that wins each DLL and plugin file and prints near / own / script ms and spike counts per MO2 mod (the newest
 `DeepProbe_Live_*` in the game's `VegasShaders-Logs` when no folder is given).
 
-What it cannot attribute: GPU time per mod (only Vegas Shaders' passes are timed); work on other threads in live mode (only the main
-thread is sampled; the timed capture adds the AI threads); engine code under no plugin and no script ("Game"); wrapper hooks low in the
-call stack beyond NearDepth return addresses; hook trampolines in allocated memory ("code outside any module").
+What it cannot attribute: GPU time per mod (only Vegas Shaders' passes are timed); what other threads run inside (only their CPU time and
+start module: a plugin's thread started through the shared C runtime shows as ucrtbase.dll, through std::thread of a statically linked
+runtime as the plugin itself); engine code under no plugin and no script ("Game"); wrapper hooks low in the call stack beyond NearDepth
+return addresses; hook trampolines in allocated memory ("code outside any module"); which thread a wait waited for, exactly (the "while
+main waited" column is a correlation).
+
+Why waits are apart (2026-11-29): the owner's 10 fps live report (`DeepProbe_Live_2026-11-29_21-32-33`) charged Vegas Shaders 68 ms/frame
+of "own" time (Wait% 87, top stage "Rnd parallel update wait") while NV SMP Physics' log showed the main thread waiting ~63 ms/frame for
+SMP's physics step thread. The old rule charged a wait to the first return address outside Windows code found by scanning the stack
+upward; Windows' wait functions keep large frames whose locals still hold return addresses of earlier calls on the same stack, and our
+CpuSplit stamp and render hook run right there just before. An outside sampler on bench slot G (`F:\VS-scratch\probe-wait\extsample.py`)
+showed it: on 1538 wait samples the EBP walk agreed with the scan 1528 times; the 10 others were stale addresses inside Windows frames
+(SHELL32, WINTRUST, dbghelp, our MessageHandler) where the walk found the real caller (steam_api, d3d9). The SMP case itself was not
+reproduced on the bench (its SMP step was 6.5 ms, the owner's 92 ms).
+
+Loading screens (2026-11-29): the sampler takes no samples on a loading screen or once the frame in progress is over 1 s old (so the first
+second of a long loading frame is still sampled), and the stage table leaves out frames whose main-thread stages add to 1 s or more, as the
+frame table does (before, a whole cell load's samples and stages landed in the DLL and stage tables).
+
+Report files (2026-11-29): `modules.csv` "own" is CPU only now, with three columns added at the end: `wait_samples`, `wait_ms_per_frame`,
+`wait_top_stage`. `spikes.csv` `top_near_dlls` can name "waiting in X.dll" (the main thread blocked in a wait X called); the MO2 tool
+credits such a spike to X's mod. The verdict leads with "Main thread waiting on another thread" (or "blocked (waiting or sleeping)" when no
+other thread was busy meanwhile) when waits are over 30% of the frame and the top wait is not at the frame's end (Present, a frame limiter).
 
 Status: proven = builds (msbuild, 0 errors, 2026-11-28); the MO2 tool ran on a hand-made folder. Not run: in game (timed or live), the
 watchdog, the cost figures, a long live session with Psycho Engine Fixes (the freeze class this replaces).
