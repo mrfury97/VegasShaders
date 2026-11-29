@@ -428,7 +428,7 @@ All believed (engine comparisons, efforts); nothing built or run. With these, ev
 |---|---|---|---|
 | Fading objects | dithered (screen-door) fade, the stipple averaged by TAA / DLSS; no forward pass while fading | Unreal (Dithered LOD Transition), Unity (LOD cross-fade) | ~1, low |
 | Blended hair | dithered hair into the G-buffer (alpha-tested hair is already deferred) | Unreal | 1, medium (strands may shimmer) |
-| Water reflection camera | drop it: SSR + the RT reflections + a sky / cube-map fallback; no second lit scene draw | most modern engines | 3-4, medium (off-screen, untraced things show the sky) |
+| Water reflection camera | drop it: SSR + the RT reflections + a sky / cube-map fallback; no second lit scene draw | most modern engines | 3-4, medium (off-screen, untraced things show the sky); the camera costs 0.66-0.84 ms of main-thread CPU at the owner's lakes (measured 2026-11-29, "Low value": water) |
 | (if the camera stays) | a half-size G-buffer for it with the sun pass run there | planar reflections in deferred engines | 4-6, high |
 | Water surface | "deferred water": the surface written opaque into the G-buffer (normal, gloss, F0 0.02) so the sun and lamp passes light it; one pass after does refraction / absorption / murk from the scene copy and the depth difference | Frostbite, Unreal | 3-5, medium-high (shore edges, seen from below) |
 | Particles, smoke, fire | a low-res light volume (sun with shadow + lamps) made once a frame from the froxel lamp grid; the particles sample it | Unreal (translucency lighting volume), Frostbite | 2-3 + replacement particle shaders (2+) |
@@ -1246,6 +1246,30 @@ Low value, recorded so nobody re-checks:
 - **Water's planar reflection pass** (`ForceReflections`, default true, `Render.cpp:5238-5306`): 0.33 ms GPU + 0.24-0.29 ms CPU in the dry
   profile (measured). It also fills the water's depth maps; skipping it once gave streaky water. High risk; keep unless RT holds the water
   (`WaterSkipPlanar`, ~1.7 ms in RT scenes per its toml text, untested).
+  - **Measured again 2026-11-29 at the owner's three water saves (bench, supersedes the dry-profile figure for water views).** Build
+    test56 source + a test switch, `[Main.Main.Water] SkipPlanarTest` (branch `water-skip-probe` 2f5c698, not in main; live, skips the
+    whole pass). `ForceReflections` cannot do this: false still draws the game's pass (it only drops the no-shadow / no-parallax setup).
+    Owner's settings (toml of 2026-11-29), still view from each save, pass on / off / on, a 20 s Performance probe capture per state.
+
+    | Spot (scene, runs) | Pass, main thread (CpuSplit "Rnd water reflections") | Render CPU on / off (difference) | Reflection draws / all draws | GPU: pass timer; whole frame on / off |
+    | --- | --- | --- | --- | --- |
+    | water1, lake pier 10:51 (`v-water1`, 182250, 184248, 190828) | 0.88-0.92 ms | 8.80 / 7.96 ms (**0.84**) | 150 / 1340 | 1.9-2.2 ms; 15.84 / 15.66 ms |
+    | water2, flooded houses 14:58 (`v-water2`, 182746, 185117) | 0.75-0.77 ms | 5.50 / 4.84 ms (**0.66**) | 121 / 479 | 1.5-1.8 ms; 15.82 / 15.75 ms |
+    | water3, 14:05, weather held (`v-water3`, 190005) | 0.74-0.76 ms | 6.62 / 5.88 ms (**0.74**) | 107 / 621-634 | 1.9 ms; 15.78 / 15.71 ms |
+
+    - Proven: the pass costs **0.66-0.84 ms of main-thread render CPU** in these views (the off drop matches the stage timer; game update
+      unchanged, 2.3-3.4 ms in every state). Repeats agree within 0.05 ms.
+    - Believed: its real GPU work is small, about 0.1-0.35 ms: the whole-frame GPU total barely moves when it is skipped, so the pass's own
+      1.5-2.2 ms timer mostly counts the GPU waiting for the CPU to send the reflection's draws.
+    - Not measured: frame time. The slot game was held near 23 fps (Present wait ~31-34 ms) in every run but one, so on / off frame
+      times match. The one uncapped run (183919, ~125 fps, cause unknown) had waits too short for a clean capture (a single capture
+      averaged on and off frames).
+    - Skipping it freezes the water's reflection on the last drawn frame (`F:\VS-scratch\water-reflection-cost-20261129.png`); in a
+      moving view that is wrong, so the skip is for measuring only.
+    - For the "Water reflection camera" row of the fully-deferred table: an SSR / RT swap would free up to ~0.65-0.85 ms of CPU a frame
+      at a lake, less the share kept for the water's depth maps (drawn every 8th frame in the RT water mode, `WaterPlanarRefresh`), and
+      it adds GPU work for the trace. A cheaper middle step: draw the planar pass every second frame (half the CPU; the reflection lags
+      one frame), believed 1 session, not built.
 - **VisibleRanking** (on): up to 128 small draws and occlusion queries a frame; the froxel lists carry no occlusion, so they are no
   substitute. Weak.
 - **The facet normal is rebuilt from depth in five shaders** (AO sky term, `Reflections.glsl:340`, `RtAOInput.frag`, `RtSunShadow.comp`,
