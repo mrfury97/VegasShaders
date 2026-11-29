@@ -8,7 +8,10 @@
 //   2. CpuSplit per-engine-stage breakdown (Main thread + AI worker threads)
 //   3. Stack-sampling profiler broken down by every loaded DLL (FalloutNV.exe, VegasShaders.dll, every NVSE plugin, wrappers,
 //      DXVK/driver): "own" (exclusive), "near" (first plugin DLL among the next return addresses: engine work a plugin's hook calls)
-//      and inclusive time
+//      and inclusive time. Main-thread samples blocked in a Windows wait are kept apart as waits, charged to the code that called
+//      the wait (UNOFFICIAL 2026-11-29: the owner's 10 fps report charged ~59 ms/frame of NV SMP Physics' step wait to Vegas Shaders'
+//      own time). Every other thread's CPU time, grouped by the module it started in, with the share that ran while the main
+//      thread waited: the likely thread it waited on.
 //   4. Lazy Detours hook on ScriptRunner::Run (0x005E0D20) for per-script & per-ESP/ESM mod inclusive/self timing
 //   5. 1-frame Scene Census: draw calls by owning ESP/ESM & mesh, skinned draws, shader binds, active ShadowSceneNode lights, ProcessLists actors, VAS memory
 //   6. Spike frames (> SpikeMs or > 2.5x the 10 s mean, loading screens left out) with their top DLLs, stage and script
@@ -30,6 +33,8 @@
 // - The main thread never waits on the sampler: there is no lock; stopping waits at most 250 ms for both threads, and a thread that
 //   does not stop leaves the sampler off for the session (its state is leaked, never freed under it).
 // - One sampler at a time: one capture at a time, and none while room 01's FrameCostLogger.dll is loaded.
+// - Other threads are never suspended: their CPU time is read with QueryThreadCycleTime between samples (ScanThreads,
+//   PollThreads); a wait's caller is found from the stack copy after the resume (TakeSample).
 
 #include <atomic>
 #include <algorithm>
@@ -58,6 +63,13 @@ namespace DeepProbe {
 
 	static constexpr unsigned kMaxModules = 256;
 	static constexpr unsigned kNoModule = kMaxModules;			// tally index: code outside any listed module
+	static constexpr unsigned kWaitId = kMaxModules + 1;		// spike tally index of a main-thread wait called from module m: kWaitId + m
+	static constexpr unsigned kTallyIds = kWaitId + kMaxModules + 1;	// (waits whose caller was not found: kWaitId + kNoModule)
+	static constexpr unsigned kMaxThreads = 256;				// other threads followed (CPU time only, never suspended)
+	static constexpr unsigned kThreadPollHz = 50;				// their cycle counters are read this often
+	// thread groups: a module index, kNoModule (start outside any module), the game's two AI threads, the probe's own threads
+	static constexpr unsigned kGroupAI1 = kMaxModules + 1, kGroupAI2 = kMaxModules + 2, kGroupProbe = kMaxModules + 3;
+	static constexpr unsigned kThreadGroups = kMaxModules + 4;
 	static constexpr unsigned kMaxRanges = 1024;
 	static constexpr unsigned kSamplerHz = 1000;				// timed capture
 	static constexpr unsigned kStackCopyMax = 128 * 1024;		// timed capture (the buffer's size)
@@ -105,6 +117,15 @@ namespace DeepProbe {
 	}
 	// The DLLs "near" time is charged to: mods (plugins, overlays) and Vegas Shaders; not the game, drivers or Windows.
 	inline bool IsPluginRole(ModRole r) { return r == rVegasShaders || r == rNvsePlugin || r == rOtherTool; }
+	// A spike tally id's name: a module, code outside any module, or "waiting in <module>" (2026-11-29).
+	inline std::string TallyName(int id, const char (*names)[64], int modCount) {
+		if (id == (int)kNoModule) return "(outside modules)";
+		if (id >= (int)kWaitId) {
+			const int m = id - (int)kWaitId;
+			return std::string("waiting in ") + (m >= 0 && m < modCount ? names[m] : m == (int)kNoModule ? "(not found)" : "?");
+		}
+		return id >= 0 && id < modCount ? names[id] : "?";
+	}
 
 	// ---- Summary data surfaced to ImGui window ---------------------------------------------------------------------------
 
@@ -112,10 +133,18 @@ namespace DeepProbe {
 		std::string name;
 		double avgMs = 0.0, p95Ms = 0.0, maxMs = 0.0, pct = 0.0, busyPct = -1.0;
 	};
+	// excl / near: running code (CPU) only. wait: the main thread blocked in a Windows wait this module called (2026-11-29).
 	struct DllRow {
-		std::string name, role, topStage, mo2Mod;
-		double exclMs = 0.0, exclPct = 0.0, inclMs = 0.0, inclPct = 0.0, waitPct = 0.0, nearMs = 0.0, nearPct = 0.0;
-		unsigned exclSamples = 0, inclSamples = 0, nearSamples = 0;
+		std::string name, role, topStage, mo2Mod, waitStage;
+		double exclMs = 0.0, exclPct = 0.0, inclMs = 0.0, inclPct = 0.0, waitMs = 0.0, waitPct = 0.0, nearMs = 0.0, nearPct = 0.0;
+		unsigned exclSamples = 0, inclSamples = 0, nearSamples = 0, waitSamples = 0;
+	};
+	// Other threads by the module their start address is in (2026-11-29): CPU time per frame, and the part of it that ran while the
+	// main thread was waiting (the likely thread it waited on).
+	struct ThreadGroupRow {
+		std::string name, role;
+		unsigned threads = 0;
+		double cpuMs = 0.0, whileWaitMs = 0.0, topThreadMs = 0.0;
 	};
 	struct DriverCallerRow {
 		std::string callerName, callerRole;
@@ -163,6 +192,7 @@ namespace DeepProbe {
 		double avgFps = 0.0, low1Fps = 0.0, low01Fps = 0.0;
 		double updateMs = 0.0, renderCpuMs = 0.0, presentMs = 0.0, gpuVegasMs = 0.0;
 		double ai1BusyMs = 0.0, ai2BusyMs = 0.0;
+		double mainWaitMs = 0.0, mainWaitPct = 0.0;	// the main thread blocked in Windows waits (sampled)
 		double vasUsedMB = 0.0, vasTotalMB = 0.0;
 		double probeMs = 0.0, probeSamplerMs = 0.0, probeScriptMs = 0.0, probeOwnMs = 0.0, stallUsPerSample = 0.0;
 		unsigned loadedPlugins = 0, loadedDlls = 0;
@@ -177,6 +207,9 @@ namespace DeepProbe {
 		std::string cellDesc, runtimeDesc, verdict, folder;
 		std::vector<StageRow> stages;
 		std::vector<DllRow> dlls;
+		std::vector<DllRow> waits;			// main-thread waits by calling module (waitMs > 0), largest first
+		std::vector<ThreadGroupRow> threadGroups;	// other threads, busiest first
+		unsigned threadsFollowed = 0, threadsDropped = 0;
 		std::vector<DriverCallerRow> driverCallers;
 		std::vector<ScriptModRow> scriptMods;
 		std::vector<ScriptRow> scripts;
@@ -188,7 +221,8 @@ namespace DeepProbe {
 
 	// ---- Live view (main thread, rebuilt at most 4 times a second while shown) ---------------------------------------------
 
-	struct LiveDll { std::string name, role; double nearMs = 0.0, ownMs = 0.0; };
+	struct LiveDll { std::string name, role; double nearMs = 0.0, ownMs = 0.0, waitMs = 0.0; };
+	struct LiveThreads { std::string name; double cpuMs = 0.0, whileWaitMs = 0.0; };
 	struct LiveScriptMod { std::string name; double ms = 0.0; };
 	struct LiveStage { const char* name = ""; double ms = 0.0; };
 	struct LiveSpike { double agoSec = 0.0; float ms = 0.0f; std::string dlls, stage, script; };
@@ -199,10 +233,12 @@ namespace DeepProbe {
 		double updateMs = 0.0, renderMs = 0.0, presentMs = 0.0;
 		double probeMs = 0.0, probeSamplerMs = 0.0, probeScriptMs = 0.0, probeOwnMs = 0.0, stallUs = 0.0, samplesPerSec = 0.0;
 		double nextAutosaveSec = -1.0;
+		double waitMs = 0.0;			// the main thread blocked in Windows waits (ms per frame, sampled)
 		unsigned frames = 0, spikes = 0, windowSamples = 0, missed = 0, watchdogTrips = 0;
 		bool samplerOff = false;
 		std::string folder;
 		std::vector<LiveDll> dlls;
+		std::vector<LiveThreads> threads;	// other threads by start module, busiest first
 		std::vector<LiveScriptMod> scriptMods;
 		std::vector<LiveStage> stages;
 		std::vector<LiveSpike> spikesList;	// newest first
@@ -428,8 +464,34 @@ namespace DeepProbe {
 		// FalloutNV.exe hot address: key = (bucket << 24) | rva (rva < 16 MB), 0 = empty. Written by the sampler thread only.
 		struct ExeLeaf { volatile LONG key; volatile LONG count; };
 
-		// One spike frame's sampled share, by near module (the sampler thread's output; the main thread joins it to its SpikeRec)
+		// One spike frame's sampled share, by near module (the sampler thread's output; the main thread joins it to its SpikeRec).
+		// An id of kWaitId + m is the main thread waiting in a Windows wait module m called.
 		struct SpikeDll { LONG frame; UInt16 total; UInt8 n; SInt16 mod[kSpikeTop]; UInt16 cnt[kSpikeTop]; };
+
+		// Another thread of the game (2026-11-29). Written by the sampler thread only; an entry is complete before threadCount covers it.
+		enum ThreadKind : UInt8 { tkOther = 0, tkAI1, tkAI2, tkProbe };
+		struct ThreadRec {
+			volatile DWORD id;		// 0 = a free slot (its thread exited and was folded into the retired totals)
+			SInt16 mod;				// the module its start address is in, -1 = none
+			UInt8 kind;
+			volatile LONG64 cycles;		// CPU cycles since the capture began (QueryThreadCycleTime deltas); interlocked on 32-bit
+			volatile LONG64 waitCycles;	// the part that ran while the main thread was waiting (by the waits' share of each poll's samples)
+		};
+		inline LONG64 Read64(const volatile LONG64& v) { return InterlockedCompareExchange64(const_cast<volatile LONG64*>(&v), 0, 0); }
+		// A thread's group (kThreadGroups): its kind first, else the module its start address is in
+		inline unsigned GroupOf(const ThreadRec& tr, int modCount) {
+			if (tr.kind == tkAI1) return kGroupAI1;
+			if (tr.kind == tkAI2) return kGroupAI2;
+			if (tr.kind == tkProbe) return kGroupProbe;
+			return (tr.mod >= 0 && tr.mod < modCount) ? (unsigned)tr.mod : kNoModule;
+		}
+		inline std::string GroupName(unsigned g, const char (*names)[64], int modCount) {
+			if (g == kGroupAI1) return "FalloutNV.exe (AI thread 1)";
+			if (g == kGroupAI2) return "FalloutNV.exe (AI thread 2)";
+			if (g == kGroupProbe) return "(this probe's own threads)";
+			if (g == kNoModule) return "(start outside any module)";
+			return (int)g < modCount ? names[g] : "?";
+		}
 
 		struct SpikeRec {
 			LONG frame = 0;
@@ -454,13 +516,18 @@ namespace DeepProbe {
 			ModRole modRole[kMaxModules];
 			volatile LONG modCount;
 			int wow64Cpu;
+			int ntdllMod, win32uMod;		// (2026-11-29) the modules holding the system-call stubs
 
 			// sampler counts (sampler thread)
 			unsigned threadSamples[3];
 			unsigned exclSamples[kMaxModules][3];
 			unsigned inclSamples[kMaxModules][3];
-			unsigned nearSamples[kMaxModules + 1];	// main thread's samples; [kNoModule] = code outside any module
-			unsigned modKernelSamples[kMaxModules];
+			unsigned nearSamples[kMaxModules + 1];	// main thread's running (not waiting) samples; [kNoModule] = code outside any module
+			// (2026-11-29) samples blocked in a Windows wait, by the module that called the wait ([kNoModule]: not found); exclSamples,
+			// nearSamples, driverCallerSamples and exeLeaves count only the others (running code)
+			unsigned waitSamples[kMaxModules + 1][3];
+			unsigned waitBucketSamples[kMaxModules + 1][kRows];
+			unsigned mainWaitSamples;
 			unsigned driverCallerSamples[kMaxModules];
 			unsigned bucketModSamples[kMaxModules][kRows];
 			double busySum[3][kRows];
@@ -469,6 +536,15 @@ namespace DeepProbe {
 			unsigned missed;
 			volatile LONG watchdogTrips;
 			ExeLeaf exeLeaves[kExeSlots];
+
+			// other threads (sampler thread). A slot whose thread has exited is folded into retired* by its group and freed (id 0)
+			// for the next new thread; 64-bit counters are written and read with interlocked operations (32-bit code).
+			ThreadRec threads[kMaxThreads];
+			volatile LONG threadCount;				// slots in use or freed; a free slot has id 0
+			unsigned threadsDropped;				// threads seen once the table was full
+			unsigned threadsRetired;
+			volatile LONG64 retiredCycles[kThreadGroups], retiredWait[kThreadGroups];
+			unsigned retiredThreads[kThreadGroups];
 
 			// frames (main thread)
 			unsigned renderedFrames;				// every render call while capturing
@@ -508,7 +584,8 @@ namespace DeepProbe {
 			double sumMs, worstMs, upd, rnd, pres;
 			LONGLONG stallQpc, ownQpc;
 			unsigned long long scriptCalls, tsc;
-			unsigned own[kMaxModules + 1], near_[kMaxModules + 1];
+			unsigned own[kMaxModules + 1], near_[kMaxModules + 1], wait[kMaxModules + 1];
+			ULONG64 grpCycles[kThreadGroups], grpWait[kThreadGroups];	// other threads by group (GroupOf)
 			unsigned long long modTicks[256];
 			double bucketSum[CpuSplit::kBucketCount];
 		};
@@ -571,10 +648,17 @@ namespace DeepProbe {
 			volatile LONG64 lastFrameQpc = 0;
 			volatile LONG loading = 0;
 
+			// other threads (sampler thread only; 2026-11-29)
+			HANDLE threadQuery[kMaxThreads] = {};	// THREAD_QUERY_LIMITED_INFORMATION handles, closed at stop
+			ULONG64 threadLastCycles[kMaxThreads] = {};
+			unsigned pollMainSamples = 0, pollWaitSamples = 0;	// main-thread samples at the last poll
+			LONGLONG lastThreadPoll = 0;
+			DWORD samplerThreadId = 0, watchThreadId = 0;
+
 			// frame boundaries for the sampler's spike tallies
 			FrameMark frameRing[kFrameRing] = {};
 			volatile LONG frameIndex = 0;		// the frame in progress (published by the main thread)
-			UInt16 frameCnt[kMaxModules + 1] = {};	// sampler thread: this frame's samples by near module
+			UInt16 frameCnt[kTallyIds] = {};	// sampler thread: this frame's samples by near module (waits: kWaitId + caller)
 			SInt16 touched[kTouchedMax] = {};
 			unsigned touchedN = 0;
 			LONG curFrame = -1;
@@ -850,6 +934,8 @@ namespace DeepProbe {
 					if (!WideCharToMultiByte(CP_ACP, 0, me.szExePath, -1, d.modPaths[m], 260, nullptr, nullptr)) strcpy_s(d.modPaths[m], "");
 					d.modRole[m] = ClassifyModule(d.modNames[m], d.modPaths[m]);
 					if (!_stricmp(d.modNames[m], "wow64cpu.dll")) d.wow64Cpu = m;
+					else if (!_stricmp(d.modNames[m], "ntdll.dll")) d.ntdllMod = m;
+					else if (!_stricmp(d.modNames[m], "win32u.dll")) d.win32uMod = m;
 					MemoryBarrier();
 					InterlockedExchange(&d.modCount, count + 1);
 				}
@@ -891,6 +977,23 @@ namespace DeepProbe {
 				if (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) return true;								// call [d32] / [reg+d32]
 				if (p[-4] == 0xFF && (p[-3] & 0x38) == 0x10 && (p[-3] & 7) == 4) return true;			// SIB + d8
 				if (p[-7] == 0xFF && (p[-6] & 0x38) == 0x10 && (p[-6] & 7) == 4) return true;			// SIB + d32
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER) {}
+			return false;
+		}
+
+		// (2026-11-29, review) A system call's return point: in ntdll or win32u, right after the WOW64 stub's `call edx` (FF D2) with
+		// its `ret` (C2 / C3) at the instruction pointer: mov eax, n / mov edx, Wow64SystemServiceCall / call edx / ret n. All seven
+		// wait addresses of the bench's 1538 wait samples have that shape (SysWOW64\ntdll.dll read 2026-11-29). Other code that just
+		// returned from a call is running, not waiting. Same reads as AfterCall: inside one listed section, outside any suspension.
+		inline bool AtSyscallReturn(const CaptureState* st, DWORD v) {
+			const int r = RangeAt(st, v);
+			if (r < 0 || v < 8 || v - 2 < st->ranges[r].Start) return false;
+			const int m = st->ranges[r].Module;
+			if (m < 0 || (m != st->d.ntdllMod && m != st->d.win32uMod)) return false;
+			__try {
+				const unsigned char* p = (const unsigned char*)(uintptr_t)v;
+				return p[-2] == 0xFF && p[-1] == 0xD2 && (p[0] == 0xC2 || p[0] == 0xC3);
 			}
 			__except (EXCEPTION_EXECUTE_HANDLER) {}
 			return false;
@@ -1008,7 +1111,38 @@ namespace DeepProbe {
 			d.threadSamples[t]++;
 			const int leafMod = ModuleAt(st, ctx.Eip);
 			const ModRole leafRole = leafMod >= 0 ? d.modRole[leafMod] : rSystemWrap;
-			const bool inKernel = (leafMod < 0 || leafMod == d.wow64Cpu || (leafRole == rSystemWrap && AfterCall(st, ctx.Eip)));
+			// Blocked in the kernel: the instruction pointer at a system-call stub's return in ntdll / win32u, or in wow64cpu (2026-11-29:
+			// before, any return point in Windows or C runtime code and code outside any module also counted as waiting)
+			const bool waiting = leafMod >= 0 && (leafMod == d.wow64Cpu || AtSyscallReturn(st, ctx.Eip));
+
+			const DWORD* w = (const DWORD*)st->stackCopy;
+			const DWORD words = len / 4;
+
+			// (2026-11-29) Who called the wait. Scanning the stack for the first return address outside Windows' code found the wrong
+			// one: Windows' wait functions keep large frames whose locals still hold return addresses of calls made earlier on the
+			// same stack (the owner's report charged NV SMP Physics' step wait, ~59 ms a frame, to Vegas Shaders: our CpuSplit stamp
+			// and render hook ran there just before). Windows' own 32-bit code keeps EBP frames, so the chain [EBP] -> caller's EBP,
+			// [EBP+4] -> return address is exact through it: the first return address outside it is the wait's real caller. Read from
+			// the copy, after the resume. Checked on 1538 slot G wait samples (outside sampler, 2026-11-29): the walk never failed;
+			// it differed from the scan in 10, each a stale address inside a Windows frame (SHELL32, WINTRUST, dbghelp, our
+			// MessageHandler) that the walk stepped over to the real caller (steam_api, d3d9). Where the chain breaks, the scan
+			// goes on from the last Windows frame it reached.
+			int waitMod = -1;
+			DWORD scanFrom = 0;
+			if (waiting) {
+				DWORD e = ctx.Ebp;
+				for (unsigned step = 0; step < 64; step++) {
+					if (len < 8 || e < ctx.Esp || (e & 3u) || e - ctx.Esp > len - 8) break;
+					const DWORD i = (e - ctx.Esp) / 4;
+					const DWORD ret = w[i + 1], next = w[i];
+					const int m = ModuleAt(st, ret);
+					if (m < 0 || !AfterCall(st, ret)) break;
+					scanFrom = i + 1;	// the words below belong to Windows' own frames
+					if (d.modRole[m] != rSystemWrap) { waitMod = m; break; }
+					if (next <= e) break;
+					e = next;
+				}
+			}
 
 			int exclMod = (leafMod >= 0 && leafRole != rSystemWrap) ? leafMod : -1;
 			DWORD exclAddr = exclMod >= 0 ? ctx.Eip : 0;
@@ -1021,9 +1155,7 @@ namespace DeepProbe {
 			int seenCount = 0;
 			if (leafMod >= 0 && leafRole != rSystemWrap) seen[seenCount++] = leafMod;
 
-			const DWORD* w = (const DWORD*)st->stackCopy;
-			const DWORD words = len / 4;
-			for (DWORD i = 0; i < words; i++) {
+			for (DWORD i = scanFrom; i < words; i++) {
 				const DWORD v = w[i];
 				if (v < 0x10000) continue;
 				const int m = ModuleAt(st, v);
@@ -1049,10 +1181,22 @@ namespace DeepProbe {
 			}
 			if (nearMod < 0) nearMod = exclMod;	// no plugin above it: the own (exclusive) module
 
-			if (exclMod >= 0) {
+			if (waiting) {
+				// a wait is not the caller's CPU time: kept apart, by the code that called it (the scan's pick when the walk found none)
+				if (waitMod < 0) waitMod = exclMod;
+				const unsigned wid = waitMod >= 0 ? (unsigned)waitMod : kNoModule;
+				d.waitSamples[wid][t]++;
+				d.waitBucketSamples[wid][bucket]++;
+				if (t == 0) d.mainWaitSamples++;
+				if (waitMod >= 0 && seenCount < 32) {
+					bool dup = false;
+					for (int k = 0; k < seenCount; k++) if (seen[k] == waitMod) { dup = true; break; }
+					if (!dup) seen[seenCount++] = waitMod;
+				}
+			}
+			else if (exclMod >= 0) {
 				d.exclSamples[exclMod][t]++;
 				d.bucketModSamples[exclMod][bucket]++;
-				if (inKernel) d.modKernelSamples[exclMod]++;
 				if (d.modRole[exclMod] == rGame && t == 0 && exclAddr >= d.modBase[exclMod]) {
 					const DWORD rva = exclAddr - d.modBase[exclMod];
 					// key = (bucket << 24) | rva: bucket <= kBucketCount < 128, so the key is positive; rva 0 (the PE header) is never code
@@ -1075,8 +1219,9 @@ namespace DeepProbe {
 			}
 
 			if (t == 0) {
-				const unsigned id = nearMod >= 0 ? (unsigned)nearMod : kNoModule;
-				d.nearSamples[id]++;
+				// a spike's tally: the near module of running code, or kWaitId + the caller of a wait
+				const unsigned id = waiting ? kWaitId + (waitMod >= 0 ? (unsigned)waitMod : kNoModule) : nearMod >= 0 ? (unsigned)nearMod : kNoModule;
+				if (!waiting) d.nearSamples[id]++;
 				if (frame != st->curFrame) {
 					if (st->curFrame >= 0) FinishFrame(st, st->curFrame);
 					st->curFrame = frame;
@@ -1089,13 +1234,122 @@ namespace DeepProbe {
 			}
 		}
 
+		// ---- Other threads (2026-11-29) -------------------------------------------------------------------------------------
+		// The main thread waiting says little until we know who it waits for. Every other thread of the game is followed by its CPU
+		// time only (QueryThreadCycleTime: no suspension, no stack read) and grouped by the module its start address is in (NV SMP
+		// Physics' step thread starts in NVSMPPhysics.dll, DXVK's in d3d9.dll, the game's AI threads in FalloutNV.exe). Each poll
+		// also charges a thread's new cycles, times the share of the main thread's samples since the last poll that were waits, to
+		// "while the main thread waited": the busiest thread there is the likely one it waited on (believed, not proven per frame).
+		// Sampler thread only, never while a thread is suspended.
+
+		// Every 2 s with the module scan: opens the threads not yet followed.
+		inline void ScanThreads(CaptureState* st) {
+			typedef LONG (NTAPI* QueryFn)(HANDLE, int, PVOID, ULONG, PULONG);
+			static QueryFn query = (QueryFn)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+			Counters& d = st->d;
+			HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+			if (snap == INVALID_HANDLE_VALUE) return;
+			const DWORD pid = GetCurrentProcessId();
+			using namespace CpuSplit;
+			// (review) the AI threads' ids are known only once CpuSplit's AI stamps have run: known threads are tagged again each scan
+			const DWORD ai1 = AIThreadIds[kAI1] ? AIThreadIds[kAI1] : AIThreadIds[kAICombined], ai2 = AIThreadIds[kAI2];
+			const DWORD writer = Writer::Detail::Thread ? GetThreadId(Writer::Detail::Thread) : 0;
+			auto kindOf = [&](DWORD id) -> UInt8 {
+				return (id == st->samplerThreadId || id == st->watchThreadId || (writer && id == writer)) ? tkProbe : id == ai1 ? tkAI1 : id == ai2 ? tkAI2 : tkOther;
+			};
+			const int mc = (std::min)((int)d.modCount, (int)kMaxModules);
+			bool seen[kMaxThreads] = {};
+			unsigned dropped = 0;
+			THREADENTRY32 te = {}; te.dwSize = sizeof(te);
+			for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+				if (te.th32OwnerProcessID != pid || te.th32ThreadID == st->threadIds[0]) continue;	// the main thread is sampled
+				const DWORD id = te.th32ThreadID;
+				const LONG count = d.threadCount;
+				LONG at = -1, freeSlot = -1;
+				for (LONG i = 0; i < count; i++) {
+					if (d.threads[i].id == id) { at = i; break; }
+					if (freeSlot < 0 && d.threads[i].id == 0 && !st->threadQuery[i]) freeSlot = i;
+				}
+				if (at >= 0) {
+					// an exited thread whose id Windows already gave to a new one: retired below, the new one added at the next scan
+					DWORD code = 0;
+					if (GetExitCodeThread(st->threadQuery[at], &code) && code != STILL_ACTIVE) continue;
+					seen[at] = true;
+					if (d.threads[at].kind == tkOther) d.threads[at].kind = kindOf(id);
+					continue;
+				}
+				const LONG slot = freeSlot >= 0 ? freeSlot : count;
+				if (slot >= (LONG)kMaxThreads) { dropped++; continue; }
+				HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
+				if (!h) continue;
+				DWORD start = 0;
+				if (query) query(h, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof(start), nullptr);
+				ULONG64 c = 0;
+				QueryThreadCycleTime(h, &c);
+				ThreadRec& r = d.threads[slot];
+				r.mod = (SInt16)ModuleAt(st, start);
+				r.kind = kindOf(id);
+				InterlockedExchange64(&r.cycles, 0);
+				InterlockedExchange64(&r.waitCycles, 0);
+				st->threadQuery[slot] = h;
+				st->threadLastCycles[slot] = c;
+				seen[slot] = true;
+				MemoryBarrier();
+				r.id = id;			// published last: a reader skips id 0
+				if (slot == count) InterlockedExchange(&d.threadCount, count + 1);
+			}
+			CloseHandle(snap);
+			if (dropped > d.threadsDropped) d.threadsDropped = dropped;
+
+			// (review) threads gone since the last scan: their last cycles are left out (at most 2 s); their totals move to the
+			// retired sums of their group, the handle is closed and the slot freed, so a reused thread id gets a slot of its own
+			const LONG count = d.threadCount;
+			for (LONG i = 0; i < count; i++) {
+				ThreadRec& r = d.threads[i];
+				if (!st->threadQuery[i] || seen[i]) continue;
+				const unsigned g = GroupOf(r, mc);
+				InterlockedExchangeAdd64(&d.retiredCycles[g], Read64(r.cycles));
+				InterlockedExchangeAdd64(&d.retiredWait[g], Read64(r.waitCycles));
+				d.retiredThreads[g]++;
+				d.threadsRetired++;
+				r.id = 0;
+				MemoryBarrier();
+				InterlockedExchange64(&r.cycles, 0);
+				InterlockedExchange64(&r.waitCycles, 0);
+				CloseHandle(st->threadQuery[i]);
+				st->threadQuery[i] = nullptr;
+			}
+		}
+
+		// kThreadPollHz times a second: each thread's new cycles; count = false (loading screens, frames over 1 s) only moves the base.
+		inline void PollThreads(CaptureState* st, bool count) {
+			Counters& d = st->d;
+			const unsigned mainS = d.threadSamples[0], waitS = d.mainWaitSamples;
+			const unsigned dm = mainS - st->pollMainSamples, dw = waitS - st->pollWaitSamples;
+			st->pollMainSamples = mainS;
+			st->pollWaitSamples = waitS;
+			const double waitShare = dm ? (std::min)(1.0, (double)dw / dm) : 0.0;
+			const LONG n = d.threadCount;
+			for (LONG i = 0; i < n; i++) {
+				ULONG64 c = 0;
+				if (!st->threadQuery[i] || !QueryThreadCycleTime(st->threadQuery[i], &c)) continue;
+				const ULONG64 delta = c >= st->threadLastCycles[i] ? c - st->threadLastCycles[i] : 0;
+				st->threadLastCycles[i] = c;
+				if (!count) continue;
+				InterlockedExchangeAdd64(&d.threads[i].cycles, (LONG64)delta);
+				InterlockedExchangeAdd64(&d.threads[i].waitCycles, (LONG64)((double)delta * waitShare));
+			}
+		}
+
 		inline DWORD WINAPI SamplerThreadMain(void* param) {
 			CaptureState* st = (CaptureState*)param;
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 			HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
 			const LONGLONG period = -10000000LL / (LONGLONG)(st->sampleHz ? st->sampleHz : kSamplerHz);
 			ScanModules(st);
+			ScanThreads(st);
 			LONGLONG lastScan = QpcNow();
+			st->lastThreadPoll = lastScan;
 			const unsigned threads = st->sampleAI ? 3u : 1u;
 			while (!st->stopSampler.load(std::memory_order_relaxed) && !st->samplerOff) {
 				if (timer) {
@@ -1107,8 +1361,14 @@ namespace DeepProbe {
 				if (st->stopSampler.load(std::memory_order_relaxed) || st->samplerOff) break;
 				if (st->sampleAI) SafeOpenAIThreads(st);
 				const LONGLONG now = QpcNow();
-				if (now - lastScan > 2 * st->qpcFreq) { ScanModules(st); lastScan = now; }
-				if (st->loading) continue;	// loading screens: no samples
+				if (now - lastScan > 2 * st->qpcFreq) { ScanModules(st); ScanThreads(st); lastScan = now; }
+				// Loading screens, and (2026-11-29) a frame already over 1 s, take no samples: the frame table counts such frames
+				// apart as loading frames, and their samples used to land in the DLL and stage tables (a load's file reads and
+				// cell setup charged to whatever was on the stack).
+				const LONG64 frameStart = st->lastFrameQpc;
+				const bool skip = st->loading || (frameStart && now - frameStart > st->qpcFreq);
+				if (now - st->lastThreadPoll >= st->qpcFreq / kThreadPollHz) { PollThreads(st, !skip); st->lastThreadPoll = now; }
+				if (skip) continue;
 				for (unsigned t = 0; t < threads; t++) TakeSample(st, t);
 			}
 			if (st->curFrame >= 0) FinishFrame(st, st->curFrame);
@@ -1180,6 +1440,11 @@ namespace DeepProbe {
 			if (!st || !ms) return;
 			Counters& d = st->d;
 			const UInt32 n = (std::min)(count, (UInt32)CpuSplit::kBucketCount);
+			// (2026-11-29) a loading frame's stages are left out, as the frame table leaves the frame out: a loading screen, or a
+			// main-thread frame of 1 s or more (a cell load runs inside one frame before the loading menu shows)
+			double mainMs = 0.0;
+			for (UInt32 b = 0; b < n && b < (UInt32)CpuSplit::bAICombat; b++) mainMs += ms[b];
+			if (st->loading || mainMs >= 1000.0) return;
 			for (UInt32 b = 0; b < n; b++) {
 				const double v = ms[b];
 				d.bucketSumMs[b] += v;
@@ -1270,9 +1535,8 @@ namespace DeepProbe {
 			std::string out;
 			char buf[160];
 			for (unsigned k = 0; k < r.dllN; k++) {
-				const int m = r.dllMod[k];
-				const char* name = m == (int)kNoModule ? "(outside modules)" : (m >= 0 && m < (int)in.d.modCount ? in.d.modNames[m] : "?");
-				sprintf_s(buf, "%s%s %d%%", k ? "; " : "", name, (int)(100.0 * r.dllCnt[k] / r.dllTotal + 0.5));
+				const std::string name = TallyName(r.dllMod[k], in.d.modNames, (int)in.d.modCount);
+				sprintf_s(buf, "%s%s %d%%", k ? "; " : "", name.c_str(), (int)(100.0 * r.dllCnt[k] / r.dllTotal + 0.5));
 				out += buf;
 			}
 			return out;
@@ -1394,35 +1658,81 @@ namespace DeepProbe {
 			// Sampler DLLs (main thread wall time attribution)
 			const unsigned mainTotal = d.threadSamples[0];
 			const double refFrameMs = sum.avgMs > 0.0 ? sum.avgMs : (sum.durationSec * 1000.0 / frameDiv);
-			for (int m = 0; m < modCount; m++) {
-				const unsigned excl = d.exclSamples[m][0];
-				const unsigned incl = d.inclSamples[m][0];
-				const unsigned nearS = d.nearSamples[m];
-				if (!excl && !incl && !nearS) continue;
+			auto topBucket = [](const unsigned* counts) -> const char* {
+				unsigned bestB = kNoBucket, bestCnt = 0;
+				for (unsigned b = 0; b < CpuSplit::kBucketCount; b++) {
+					if (counts[b] > bestCnt) { bestCnt = counts[b]; bestB = b; }
+				}
+				return bestB < CpuSplit::kBucketCount ? CpuSplit::BucketNames[bestB] : "-";
+			};
+			for (int m = 0; m <= modCount; m++) {
+				const unsigned idx = m == modCount ? kNoModule : (unsigned)m;	// kNoModule: waits whose caller was not found
+				const unsigned excl = idx == kNoModule ? 0u : d.exclSamples[idx][0];
+				const unsigned incl = idx == kNoModule ? 0u : d.inclSamples[idx][0];
+				const unsigned nearS = idx == kNoModule ? 0u : d.nearSamples[idx];
+				const unsigned waitS = d.waitSamples[idx][0];
+				if (!excl && !incl && !nearS && !waitS) continue;
 				const double inclPct = mainTotal ? (100.0 * incl / mainTotal) : 0.0;
 				const double exclPct = mainTotal ? (100.0 * excl / mainTotal) : 0.0;
 				const double nearPct = mainTotal ? (100.0 * nearS / mainTotal) : 0.0;
-				if (excl == 0 && nearS == 0 && inclPct < 0.3) continue;
+				const double waitPct = mainTotal ? (100.0 * waitS / mainTotal) : 0.0;
 				DllRow r;
-				r.name = d.modNames[m];
-				r.role = RoleLabel(d.modRole[m]);
-				r.mo2Mod = Mo2ModOf(d.modPaths[m]);
+				r.name = idx == kNoModule ? "(wait caller not found)" : d.modNames[idx];
+				r.role = idx == kNoModule ? "-" : RoleLabel(d.modRole[idx]);
+				r.mo2Mod = idx == kNoModule ? "" : Mo2ModOf(d.modPaths[idx]);
 				r.exclSamples = excl;
 				r.inclSamples = incl;
 				r.nearSamples = nearS;
+				r.waitSamples = waitS;
 				r.exclPct = exclPct;
 				r.inclPct = inclPct;
 				r.nearPct = nearPct;
+				r.waitPct = waitPct;
 				r.exclMs = (exclPct * 0.01) * refFrameMs;
 				r.inclMs = (inclPct * 0.01) * refFrameMs;
 				r.nearMs = (nearPct * 0.01) * refFrameMs;
-				r.waitPct = excl ? (100.0 * d.modKernelSamples[m] / excl) : 0.0;
-				unsigned bestB = kNoBucket, bestCnt = 0;
-				for (unsigned b = 0; b < CpuSplit::kBucketCount; b++) {
-					if (d.bucketModSamples[m][b] > bestCnt) { bestCnt = d.bucketModSamples[m][b]; bestB = b; }
+				r.waitMs = (waitPct * 0.01) * refFrameMs;
+				r.topStage = idx == kNoModule ? "-" : topBucket(d.bucketModSamples[idx]);
+				r.waitStage = topBucket(d.waitBucketSamples[idx]);
+				if (waitS) sum.waits.push_back(r);
+				if (excl == 0 && nearS == 0 && waitS == 0 && inclPct < 0.3) continue;
+				if (idx != kNoModule) sum.dlls.push_back(std::move(r));
+			}
+			std::sort(sum.waits.begin(), sum.waits.end(), [](const DllRow& a, const DllRow& b) { return a.waitSamples > b.waitSamples; });
+			sum.mainWaitPct = mainTotal ? 100.0 * d.mainWaitSamples / mainTotal : 0.0;
+			sum.mainWaitMs = sum.mainWaitPct * 0.01 * refFrameMs;
+
+			// Other threads by start module: CPU ms per frame, and the part that ran while the main thread waited
+			{
+				const double ticksPerMsT = in.ticksPerMs > 1.0 ? in.ticksPerMs : 3000000.0;
+				const LONG tc = (std::min)((LONG)d.threadCount, (LONG)kMaxThreads);
+				sum.threadsDropped = d.threadsDropped;
+				// groups (GroupOf): a module index, kNoModule (start outside any module), the game's two AI threads and the probe's
+				// own threads apart from the rest of their module; threads that exited count in their group's retired sums
+				std::vector<ThreadGroupRow> groups(kThreadGroups);
+				for (LONG i = 0; i < tc; i++) {
+					const ThreadRec& tr = d.threads[i];
+					if (!tr.id) continue;
+					sum.threadsFollowed++;
+					const double ms = (double)tr.cycles / ticksPerMsT / frameDiv;
+					ThreadGroupRow& row = groups[GroupOf(tr, modCount)];
+					row.threads++;
+					row.cpuMs += ms;
+					row.whileWaitMs += (double)tr.waitCycles / ticksPerMsT / frameDiv;
+					row.topThreadMs = (std::max)(row.topThreadMs, ms);
 				}
-				r.topStage = bestB < CpuSplit::kBucketCount ? CpuSplit::BucketNames[bestB] : "-";
-				sum.dlls.push_back(std::move(r));
+				sum.threadsFollowed += d.threadsRetired;
+				for (unsigned g = 0; g < kThreadGroups; g++) {
+					ThreadGroupRow& row = groups[g];
+					row.threads += d.retiredThreads[g];
+					row.cpuMs += (double)d.retiredCycles[g] / ticksPerMsT / frameDiv;
+					row.whileWaitMs += (double)d.retiredWait[g] / ticksPerMsT / frameDiv;
+					if (!row.threads || row.cpuMs < 0.005) continue;
+					row.name = GroupName(g, d.modNames, modCount);
+					row.role = g == kGroupAI1 || g == kGroupAI2 ? "Game" : g == kGroupProbe ? "Vegas Shaders" : g == kNoModule ? "-" : RoleLabel(d.modRole[g]);
+					sum.threadGroups.push_back(std::move(row));
+				}
+				std::sort(sum.threadGroups.begin(), sum.threadGroups.end(), [](const ThreadGroupRow& a, const ThreadGroupRow& b) { return a.cpuMs > b.cpuMs; });
 			}
 			if (d.nearSamples[kNoModule]) {
 				DllRow r;
@@ -1545,9 +1855,34 @@ namespace DeepProbe {
 					if (dl.role == "NVSE Plugin" || dl.role == "DLL / Overlay") pluginsMs += dl.exclMs;
 					else if (dl.role == "Vegas Shaders") vegasCpuMs += dl.exclMs;
 				}
-				char vbuf[512];
+				char vbuf[1024];
+				// (2026-11-29) the busiest other thread while the main thread waited (the game's AI threads count: the main thread waits
+				// for them too; the probe's own threads do not)
+				const std::string probeGroup = GroupName(kGroupProbe, nullptr, 0);
+				const ThreadGroupRow* waitedOn = nullptr;
+				for (const auto& g : sum.threadGroups) {
+					if (g.name == probeGroup) continue;
+					if (!waitedOn || g.whileWaitMs > waitedOn->whileWaitMs) waitedOn = &g;
+				}
+				const DllRow* topWait = sum.waits.empty() ? nullptr : &sum.waits[0];
+				// (review) a wait at the frame's end is Present or a frame limiter sleeping, not another thread's work
+				const bool endOfFrameWait = topWait && (topWait->waitStage == CpuSplit::BucketNames[CpuSplit::bPresent] ||
+					topWait->waitStage == CpuSplit::BucketNames[CpuSplit::bAfterPresent] || topWait->waitStage == CpuSplit::BucketNames[CpuSplit::bEndFrame] ||
+					topWait->waitStage == CpuSplit::BucketNames[CpuSplit::bFrameEnd]);
 				if (sum.avgMs <= 0.0) {
 					sprintf_s(vbuf, "Too few frames collected (%u) to diagnose.", sum.frames);
+				}
+				else if (sum.mainWaitMs > 0.3 * sum.avgMs && sum.mainWaitMs > 5.0 && topWait && !endOfFrameWait) {
+					// The main thread spends most of the frame blocked: say where and on whom before any CPU verdict
+					char who[320] = "";
+					const bool onThread = waitedOn && waitedOn->whileWaitMs > 0.25 * sum.mainWaitMs;
+					if (onThread)
+						_snprintf_s(who, _TRUNCATE, " Meanwhile %.60s's thread%s ran %.1f ms/f (%.1f of it while the main thread waited): most likely what it waits for.",
+							waitedOn->name.c_str(), waitedOn->threads > 1 ? "s" : "", waitedOn->cpuMs, waitedOn->whileWaitMs);
+					_snprintf_s(vbuf, _TRUNCATE, "Main thread %s: %.1f ms/f (%.0f%% of the frame) blocked, most of it in a wait called by %.60s (%.1f ms/f, %s).%s CPU: Update %.1f ms + Render %.1f ms incl. the waits (Vegas Shaders CPU ~%.1f ms).",
+						onThread ? "waiting on another thread" : "blocked (waiting or sleeping)",
+						sum.mainWaitMs, sum.mainWaitPct, topWait->name.c_str(), topWait->waitMs, topWait->waitStage.c_str(), who,
+						sum.updateMs, sum.renderCpuMs, vegasCpuMs);
 				}
 				else if (sum.presentMs > sum.updateMs && sum.presentMs > sum.renderCpuMs && sum.presentMs > 0.45 * sum.avgMs) {
 					sprintf_s(vbuf, "GPU / VSync / Present-limited: %.1f ms/f spent in Present/GPU wait vs %.1f ms Game Update + %.1f ms Render CPU (Vegas Shaders GPU ~%.1f ms).",
@@ -1628,14 +1963,37 @@ namespace DeepProbe {
 			appendf("\n");
 
 			appendf("--- 3. LOADED DLLs / PLUGINS (%u Hz Stack Sampler, %u Main Samples) -------------------\n", in.sampleHz, mainTotal);
-			appendf("  own = the module the time is spent in (Windows code charged to its caller); near = the first plugin DLL among the\n");
-			appendf("  next return addresses (engine work a plugin's hook calls is charged to the plugin; heuristic); incl = on the stack.\n");
-			appendf("%-28s %-14s %8s %7s %8s %8s %6s  %-26s %s\n",
-				"Module", "Role", "Own ms", "Own %", "Near ms", "Incl ms", "Wait%", "Top Stage", "MO2 mod");
+			appendf("  CPU = running code in the module (Windows code charged to its caller); near = CPU of the first plugin DLL among the\n");
+			appendf("  next return addresses (engine work a plugin's hook calls is charged to the plugin; heuristic); wait = the main thread\n");
+			appendf("  blocked in a Windows wait this module called (not its CPU: see 3a for whom it waited on); incl = on the stack.\n");
+			appendf("%-28s %-14s %8s %7s %8s %8s %8s  %-26s %s\n",
+				"Module", "Role", "CPU ms", "CPU %", "Near ms", "Wait ms", "Incl ms", "Top Stage (CPU)", "MO2 mod");
 			for (size_t i = 0; i < sum.dlls.size() && i < 40; i++) {
 				const DllRow& r = sum.dlls[i];
-				appendf("%-28.28s %-14s %8.2f %6.1f%% %8.2f %8.2f %5.0f%%  %-26.26s %s\n",
-					r.name.c_str(), r.role.c_str(), r.exclMs, r.exclPct, r.nearMs, r.inclMs, r.waitPct, r.topStage.c_str(), r.mo2Mod.c_str());
+				appendf("%-28.28s %-14s %8.2f %6.1f%% %8.2f %8.2f %8.2f  %-26.26s %s\n",
+					r.name.c_str(), r.role.c_str(), r.exclMs, r.exclPct, r.nearMs, r.waitMs, r.inclMs, r.topStage.c_str(), r.mo2Mod.c_str());
+			}
+			appendf("\n--- 3a. MAIN THREAD WAITS AND OTHER THREADS ------------------------------------------\n");
+			appendf("Main thread blocked in Windows waits: %.2f ms/f (%.1f%% of its samples). The wait's caller is found by following\n",
+				sum.mainWaitMs, sum.mainWaitPct);
+			appendf("Windows' own frame chain to the first return address outside it.\n");
+			if (!sum.waits.empty()) {
+				appendf("  %-28s %-14s %8s %7s  %s\n", "Wait called by", "Role", "ms/f", "% main", "Top stage");
+				for (size_t i = 0; i < sum.waits.size() && i < 12; i++) {
+					const DllRow& r = sum.waits[i];
+					if (r.waitMs < 0.01) break;
+					appendf("  %-28.28s %-14s %8.2f %6.1f%%  %s\n", r.name.c_str(), r.role.c_str(), r.waitMs, r.waitPct, r.waitStage.c_str());
+				}
+			}
+			appendf("\nOther threads (%u followed%s; CPU time only, never suspended), by the module each thread started in:\n",
+				sum.threadsFollowed, sum.threadsDropped ? ", more left out: table full" : "");
+			appendf("  'while main waited' = its CPU time times the share of the main thread's samples that were waits at that moment:\n");
+			appendf("  the busiest there is the likely thread the main thread waited on (believed, not proven per frame).\n");
+			appendf("  %-32s %-14s %7s %9s %12s %11s\n", "Started in", "Role", "Threads", "CPU ms/f", "while waited", "busiest 1");
+			for (size_t i = 0; i < sum.threadGroups.size() && i < 16; i++) {
+				const ThreadGroupRow& g = sum.threadGroups[i];
+				if (g.cpuMs < 0.05) break;
+				appendf("  %-32.32s %-14s %7u %9.2f %12.2f %11.2f\n", g.name.c_str(), g.role.c_str(), g.threads, g.cpuMs, g.whileWaitMs, g.topThreadMs);
 			}
 			if (!sum.driverCallers.empty()) {
 				appendf("\n  Driver / DXVK CPU Time by Calling Module:\n");
@@ -1741,13 +2099,16 @@ namespace DeepProbe {
 
 			// CSV files of a live session
 			if (in.live) {
-				std::string t = "name,role,path,mo2_mod,own_samples,own_ms_per_frame,near_samples,near_ms_per_frame,incl_ms_per_frame,top_stage\n";
+				// own = CPU only since 2026-11-29; the wait columns are new and last (tools reading by name keep working)
+				std::string t = "name,role,path,mo2_mod,own_samples,own_ms_per_frame,near_samples,near_ms_per_frame,incl_ms_per_frame,top_stage,wait_samples,wait_ms_per_frame,wait_top_stage\n";
 				for (const auto& r : sum.dlls) {
-					char line[256];
+					char line[256], tail[96];
 					sprintf_s(line, ",%u,%.4f,%u,%.4f,%.4f,", r.exclSamples, r.exclMs, r.nearSamples, r.nearMs, r.inclMs);
+					sprintf_s(tail, ",%u,%.4f,", r.waitSamples, r.waitMs);
 					std::string path;
 					for (int m = 0; m < modCount; m++) if (r.name == d.modNames[m]) { path = d.modPaths[m]; break; }
-					t += CsvText(r.name) + "," + CsvText(r.role) + "," + CsvText(path) + "," + CsvText(r.mo2Mod) + line + CsvText(r.topStage) + "\n";
+					t += CsvText(r.name) + "," + CsvText(r.role) + "," + CsvText(path) + "," + CsvText(r.mo2Mod) + line + CsvText(r.topStage) +
+						tail + CsvText(r.waitSamples ? r.waitStage : std::string()) + "\n";
 				}
 				Writer::WriteFileAtomic(in.folder + "\\modules.csv", t);
 
@@ -1903,7 +2264,7 @@ namespace DeepProbe {
 			EnsureScriptHook();
 			CaptureState* st = new CaptureState();
 			memset(&st->d, 0, sizeof(Counters));
-			st->d.wow64Cpu = -1;
+			st->d.wow64Cpu = st->d.ntdllMod = st->d.win32uMod = -1;
 			st->live = live;
 			st->durationSec = live ? 0.0 : (durationSec < 1.0 ? 1.0 : durationSec > 60.0 ? 60.0 : durationSec);
 			st->reopenMenu = !live && reopenMenu;
@@ -1962,9 +2323,10 @@ namespace DeepProbe {
 			if (st->threadHandles[0] && st->stackCopy) {
 				// The sampler is made suspended, the watchdog next (it watches the sampler's handle), then the sampler runs: no
 				// sample is ever taken without a watchdog. No watchdog: the sampler is told to stop before it runs its first line.
-				st->threadHandle = CreateThread(nullptr, 256 * 1024, &SamplerThreadMain, st, CREATE_SUSPENDED, nullptr);
+				// (their ids before the sampler runs: its thread table labels them as the probe's own)
+				st->threadHandle = CreateThread(nullptr, 256 * 1024, &SamplerThreadMain, st, CREATE_SUSPENDED, &st->samplerThreadId);
 				if (st->threadHandle) {
-					st->watchHandle = CreateThread(nullptr, 64 * 1024, &WatchThreadMain, st, 0, nullptr);
+					st->watchHandle = CreateThread(nullptr, 64 * 1024, &WatchThreadMain, st, 0, &st->watchThreadId);
 					if (!st->watchHandle) {
 						InterlockedExchange(&st->samplerOff, 1);
 						st->stopSampler.store(true, std::memory_order_release);
@@ -2033,6 +2395,9 @@ namespace DeepProbe {
 			for (int t = 0; t < 3; t++) {
 				if (st->threadHandles[t]) { CloseHandle(st->threadHandles[t]); st->threadHandles[t] = nullptr; }
 			}
+			for (unsigned i = 0; i < kMaxThreads; i++) {
+				if (st->threadQuery[i]) { CloseHandle(st->threadQuery[i]); st->threadQuery[i] = nullptr; }
+			}
 			if (st->stackCopy) { VirtualFree(st->stackCopy, 0, MEM_RELEASE); st->stackCopy = nullptr; }
 			delete st;
 		}
@@ -2045,9 +2410,32 @@ namespace DeepProbe {
 			return &st->snaps[(st->snapNext + kSnapCount - 1 - back) % kSnapCount];
 		}
 
+		// (2026-11-29) waits by caller and other threads' cycles by start module, cumulative, into a snapshot
+		inline void SnapWaitsThreads(const CaptureState* st, SecSnap& s) {
+			const Counters& d = st->d;
+			for (unsigned m = 0; m <= kMaxModules; m++) s.wait[m] = d.waitSamples[m][0];
+			memset(s.grpCycles, 0, sizeof(s.grpCycles));
+			memset(s.grpWait, 0, sizeof(s.grpWait));
+			const LONG tc = (std::min)((LONG)d.threadCount, (LONG)kMaxThreads);
+			const int mc = (std::min)((int)d.modCount, (int)kMaxModules);
+			// the live counters, read whole (interlocked: 64-bit values on 32-bit code); exited threads from their group's retired sums
+			for (unsigned g = 0; g < kThreadGroups; g++) {
+				s.grpCycles[g] = (ULONG64)Read64(d.retiredCycles[g]);
+				s.grpWait[g] = (ULONG64)Read64(d.retiredWait[g]);
+			}
+			for (LONG i = 0; i < tc; i++) {
+				const ThreadRec& tr = d.threads[i];
+				if (!tr.id) continue;
+				const unsigned g = GroupOf(tr, mc);
+				s.grpCycles[g] += (ULONG64)Read64(tr.cycles);
+				s.grpWait[g] += (ULONG64)Read64(tr.waitCycles);
+			}
+		}
+
 		inline void TakeSecSnap(CaptureState* st, double nowMs) {
 			SecSnap& s = st->snaps[st->snapNext];
 			const Counters& d = st->d;
+			SnapWaitsThreads(st, s);
 			s.tMs = nowMs;
 			s.frames = d.frames; s.sumMs = d.sumMs; s.worstMs = st->secWorstMs;
 			s.mainSamples = d.threadSamples[0]; s.spikes = d.spikeCount;
@@ -2199,6 +2587,7 @@ namespace DeepProbe {
 				memcpy(now.near_, d.nearSamples, sizeof(now.near_));
 				memcpy(now.modTicks, d.modSelfTicks, sizeof(now.modTicks));
 				memcpy(now.bucketSum, d.bucketSumMs, sizeof(now.bucketSum));
+				SnapWaitsThreads(st, now);
 				to = &now;
 				from = nullptr;
 			}
@@ -2233,20 +2622,41 @@ namespace DeepProbe {
 			// DLLs: share of the window's samples x the window's mean frame time
 			v.dlls.clear();
 			const int modCount = (std::min)((int)d.modCount, (int)kMaxModules);
+			unsigned waitAll = 0;
 			for (int m = 0; m <= modCount; m++) {
 				const unsigned idx = m == modCount ? kNoModule : (unsigned)m;
 				const unsigned nearS = B.near_[idx] - A.near_[idx];
 				const unsigned ownS = idx == kNoModule ? 0u : B.own[idx] - A.own[idx];
-				if (!nearS && !ownS) continue;
+				const unsigned waitS = B.wait[idx] - A.wait[idx];
+				waitAll += waitS;
+				if (!nearS && !ownS && !waitS) continue;
 				LiveDll r;
-				r.name = idx == kNoModule ? "(code outside any module)" : d.modNames[idx];
-				r.role = idx == kNoModule ? "Trampolines / JIT" : RoleLabel(d.modRole[idx]);
+				r.name = idx == kNoModule ? "(outside modules / wait caller not found)" : d.modNames[idx];
+				r.role = idx == kNoModule ? "-" : RoleLabel(d.modRole[idx]);
 				r.nearMs = samples ? (double)nearS / samples * v.windowAvgMs : 0.0;
 				r.ownMs = samples ? (double)ownS / samples * v.windowAvgMs : 0.0;
+				r.waitMs = samples ? (double)waitS / samples * v.windowAvgMs : 0.0;
 				v.dlls.push_back(std::move(r));
 			}
-			std::sort(v.dlls.begin(), v.dlls.end(), [](const LiveDll& a, const LiveDll& b) { return a.nearMs > b.nearMs; });
+			v.waitMs = samples ? (double)waitAll / samples * v.windowAvgMs : 0.0;
+			std::sort(v.dlls.begin(), v.dlls.end(), [](const LiveDll& a, const LiveDll& b) { return a.nearMs + a.waitMs > b.nearMs + b.waitMs; });
 			if (v.dlls.size() > 20) v.dlls.resize(20);
+
+			// Other threads by start module (cycles at the TSC rate of this window)
+			v.threads.clear();
+			const double tscPerMsT = B.tMs > startMs ? (double)(B.tsc - startTsc) / (B.tMs - startMs) : 0.0;
+			for (unsigned g = 0; g < kThreadGroups && tscPerMsT > 0.0; g++) {
+				// (review) a group's sum can step back for a moment while an exited thread moves to the retired sums: clamped at 0
+				const ULONG64 c = B.grpCycles[g] > A.grpCycles[g] ? B.grpCycles[g] - A.grpCycles[g] : 0;
+				if (!c) continue;
+				LiveThreads r;
+				r.name = GroupName(g, d.modNames, modCount);
+				r.cpuMs = (double)c / tscPerMsT / fdiv;
+				r.whileWaitMs = B.grpWait[g] > A.grpWait[g] ? (double)(B.grpWait[g] - A.grpWait[g]) / tscPerMsT / fdiv : 0.0;
+				if (r.cpuMs >= 0.05) v.threads.push_back(std::move(r));
+			}
+			std::sort(v.threads.begin(), v.threads.end(), [](const LiveThreads& a, const LiveThreads& b) { return a.cpuMs > b.cpuMs; });
+			if (v.threads.size() > 10) v.threads.resize(10);
 
 			// Scripts by plugin: exact ticks
 			v.scriptMods.clear();
@@ -2280,9 +2690,8 @@ namespace DeepProbe {
 				if (it->dllsIn && it->dllTotal) {
 					char buf[120];
 					for (unsigned k = 0; k < it->dllN; k++) {
-						const int m = it->dllMod[k];
-						const char* name = m == (int)kNoModule ? "(outside modules)" : (m >= 0 && m < modCount ? d.modNames[m] : "?");
-						sprintf_s(buf, "%s%s %d%%", k ? ", " : "", name, (int)(100.0 * it->dllCnt[k] / it->dllTotal + 0.5));
+						const std::string name = TallyName(it->dllMod[k], d.modNames, modCount);
+						sprintf_s(buf, "%s%.80s %d%%", k ? ", " : "", name.c_str(), (int)(100.0 * it->dllCnt[k] / it->dllTotal + 0.5));
 						s.dlls += buf;
 					}
 				}

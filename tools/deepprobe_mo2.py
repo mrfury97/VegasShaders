@@ -172,6 +172,8 @@ def main():
     for s in spikes:
         top = (s.get("top_near_dlls") or "").split(";")[0].strip()
         name = top.rsplit(" ", 1)[0] if top else ""
+        if name.startswith("waiting in "):   # (2026-11-29) a spike led by a main-thread wait: credited to the wait's caller
+            name = name[len("waiting in "):]
         if name.lower() in dll_owner:
             row(dll_owner[name.lower()])["spikes"] += 1
 

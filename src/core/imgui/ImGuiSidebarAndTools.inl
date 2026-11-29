@@ -1110,11 +1110,27 @@ static void RenderProfilerIndicator() {
 			line(text);
 			sprintf_s(text, "spikes %u | probe %.2f ms/f%s", v.spikes, v.probeMs, v.samplerOff ? " | SAMPLER OFF" : "");
 			line(text);
-			for (size_t i = 0, shown = 0; i < v.dlls.size() && shown < 3; i++) {
-				if (v.dlls[i].role == std::string("Game") || v.dlls[i].role == std::string("OS / CRT") || v.dlls[i].role == std::string("Windows")) continue;
-				sprintf_s(text, "%.40s %.2f ms", v.dlls[i].name.c_str(), v.dlls[i].nearMs);
+			// (2026-11-29) a main thread mostly waiting: whose wait, and the busiest other thread meanwhile
+			if (v.avg10Ms > 0.0 && v.waitMs > 0.2 * v.avg10Ms) {
+				const DeepProbe::LiveDll* w = nullptr;
+				for (const auto& d : v.dlls) if (!w || d.waitMs > w->waitMs) w = &d;
+				const DeepProbe::LiveThreads* t = nullptr;
+				for (const auto& th : v.threads) if (!t || th.whileWaitMs > t->whileWaitMs) t = &th;
+				_snprintf_s(text, _TRUNCATE, "main waits %.1f ms (called by %.32s)%s%.32s", v.waitMs, w ? w->name.c_str() : "?",
+					t ? " | busiest meanwhile: " : "", t ? t->name.c_str() : "");
 				line(text);
-				shown++;
+			}
+			// the top three plugin DLLs by near (CPU) ms (the list itself is sorted by near + wait since 2026-11-29)
+			const DeepProbe::LiveDll* top[3] = {};
+			for (const auto& d : v.dlls) {
+				if (d.role == std::string("Game") || d.role == std::string("OS / CRT") || d.role == std::string("Windows") || d.nearMs <= 0.0) continue;
+				for (int k = 0; k < 3; k++) {
+					if (!top[k] || d.nearMs > top[k]->nearMs) { for (int j = 2; j > k; j--) top[j] = top[j - 1]; top[k] = &d; break; }
+				}
+			}
+			for (int k = 0; k < 3 && top[k]; k++) {
+				sprintf_s(text, "%.40s %.2f ms", top[k]->name.c_str(), top[k]->nearMs);
+				line(text);
 			}
 		}
 		LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
@@ -1155,9 +1171,13 @@ static void DrawDeepProbeLive() {
 	if (ImGui::BeginTable("##live_cols", 2, ImGuiTableFlags_SizingStretchSame)) {
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextColored(MenuSkin::Heading(0.25f), "DLLs (main thread, %u samples)", v.windowSamples);
-		if (ImGui::BeginTable("##live_dlls", 4, flags)) {
-			ImGui::TableSetupColumn("Module"); ImGui::TableSetupColumn("Role"); ImGui::TableSetupColumn("Near ms"); ImGui::TableSetupColumn("Own ms");
+		ImGui::TextColored(MenuSkin::Heading(0.25f), "DLLs (main thread, %u samples; waiting %.2f ms/f)", v.windowSamples, v.waitMs);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Near / CPU ms: running code. Wait ms: the main thread blocked in a Windows wait this module called\n"
+				"(not its CPU time). Other threads below: whose thread ran while it waited.");
+		if (ImGui::BeginTable("##live_dlls", 5, flags)) {
+			ImGui::TableSetupColumn("Module"); ImGui::TableSetupColumn("Role"); ImGui::TableSetupColumn("Near ms"); ImGui::TableSetupColumn("CPU ms");
+			ImGui::TableSetupColumn("Wait ms");
 			ImGui::TableHeadersRow();
 			for (const auto& d : v.dlls) {
 				ImGui::TableNextRow();
@@ -1165,6 +1185,19 @@ static void DrawDeepProbeLive() {
 				ImGui::TableNextColumn(); ImGui::TextUnformatted(d.role.c_str());
 				ImGui::TableNextColumn(); ImGui::Text("%.3f", d.nearMs);
 				ImGui::TableNextColumn(); ImGui::Text("%.3f", d.ownMs);
+				ImGui::TableNextColumn(); if (d.waitMs > 0.0005) ImGui::Text("%.3f", d.waitMs); else ImGui::TextDisabled("-");
+			}
+			ImGui::EndTable();
+		}
+		ImGui::TextColored(MenuSkin::Heading(0.25f), "Other threads by start module (CPU ms/frame)");
+		if (ImGui::BeginTable("##live_threads", 3, flags)) {
+			ImGui::TableSetupColumn("Started in"); ImGui::TableSetupColumn("CPU ms"); ImGui::TableSetupColumn("While main waited");
+			ImGui::TableHeadersRow();
+			for (const auto& t : v.threads) {
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn(); ImGui::TextUnformatted(t.name.c_str());
+				ImGui::TableNextColumn(); ImGui::Text("%.2f", t.cpuMs);
+				ImGui::TableNextColumn(); ImGui::Text("%.2f", t.whileWaitMs);
 			}
 			ImGui::EndTable();
 		}
@@ -1297,10 +1330,13 @@ static void DrawDeepProbeWindowBody() {
 					s.cellDesc.c_str(), s.activeLights, s.totalLights, s.actorsHigh, s.actorsMidHigh, s.actorsMidLow, s.actorsLow,
 					s.vasUsedMB, s.vasTotalMB, s.loadedPlugins, s.loadedDlls);
 				ImGui::Spacing();
-				ImGui::TextColored(MenuSkin::Heading(0.25f), "Top DLLs (Main Thread Exclusive)");
-				if (ImGui::BeginTable("##ov_dlls", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+				// (2026-11-29) waits apart from CPU time
+				ImGui::Text("Main thread blocked in Windows waits: %.2f ms/f (%.1f%%)%s%s", s.mainWaitMs, s.mainWaitPct,
+					s.waits.empty() ? "" : ", most of it in a wait called by ", s.waits.empty() ? "" : s.waits[0].name.c_str());
+				ImGui::TextColored(MenuSkin::Heading(0.25f), "Top DLLs (Main Thread CPU)");
+				if (ImGui::BeginTable("##ov_dlls", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 					ImGui::TableSetupColumn("Module"); ImGui::TableSetupColumn("Role");
-					ImGui::TableSetupColumn("Excl ms/f"); ImGui::TableSetupColumn("Incl ms/f"); ImGui::TableSetupColumn("Top Stage");
+					ImGui::TableSetupColumn("CPU ms/f"); ImGui::TableSetupColumn("Wait ms/f"); ImGui::TableSetupColumn("Incl ms/f"); ImGui::TableSetupColumn("Top Stage");
 					ImGui::TableHeadersRow();
 					for (size_t i = 0; i < s.dlls.size() && i < 8; i++) {
 						const auto& d = s.dlls[i];
@@ -1308,10 +1344,29 @@ static void DrawDeepProbeWindowBody() {
 						ImGui::TableNextColumn(); ImGui::TextUnformatted(d.name.c_str());
 						ImGui::TableNextColumn(); ImGui::TextUnformatted(d.role.c_str());
 						ImGui::TableNextColumn(); ImGui::Text("%.2f (%.1f%%)", d.exclMs, d.exclPct);
+						ImGui::TableNextColumn(); ImGui::Text("%.2f", d.waitMs);
 						ImGui::TableNextColumn(); ImGui::Text("%.2f (%.1f%%)", d.inclMs, d.inclPct);
 						ImGui::TableNextColumn(); ImGui::TextUnformatted(d.topStage.c_str());
 					}
 					ImGui::EndTable();
+				}
+				if (!s.threadGroups.empty()) {
+					ImGui::TextColored(MenuSkin::Heading(0.25f), "Other Threads (CPU, by start module)");
+					if (ImGui::BeginTable("##ov_threads", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+						ImGui::TableSetupColumn("Started in"); ImGui::TableSetupColumn("Threads"); ImGui::TableSetupColumn("CPU ms/f");
+						ImGui::TableSetupColumn("While main waited"); ImGui::TableSetupColumn("Busiest one");
+						ImGui::TableHeadersRow();
+						for (size_t i = 0; i < s.threadGroups.size() && i < 8; i++) {
+							const auto& g = s.threadGroups[i];
+							ImGui::TableNextRow();
+							ImGui::TableNextColumn(); ImGui::TextUnformatted(g.name.c_str());
+							ImGui::TableNextColumn(); ImGui::Text("%u", g.threads);
+							ImGui::TableNextColumn(); ImGui::Text("%.2f", g.cpuMs);
+							ImGui::TableNextColumn(); ImGui::Text("%.2f", g.whileWaitMs);
+							ImGui::TableNextColumn(); ImGui::Text("%.2f", g.topThreadMs);
+						}
+						ImGui::EndTable();
+					}
 				}
 				ImGui::Spacing();
 				ImGui::TextColored(MenuSkin::Heading(0.25f), "Top Script Mods (.esp/.esm)");
@@ -1335,12 +1390,13 @@ static void DrawDeepProbeWindowBody() {
 				ImGui::Text("Main thread samples: %u (AI1: %u, AI2: %u) | probe cost ~%.3f ms/f (sampler %.3f, %.1f us/sample; scripts %.3f; bookkeeping %.3f)%s",
 					s.samplerMainSamples, s.samplerAi1Samples, s.samplerAi2Samples, s.probeMs, s.probeSamplerMs, s.stallUsPerSample, s.probeScriptMs, s.probeOwnMs,
 					s.watchdogTrips ? " | WATCHDOG turned the sampler off" : "");
-				ImGui::TextDisabled("Excl = time in the module itself; Near = the first plugin DLL among the next return addresses (engine work a plugin's hook calls).");
+				ImGui::TextDisabled("CPU = code running in the module; Near = CPU of the first plugin DLL among the next return addresses (engine work a plugin's hook calls);\n"
+					"Wait = the main thread blocked in a Windows wait this module called (not its CPU; the Overview tab shows the other threads).");
 				if (ImGui::BeginTable("##dlls_tbl", 8, tblFlags, ImVec2(0.0f, 260.0f))) {
 					ImGui::TableSetupColumn("Module"); ImGui::TableSetupColumn("Role");
-					ImGui::TableSetupColumn("Excl ms/f"); ImGui::TableSetupColumn("Excl %");
+					ImGui::TableSetupColumn("CPU ms/f"); ImGui::TableSetupColumn("CPU %");
 					ImGui::TableSetupColumn("Near ms/f");
-					ImGui::TableSetupColumn("Incl ms/f"); ImGui::TableSetupColumn("Wait %");
+					ImGui::TableSetupColumn("Incl ms/f"); ImGui::TableSetupColumn("Wait ms/f");
 					ImGui::TableSetupColumn("Top Stage");
 					ImGui::TableHeadersRow();
 					for (const auto& d : s.dlls) {
@@ -1352,7 +1408,7 @@ static void DrawDeepProbeWindowBody() {
 						ImGui::TableNextColumn(); ImGui::Text("%.1f%%", d.exclPct);
 						ImGui::TableNextColumn(); ImGui::Text("%.2f", d.nearMs);
 						ImGui::TableNextColumn(); ImGui::Text("%.2f (%.1f%%)", d.inclMs, d.inclPct);
-						ImGui::TableNextColumn(); ImGui::Text("%.0f%%", d.waitPct);
+						ImGui::TableNextColumn(); ImGui::Text("%.2f", d.waitMs);
 						ImGui::TableNextColumn(); ImGui::TextUnformatted(d.topStage.c_str());
 					}
 					ImGui::EndTable();
