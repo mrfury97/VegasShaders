@@ -758,6 +758,7 @@ RemovePrecipitations = false   # Disables vanilla rain and other precipitations.
 ForceReflections = true     # Always render the full world in reflection for HD reflections.
 RemoveUnderwater = false    # Disables fog underwater. Not compatible with custom underwater shader.
 ReflectionClipFix = true # UNOFFICIAL, BUG FIX (on by default): water reflections lost the far buildings and showed below-water ground when you looked level or up. The game sets the reflection's water-height clip plane once, before the reflection pass binds a vertex shader, and the driver then applies it wrongly to that pass's draws; the mod re-issues the same plane at every draw of the pass so it takes. Off = the game's behaviour. Applies immediately.
+SkipPlanarTest = false # TEST (2026-11-29), live: skips the game's planar water reflection pass to measure its cost; the water then looks wrong (stale or no reflection). Leave false.
 
 [_Main.Menu.Keys]
 KeyEnable = 24              # Keycode for the hotkey to activate the main menu.

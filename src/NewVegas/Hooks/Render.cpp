@@ -6074,6 +6074,10 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		if ((const void*)Camera == ScopeCamera::LastCamera) ScopeCamera::ReflectionCallsExtra++;
 	}
 	ReflectionProbe::HookCamera = Camera;
+	// TEST 2026-11-29 (room 02, water reflection cost): [Main.Main.Water] SkipPlanarTest skips the game's planar water reflection pass
+	// (TESWaterSystem::UpdateWaterSystem), read live, so its cost can be measured against the same still view. The water then keeps a
+	// stale or empty reflection and depth: for measuring only.
+	if (TheSettingManager->GetSettingI("Main.Main.Water", "SkipPlanarTest")) return;
 	// UNOFFICIAL 2026-10-31 RT water ([Shaders.Reflections.RT] WaterSkipPlanar): the water shaders read the RT reflection this frame,
 	// not the planar map, so the planar pass is not drawn (ReflectionsEffect::UpdateWaterConstants decides, once a frame).
 	// (2026-11-05 rtfull-lake3) but not on every frame: the pass also draws maps the water shaders read besides the reflection (the
