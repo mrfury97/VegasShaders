@@ -6089,7 +6089,7 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 			if (refreshFrame != frame) { refreshFrame = frame; refresh = TheSettingManager->GetSettingI("Shaders.Reflections.RT", "WaterPlanarRefresh"); }
 			if (refresh <= 0 || frame - lastDrawn < (UInt32)refresh) {
 				static bool logged = false;
-				if (!logged) { logged = true; Logger::Log("UNOFFICIAL Reflections: RT water: the planar water reflection pass is skipped while RT holds the water (drawn every %d frames for the water's other maps).", refresh); }
+				if (!logged) { logged = true; Logger::Log("UNOFFICIAL Reflections: unified/RT water: the planar water reflection pass is skipped while Reflections holds the water (drawn every %d frames for the water's other maps).", refresh); }
 				return;
 			}
 			lastDrawn = frame;

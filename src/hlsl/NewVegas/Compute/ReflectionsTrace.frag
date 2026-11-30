@@ -47,6 +47,8 @@ void main() {
     }
 
     // March: steps that grow along the ray (fine near the surface, coarse far off), the first one shifted by the noise.
+    // (2026-12-01 unified water) Extend march reach on lakes/rivers so distant shorelines and landmarks hit cleanly.
+    float marchLen = SurfaceWater ? max(RayLength, 24000.0) : RayLength;
     float jitter = mirrorPixel ? 0.5 : GradientNoise(vpos + vec2(11.0, 71.0));
     float lastT = 0.0;
     float lastZ = position.z;
@@ -54,7 +56,7 @@ void main() {
     bool searching = !weapon && !SurfaceProbeOnly;
     for (float i = 1.0; i <= Steps && searching; i += 1.0) {
         float s = (i - 1.0 + jitter) / Steps;
-        float t = RayLength * s * s + 2.0;
+        float t = marchLen * s * s + 2.0;
         vec3 p = position + R * t;
         vec2 at = ToScreen(p);
         if (p.z <= nearZ || any(lessThanEqual(at, vec2(0.0))) || any(greaterThanEqual(at, cb.renderScale.xy))) searching = false;   // off the screen
@@ -82,7 +84,7 @@ void main() {
         if (!IsWeapon(hit) && dot(hitNormal, R) < 0.2) {
             colour = linearize(textureLod(sampler2D(t_rendered, LINEAR_S), hit, 0.0).rgb);
             vec2 edge = min(rectToScreen(hit), 1.0 - rectToScreen(hit));
-            confidence = saturate(min(edge.x, edge.y) * 12.0) * (1.0 - smoothstep(0.75, 1.0, hi / RayLength));
+            confidence = saturate(min(edge.x, edge.y) * 12.0) * (1.0 - smoothstep(0.75, 1.0, hi / marchLen));
         }
     }
     vec3 hitColour = colour;
@@ -138,5 +140,11 @@ void main() {
     float brightest = max(colour.r, max(colour.g, colour.b));
     float capRough = mix(roughness, min(roughness, DampMaxRoughness), damp);   // (2026-11-21: damp ground's glints capped as when traced)
     colour *= min(1.0, mix(BrightestReflection, 3.0, saturate(capRough * 2.0)) / max(brightest, 1.0e-4));
+    // (2026-12-01 unified water) When planar water is still drawn (!WaterPlanarSkipped), keep only crisp screen-space hits
+    // so misses fall back seamlessly to the planar reflection map instead of replacing distant lakes with the coarse 128px cube.
+    if (SurfaceWater && !WaterPlanarSkipped) {
+        colour = hitColour;
+        confidence = screenShare;
+    }
     o_color = vec4(Tame(colour) * confidence, confidence);
 }

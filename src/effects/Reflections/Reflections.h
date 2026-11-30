@@ -63,6 +63,8 @@ public:
 		bool	MaterialBufferRoughness;	// UNOFFICIAL 2026-10-30 (Vulkan passes only): the floor guess takes TESR_MaterialBuffer's roughness where written
 		bool	CloudSky;		// UNOFFICIAL 2026-10-30 (Vulkan passes only, with VolumetricClouds): the sky fallback shows the clouds (the cloud sky probe)
 		bool	ReplaceForward;	// UNOFFICIAL 2026-11-12: the game's env-map pass leaves out the share of its cube map that last frame's reflection covered (docs/EFFECTS.md "Reflections", "Replace, not add")
+		bool	WaterReflect;	// UNOFFICIAL 2026-12-01 unified water (Vulkan passes, works with or without RT): water pixels reflect via SSR + 3D world cube (or RT when on) into TESR_ReflectionsBuffer
+		bool	WaterSkipPlanar;// UNOFFICIAL 2026-12-01 unified water: skip the game's planar water reflection camera (~0.7 ms CPU), refreshing every WaterPlanarRefresh frames for depth maps
 		float	ReflectivityExterior;	// UNOFFICIAL 2026-10-25 [Shaders.PBR.Main] ReflectivityExterior / Interior: times the dry sheen and
 		float	ReflectivityInterior;	// MaterialReflect (not the rain's wetness); 1 = as before
 		// UNOFFICIAL 2026-10-28 [Shaders.Reflections.RT] (NVR DXVK + the RT core; docs/next/FORK-RT-REFLECTIONS.md): ray queries where the

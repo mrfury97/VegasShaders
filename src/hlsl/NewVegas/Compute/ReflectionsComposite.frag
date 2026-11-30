@@ -274,7 +274,11 @@ void main() {
     vec4 albedoSample = cb.wetFx2.z > 0.5 ? textureLod(sampler2D(t_albedo, POINT_S), ruv, 0.0) : vec4(0.0);
     bool albedoKnown = albedoSample.a > 0.5;
     float baseDielectricF0 = DecodeGBufferF0(ruv);
-    if (SurfaceWetGloss > 0.0 || Wetness > 0.0) baseDielectricF0 = max(baseDielectricF0, 0.04 * max(SurfaceWetGloss, saturate(Wetness)));
+    // (2026-12-01 PBR puddles) Real water has IOR 1.33 -> F0 = 0.02 (~2% looking straight down so submerged mud/pebbles stay clear,
+    // rising naturally to 40-85% at grazing angles), instead of dry stone's 0.04.
+    float waterMask = saturate(max(SurfaceWetShare, SurfaceStanding));
+    if (waterMask > 0.0) baseDielectricF0 = mix(baseDielectricF0, 0.02, waterMask);
+    else if (SurfaceWetGloss > 0.0 || Wetness > 0.0) baseDielectricF0 = mix(baseDielectricF0, 0.02, max(SurfaceWetGloss, saturate(Wetness)));
     float dielectricF0 = mix(baseDielectricF0, 1.0, SurfaceMirror);
     vec3 f0 = vec3(dielectricF0);
     vec3 share;
@@ -341,8 +345,13 @@ void main() {
         horizon *= horizon;
         share *= mix(horizon, 1.0, max(SurfaceMirror, SurfaceStanding));
     }
-    // (2026-11-26 mirror puddles, Reflections.glsl PuddleMirror) standing water shows at least MirrorPuddleShare x Mirror of its reflection
-    share = max(share, vec3(MirrorPuddleShare * saturate(PuddleMirror) * SurfaceStanding * saturate(amount) * saturate(reflection.a)));
+    // (2026-12-01 PBR puddles) Optional PuddleMirror boost scales with grazing angle (pow(1 - NdotV, 1.5)) instead of forcing a flat
+    // opaque top-down mercury sheet; at PuddleMirror = 0 standing water uses pure physical water Fresnel (F0 = 0.02).
+    if (PuddleMirror > 0.0 && SurfaceStanding > 0.0) {
+        float grazingBoost = pow(saturate(1.0 - NdotV), 1.5);
+        float mirrorFloor = MirrorPuddleShare * saturate(PuddleMirror) * mix(0.04, 1.0, grazingBoost);
+        share = max(share, vec3(mirrorFloor * SurfaceStanding * saturate(amount) * saturate(reflection.a)));
+    }
     vec3 reflected = Untame(reflection.rgb / max(reflection.a, 1.0e-4));
     if (any(isnan(reflected)) || any(isinf(reflected)) || isnan(reflection.a)) { o_color = color; return; }
     // REFL_SPECOCC_ON: SpecularOcclusion (world floor attenuation + roughness-aware occlusion on shadowed weapons).

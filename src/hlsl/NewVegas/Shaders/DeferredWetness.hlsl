@@ -96,6 +96,7 @@ float4 main(PS_IN IN) : COLOR0 {
 #define WETNESS_ORTHO_REG s7
 #define WETNESS_RAINDROPS
 #define WETNESS_HEIGHT
+#define DW_PUDDLE_WIND 1
 // (2026-11-20 step 2, review) the water level per pixel, as the forward records got it: the land the real level; objects 0 unless ObjectPuddles
 // is on, and never worn gear (2) or hair (8): actors and first person are always sent 0 (effects/Puddles/Puddles.cpp SetDrawConstants,
 // NewVegas/Hooks/Render.cpp). Their rain dampness stays.
@@ -196,7 +197,7 @@ FB_OUT main(PS_IN IN) {
         const float3 c = min(lit, 1.0f);
         lit *= c > 1.0e-4f ? WetAlbedo(c, wet.darkening, 1.0f) / max(c, 1.0e-4f) : 1.0f;
     #ifdef PUDDLES_COMPILED
-        lit *= lerp(1.0f, 0.4f, wet.flatten);
+        lit *= PuddleWaterAbsorption(wet.flatten, wet.murk);
     #endif
         [branch] if (wet.gloss > 0.001f) {
             const float3 V = -normalize(P);
@@ -292,7 +293,7 @@ PS_OUT main(PS_IN IN) {
     // standing water hides the normal map (TerrainTemplate.hlsl: combinedNormal toward the tangent frame's z, the smooth normal)
     const float3 Nf = normalize(lerp(Nb, smoothN, wet.flatten));
     if (bumped) { const float2 e = ShadowEncodeNormal(Nf); o.material.g = e.x; o.material.a = e.y; }
-    wetAlbedo *= lerp(1.0f, 0.4f, wet.flatten);	// (objects as ObjectTemplate.hlsl ObjectWetAlbedo; the forward parallax has no such step: believed minor)
+    wetAlbedo *= PuddleWaterAbsorption(wet.flatten, wet.murk);	// (2026-12-01 PBR puddles: depth-driven Beer-Lambert absorption instead of flat x0.4 crush)
     // floating debris and the standing water's murk: the land's only (the forward objects have neither)
     if (land > 0.5f) wetAlbedo = lerp(wetAlbedo, wet.debris.rgb, wet.debris.a);
     const float murk = land > 0.5f ? wet.murk : 0.0f;

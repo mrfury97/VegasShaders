@@ -597,11 +597,11 @@ static bool RainWetnessLinked(const std::string& shader) {
 	return shader == "Puddles";
 }
 
-// UNOFFICIAL 2026-11-20/30 unified reflections (steps 1-3): while UnifiedReflections is on, hide the retired/redundant reflection
-// switches (DeferredReflections, DeferredBumpedNormals, MaterialAware, MaterialBufferRoughness, and WetnessEffects.Reflections.*).
+// UNOFFICIAL 2026-11-20/30/12-01 unified reflections: while UnifiedReflections is on, hide the retired/redundant reflection
+// switches (DeferredReflections, DeferredBumpedNormals, MaterialAware, MaterialBufferRoughness, DampTrace, ForwardWetFilm, and WetnessEffects.Reflections.*).
 static bool UnifiedReflectionsHides(const std::string& section, const std::string& key) {
 	const bool listed = (section == "Main.Main.Quality" && (key == "DeferredReflections" || key == "DeferredBumpedNormals")) ||
-		(section == "Shaders.Reflections.Main" && (key == "MaterialAware" || key == "MaterialBufferRoughness")) ||
+		(section == "Shaders.Reflections.Main" && (key == "MaterialAware" || key == "MaterialBufferRoughness" || key == "DampTrace" || key == "ForwardWetFilm")) ||
 		(section == "Shaders.WetnessEffects.Reflections");
 	return listed && TheSettingManager->GetSettingI("Main.Main.Quality", "UnifiedReflections") != 0;
 }
@@ -1440,6 +1440,8 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.Reflections.Main", "MaterialReflect", "Smooth surface reflections", nullptr, "How much smooth materials (tiles, metal, counters, glossy walls) reflect from the G-buffer." },
 	{ "Shaders.Reflections.Main", "ProbeStrength", "Ambient reflection probes", nullptr, "Cheap probe-only reflections (live 3D cube + light grid + sky, zero ray marching) on metals and rough-to-satin surfaces, replacing duplicate forward IBL." },
 	{ "Shaders.Reflections.Main", "BumpStrength", "Surface bump in reflections", nullptr, "How strongly normal maps bend reflections (above the DXT flat-normal tilt floor). 0 keeps reflections smooth." },
+	{ "Shaders.Reflections.Main", "WaterReflect", "Unified water reflections", nullptr, "Lakes and rivers reflect through the unified SSR + 3D world cubemap pass (with RT when enabled), bent by water waves." },
+	{ "Shaders.Reflections.Main", "WaterSkipPlanar", "Skip game planar water pass", nullptr, "Skips the game's extra planar water reflection camera (~0.7 ms CPU) while unified water reflections are active, refreshing only for water depth maps." },
 	{ "Shaders.Reflections.Main", "DrawDistance", "Reflection distance", nullptr, "How far away surfaces still reflect." },
 	{ "Shaders.Reflections.Main", nullptr, "Quality",
 		"Probes: Steps=0 TraceAllSurfaces=false | Low: Steps=12 TraceAllSurfaces=false | Medium: Steps=24 TraceAllSurfaces=true | High: Steps=40 TraceAllSurfaces=true",

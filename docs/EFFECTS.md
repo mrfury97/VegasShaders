@@ -4842,6 +4842,32 @@ Completed Steps 1-3 of the unified deferred reflection pipeline (`docs/DESIGN.md
   with zero washout), `v-strip-night` (dry, rain, `WetWalls` 1 vs 0, damp asphalt, RT `RideMainExchange` in rain), `v-puddle1` (daytime
   mirror puddles + bumpy damp gravel, zero speckles). Frame cost delta not measured standalone.
 
+### PBR puddles, SkyPanorama zenith fix, cubemap seam & unified water (2026-12-01)
+
+Fixed the opaque mercury-puddle look, zenith starburst streaks, 90-degree 3D cubemap cutout seam, and wired Step 4 unified water reflections:
+- **SkyPanorama zenith fix (`ReflectionsSkyPano.frag`):** Faded the lower-bearing directional walk out above ~20-45 deg elevation
+  (`1.0 - smoothstep(0.35, 0.72, d.z)`) and blended a symmetric 4-azimuth mid-sky ring average into the zenith gradient + cloud probe,
+  eliminating radial starburst streaks both in `SkyPanorama` and in the 3D cubemap's sky backdrop.
+- **3D cubemap seam removed (`Reflections.glsl` `OpenSkyShare`):** Disabled the 4-tap `OpenSkyAlong` ortho-box bypass when `CubeMode == 2`
+  (`CubeOn > 2.5`), so the 3D world cubemap + fixed `SkyPanorama` backdrop cover the hemisphere continuously with zero 90-degree cutout seam
+  (proven on `v-puddle1` `DebugView 6`, `20261201-095513-slotA`).
+- **True PBR puddles (`Reflections.glsl`, `ReflectionsComposite.frag`, `Includes/Wetness.hlsl`, `DeferredWetness.hlsl`):**
+  - Exempted wet ground and standing puddles (`SurfaceWetShare` / `SurfaceStanding`) from `[Shaders.Reflections.Main] Mirror` so showcase
+    floor mirrors never force `F0 = 0.81` chrome onto outdoor puddles.
+  - Switched wet/puddle dielectric Fresnel to physical water **IOR 1.33 (`F0 = 0.02`)** so top-down views stay ~96-98% clear over submerged
+    mud/pebbles while grazing angles rise naturally to 40-85%.
+  - Changed `[Shaders.Puddles.Main] Mirror` default `1.0 -> 0.0` (migration step 114; `Roughness` default `0.03`), and biased any `Mirror > 0`
+    by `pow(1 - NdotV, 1.5)` instead of a flat top-down opaque floor.
+  - Replaced the flat `x 0.4` standing-water darkening crush in `DeferredWetness.hlsl` with depth-driven Beer-Lambert absorption
+    (`PuddleWaterAbsorption`), feathered `FilmStandingShare` (`0.35..0.85`), kept puddle roughness/ripples active even at `Mirror = 0`, and
+    added subtle ambient wind micro-ripples (`DW_PUDDLE_WIND`, ~0.4 deg in puddle interiors, fading to zero at shorelines and distance).
+- **Step 4 — Unified water reflections (`Reflections.cpp`, `ReflectionsTrace.frag`, `Render.cpp`):** Added live `[Shaders.Reflections.Main]`
+  `WaterReflect` (default `false`, opt-in) and `WaterSkipPlanar` (default `false`) so lakes/rivers can use the unified 24,000-unit SSR + 3D
+  world cubemap pass without requiring RT, falling back cleanly to the planar map when `!WaterSkipPlanar` or skipping the ~0.7 ms CPU planar
+  camera (`WaterPlanarRefresh`) when `WaterSkipPlanar = true`. Hid retired `DampTrace` & `ForwardWetFilm` when `UnifiedReflections` is on.
+- **Bench proof (2026-12-01, Slot A, `log_gate.py` GATE: PASS):** `v-puddle1` grazing + 78-deg top-down (`20261201-095513-slotA`),
+  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` planar vs unified SSR vs `WaterSkipPlanar` (`20261201-101034-slotA`, 13 vs 16).
+
 ### Leaning, narrower mirror images: the normal maps' DXT offset (2026-11-27, refl-projection-fix)
 
 - Seen: owner's save tilted01 (the ARK Computer Room, a room 07 port), level camera facing a red door on a glossy floor: the door's

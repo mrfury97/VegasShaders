@@ -131,6 +131,8 @@ void ReflectionsEffect::UpdateSettings() {
 	Settings.MaterialBufferRoughness = TheSettingManager->GetSettingI(section, "MaterialBufferRoughness") != 0;	// UNOFFICIAL 2026-10-30
 	Settings.CloudSky = TheSettingManager->GetSettingI(section, "CloudSky") != 0;	// UNOFFICIAL 2026-10-30
 	Settings.ReplaceForward = TheSettingManager->GetSettingI(section, "ReplaceForward") != 0;	// UNOFFICIAL 2026-11-12 (a missing key reads 0: the env-map pass as before)
+	Settings.WaterReflect = TheSettingManager->GetSettingI(section, "WaterReflect") != 0;	// UNOFFICIAL 2026-12-01 unified SSR/cube water reflections
+	Settings.WaterSkipPlanar = TheSettingManager->GetSettingI(section, "WaterSkipPlanar") != 0;	// UNOFFICIAL 2026-12-01 skip game's planar water reflection pass
 	// UNOFFICIAL 2026-10-25 Reflectivity: the PBR section's one reflectivity control reaches the floor reflections too (a missing key: 1).
 	SettingManager::Configuration::ConfigNode node;
 	Settings.ReflectivityExterior = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "ReflectivityExterior") ? std::clamp(node.FloatValue, 0.0f, 3.0f) : 1.0f;
@@ -402,7 +404,7 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x0B0C4EFCu }, { "ReflectionsRTResolve", 0x64425C8Cu }, { "ReflectionsRayGen", 0x1F6B88E2u }, { "ReflectionsTemporal", 0xF973AA0Au },
+		{ "ReflectionsComposite", 0x5415B906u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0x07A1542Cu }, { "ReflectionsTemporal", 0x97841FF7u },
 		{ "ReflectionsCapture", 0xD598270Cu }, { "ReflectionsFilter", 0x16FE26A5u },
 		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
@@ -1168,6 +1170,7 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 		IDirect3DSurface9* traceTarget = temporal ? Textures.TraceSurface : Textures.TempSurface;
 		if (!RtTrace(Device, traceTarget)) {
 			weaponFrame = Enabled && Settings.RtWeapon > 0.0f && !TheShaderManager->GameState.isUnderwater && NonRtWeaponActive();
+			waterFrame = Enabled && Settings.WaterReflect && !TheShaderManager->GameState.isUnderwater && NonRtWeaponActive();
 			pass(traceTarget, 1);	// UNOFFICIAL 2026-10-28: RT reflections, or the trace as before
 		}
 	}
@@ -1200,8 +1203,8 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 	}
 	ClearPassTextures();
 
-	// UNOFFICIAL 2026-10-31 RT water: Buffer now holds the water's RT reflection; next frame's water shaders read it (UpdateWaterConstants).
-	if (waterFrame && rtResolved) {
+	// UNOFFICIAL 2026-10-31 / 2026-12-01 unified & RT water: Buffer now holds the water's reflection; next frame's water shaders read it (UpdateWaterConstants).
+	if (waterFrame && (rtResolved || NonRtWeaponActive())) {
 		rtWaterFrame = now;
 		rtWaterView = view;
 		rtWaterInvView = invView;
@@ -1252,7 +1255,9 @@ static void ReprojectToFrame(D3DXMATRIX& out, const D3DXMATRIX& view, const D3DX
 
 void ReflectionsEffect::UpdateWaterConstants() {
 	const UINT now = TheFrameRateManager->FrameNumber;
-	bool valid = Enabled && Settings.RtWater && rtWaterFrame != 0 && rtWaterFrame + 1 == now && RtWanted() &&
+	const bool rtWater = Settings.RtWater && RtWanted();
+	const bool ssrWater = Settings.WaterReflect && NonRtWeaponActive();
+	bool valid = Enabled && (rtWater || ssrWater) && rtWaterFrame != 0 && rtWaterFrame + 1 == now &&
 		!TheShaderManager->GameState.isUnderwater && !TheShaderManager->GameState.isCameraCut;
 	const D3DXVECTOR4 camPos = TheRenderManager->CameraPosition;
 	const double move[3] = { (double)camPos.x - rtWaterCameraPos.x, (double)camPos.y - rtWaterCameraPos.y,
@@ -1261,7 +1266,8 @@ void ReflectionsEffect::UpdateWaterConstants() {
 	// The water shaders' TEXCOORD0 is camera-relative world (WorldMat; + TESR_CameraPosition = world). UNOFFICIAL 2026-11-03 RenderScale
 	// < 1: a rect frame traced the water into the top-left of Buffer; the water's inside test reads TESR_RTWaterData.w (the scale) as the edge.
 	if (valid) ReprojectToFrame(Constants.WaterReproject, rtWaterView, rtWaterProj, move, rtWaterScaleX, rtWaterScaleY);
-	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && Settings.RtWaterSkipPlanar ? 1.0f : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
+	const bool skipPlanar = rtWater ? Settings.RtWaterSkipPlanar : Settings.WaterSkipPlanar;
+	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && skipPlanar ? 1.0f : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
 
 	// UNOFFICIAL 2026-11-12 [Shaders.Reflections.Main] ReplaceForward (docs/EFFECTS.md "Reflections", "Replace, not add"). The composite lays the reflection over the
 	// lit picture by its Fresnel share only (4 % on stone or glass looking straight on), so the game's env-map pass, an additive cube map at
@@ -1794,9 +1800,12 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	uniforms.cameraData = *cameraData;
 	uniforms.cameraPosition = *cameraPosition;
 	uniforms.sky = extSky;
-	// UNOFFICIAL 2026-10-31 RT water: z 1 = water pixels reflect with RT rays this frame (RayGen casts, the composite leaves them to
-	// the water shaders), w their roughness (Reflections.glsl Reflectivity).
-	uniforms.sky.z = waterFrame && RtWanted() ? (Settings.RtWaterSkipPlanar ? 2.0f : 1.0f) : 0.0f;	// (2026-11-05: 2 = the planar pass is skipped)
+	// UNOFFICIAL 2026-10-31 / 2026-12-01 unified & RT water: z 1 = water pixels reflect via SSR/cube/RT this frame (the composite leaves them to
+	// the water shaders), z 2 = planar pass skipped, w their roughness (Reflections.glsl Reflectivity).
+	const bool rtWaterNow = Settings.RtWater && RtWanted();
+	const bool waterActive = waterFrame && (rtWaterNow || NonRtWeaponActive());
+	const bool skipPlanarNow = rtWaterNow ? Settings.RtWaterSkipPlanar : Settings.WaterSkipPlanar;
+	uniforms.sky.z = waterActive ? (skipPlanarNow ? 2.0f : 1.0f) : 0.0f;
 	uniforms.sky.w = Settings.RtWaterRoughness;
 	uniforms.flags = D3DXVECTOR4(ReflMaterial::CompiledIn() ? 1.0f : 0.0f, Settings.ReflectAdd > 0.0f ? 1.0f : 0.0f,
 		Settings.SpecularOcclusion > 0.0f ? 1.0f : 0.0f, materialBound ? 1.0f : 0.0f);

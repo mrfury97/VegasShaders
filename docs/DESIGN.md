@@ -978,7 +978,12 @@ Built on branch `unified-reflections` and merged to `main` (details in `docs/EFF
     `NVR_LIGHT_DEFERRED` `ObjectPixelManyLights.hlsl` fade `getSurfaceIBL` / `dielKS` inside `DrawDistance` via `TESR_PBRMetalLook.w < -1.0`.
     Settings migration step 113 + ImGui menu cleanup (`Probes` preset, hidden redundant `DeferredBumpedNormals` and `WetnessEffects.Reflections.*`).
 - **Not measured:** standalone frame-time delta vs pre-unified `main`.
-- **Still open (Steps 4-5):** water reflection unification (`water-reflection-cost`) and moving Reflections before blended transparents.
+- **Step 4 & PBR puddle polish (2026-12-01, `pbr-puddles-refl-finish`, merged to `main`):** Fixed `ReflectionsSkyPano.frag` zenith starburst,
+  removed `OpenSkyAlong` 90-deg ortho-box seam in `CubeMode 2`, switched puddles to physical water PBR (`F0 = 0.02`, `Mirror` exempt on water,
+  default `Puddles.Main.Mirror = 0.0` with grazing-angle boost, Beer-Lambert depth absorption, feathered `FilmStandingShare`, ambient wind
+  micro-ripples), and added opt-in unified non-RT water reflections (`WaterReflect` + `WaterSkipPlanar`, 24,000-unit SSR + planar fallback).
+  Bench-verified on `v-puddle1` (grazing + top-down), `v-strip-night`, and `v-water1` (`log_gate.py` GATE: PASS).
+- **Still open (Step 5, optional):** moving Reflections before blended transparents.
 
 ## Reflection speckle
 

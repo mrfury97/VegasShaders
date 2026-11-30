@@ -908,6 +908,11 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 		toTrue("Shaders.Reflections.RT", "RideMainExchange");
 		toTrue("Shaders.Reflections.Main", "DampTrace");
 	}
+	// 114 (2026-12-01 PBR puddles): [Shaders.Puddles.Main] Mirror 1.0 -> 0.0 (true physical water Fresnel F0 = 0.02 by default;
+	// custom non-1.0 values stay untouched, and any Mirror > 0 now biases with grazing angle instead of forcing a flat top-down sheet).
+	if (version < 114) {
+		replace("Shaders.Puddles.Main", "Mirror", 1.0, 0.0, false);
+	}
 	if (!changed.empty())
 		Logger::Log("UNOFFICIAL settings: old defaults saved by an earlier build moved to the new defaults: %s. "
 			"Change them in the menu and press Save if you want the old values back.", changed.c_str());

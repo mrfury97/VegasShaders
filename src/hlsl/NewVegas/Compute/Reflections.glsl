@@ -252,13 +252,12 @@ vec3 SmoothViewNormal(vec2 uv) {
 //    crisp, steady wet reflections; the bumps stay in the ground's own shading, on dry shiny surfaces and on partly wet ground.)
 const float BumpFootNear = 0.5, BumpFootFar = 2.0;
 const float DampBumpLean = 1.0;
-// (2026-11-26 mirror puddles) the film's standing-water share, read back from its roughness (FilmWetness's rule): see PuddleMirror below
+// (2026-11-26/12-01 PBR puddles) standing-water share read back from the film's roughness: smooth feather across the shore
+// (0.35..0.85 instead of razor-hard 0.85..0.98) so puddles transition naturally into the soaked rim rather than clipping like stickers.
 float FilmStandingShare(float rough) {
     float share = cb.film2.z > cb.film2.y + 0.05 ? saturate((cb.film2.z - rough) / (cb.film2.z - cb.film2.y)) :
-        1.0 - smoothstep(cb.film2.y + 0.02, cb.film2.y + 0.12, rough);
-    // (the soaked rim, roughness 0.12, reads back as share ~0.8 against damp 0.61 / standing 0.02: the first bench run made rims and the
-    // puddles' shores bright mirrors too; smoothstep keeps the mirror to the water itself)
-    return smoothstep(0.85, 0.98, share);
+        1.0 - smoothstep(cb.film2.y + 0.02, cb.film2.y + 0.14, rough);
+    return smoothstep(0.35, 0.85, share);
 }
 float BumpKeep(vec2 uv) {
     float footprint = readDepthLod(uv) * 2.0 * cb.reciprocalResolution.x * cb.renderScale.z / cb.projectionTransform[0][0];
@@ -266,9 +265,9 @@ float BumpKeep(vec2 uv) {
     if (cb.film.x > 0.5 && keep > 0.0) {
         vec4 f = textureLod(sampler2D(t_film, POINT_S), uv, 0.0);
         float wet = f.g > 0.001 ? saturate(saturate((f.r - floor(f.r)) / 0.99) * cb.film.w) : 0.0;
-        // (2026-11-26 mirror puddles) standing water keeps its normal: DeferredWetness flattened the material's bump there already, so what is
-        // left is the rain's ripples (none in dry weather): the mirror ripples while it rains. Damp ground leans to the smooth normal as before.
-        if (cb.film2.w > 0.0 && f.g > 0.001) wet *= 1.0 - FilmStandingShare(f.g);
+        // (2026-12-01 PBR puddles) standing water always keeps its G-buffer normal (DeferredWetness already flattened the terrain bump
+        // there, leaving raindrop ripples and subtle ambient wind micro-ripples); damp ground still leans to the smooth normal.
+        if (f.g > 0.001) wet *= 1.0 - FilmStandingShare(f.g);
         keep *= 1.0 - DampBumpLean * wet;
     }
     return keep * saturate(BumpStrength);
@@ -421,9 +420,9 @@ float FilmWetness(vec2 uv, out float roughness) {
         FilmDamp *= smoothstep(0.01, 0.04, bend);
     }
     roughness = mix(sharp, max(f.g, 0.01), FilmDamp);
-    // (2026-11-26 mirror puddles) standing water keeps its own roughness, not WetRoughness's floor (PuddleMirror above)
+    // (2026-12-01 PBR puddles) standing water always uses its own Puddles Roughness (cb.film2.y), even with Mirror = 0.
     FilmStanding = f.g > 0.001 ? FilmStandingShare(f.g) * (1.0 - FilmDamp) : 0.0;
-    if (PuddleMirror > 0.0) roughness = mix(roughness, cb.film2.y, FilmStanding);
+    roughness = mix(roughness, cb.film2.y, FilmStanding);
     return f.g > 0.001 ? saturate(saturate((f.r - floor(f.r)) / 0.99) * cb.film.w) * cb.film.y : 0.0;
 }
 
@@ -772,6 +771,8 @@ float Reflectivity(vec2 uv, float depth, vec3 viewNormal, out float roughness) {
     float mirror = saturate(abs(cb.grid3.w));
     if (cb.grid3.w < 0.0 && roughness >= 0.05) mirror = 0.0;
     if (amount <= 0.0 || SurfaceWater || IsWeapon(uv) || SurfaceProbeOnly) mirror = 0.0;
+    // (2026-12-01 PBR puddles) Never let the showcase Reflections.Main.Mirror slider turn rain puddles / wet ground into opaque chrome.
+    mirror *= 1.0 - saturate(max(SurfaceWetShare, SurfaceStanding));
     SurfaceMirror = mirror;
     if (mirror > 0.0 && amount > 0.0 && !SurfaceWater && !IsWeapon(uv)) roughness = mix(roughness, min(roughness, DryRoughness), mirror);
     // (2026-11-20) the geometry's curvature over the pixel's footprint (NormalVarianceRoughness), after Mirror: it is the pixel's, not the material's
@@ -892,7 +893,10 @@ bool OpenSkyAlong(vec3 start, vec3 worldR) {
     return true;
 }
 // The share of a ray's missing reflection the panorama takes first (0: the old order, cube / grid / sky).
+// (2026-12-01) Disabled when the 3D world cubemap is active (CubeOn > 2.5): the 3D world cube already fills open sky from the fixed
+// SkyPanorama backdrop while occluding it cleanly with 3D world geometry, eliminating the hard 90-degree ortho-box cutout seam.
 float OpenSkyShare(vec3 start, vec3 worldR, float roughness) {
+    if (CubeOn > 2.5) return 0.0;
     if (!SkyPanoOn || SkyFallback <= 0.0 || worldR.z < 0.05 || roughness >= 0.15 || !OpenSkyAlong(start, worldR)) return 0.0;
     return (1.0 - smoothstep(0.05, 0.15, roughness)) * smoothstep(0.05, 0.15, worldR.z);
 }
