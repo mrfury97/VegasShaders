@@ -24,7 +24,11 @@ public:
 		float	WetRoughness;	// wet surfaces
 		float	FilmRainScale = 1.0f;	// UNOFFICIAL 2026-11-20 1 / [Shaders.WetnessEffects.Main] MaxRainWetness (cb.film.w, Reflections.glsl FilmWetness)
 		bool	ForwardWetFilm = false;	// UNOFFICIAL 2026-11-22 upstream 1.1.3 merge: upstream's forward wet film (ComputeWetFxFilm) in frames without the G-buffer film
-		bool	DampTrace = false;	// UNOFFICIAL 2026-11-21 test key (Internal): damp ground traced as before instead of the cube (cb.film2.x 0)
+		bool	DampTrace = true;		// UNOFFICIAL 2026-11-21/30 retired A/B key (damp ground now always uses the unified smooth-normal path)
+		float	WetWalls = 1.0f;		// UNOFFICIAL 2026-11-30 unified reflections step 2: wet walls/slopes share (0 floors only .. 1 all wet surfaces)
+		float	BumpStrength = 1.0f;	// UNOFFICIAL 2026-11-30 unified reflections step 2: normal-map bend strength (0 smooth .. 1 full above DXT codec floor)
+		float	ProbeStrength = 1.0f;	// UNOFFICIAL 2026-11-30 unified reflections step 2: cheap probe-only IBL tier (cube + grid + sky) on rough/all surfaces
+		bool	TraceAllSurfaces = true;// UNOFFICIAL 2026-11-30 unified reflections step 2: true = trace all smooth surfaces; false = floors & wet only (Low preset)
 		float	MaxDistance;	// ray length, game units
 		int		Steps;
 		float	Thickness;		// how thick things count as, for a ray passing behind them
@@ -199,13 +203,13 @@ public:
 	// UNOFFICIAL 2026-11-20 UnifiedReflections ([Main.Main.Quality], test only; docs/DESIGN.md "Unified reflections design" step 1): this frame's
 	// material is the G-buffer's (core/FdIndirect.h UnifiedReflectionsOn, and the back end that draws can read it). Asked once a frame.
 	bool	GBufferFrame();
-	// MaterialAware's copy is still made in a G-buffer frame while the RT weapon rays run: the first-person weapon's material is the copy's
-	// (MaterialAt), the G-buffer holds no first person.
-	bool	MaterialCopySkipped() { return GBufferFrame() && !(Settings.RtWeapon > 0.0f && RtWanted()); }
-	// UNOFFICIAL 2026-11-20 unified reflections step 2: this frame the wet floors' reflection is this effect's alone, out to the distance returned
-	// (DrawDistance; 0: not), so DeferredWetness leaves out its sky reflection there and Wetness Effects' screen pass its trace. Asked first inside
-	// the sun pass (DeferredWetness::Apply), once a frame.
+	// MaterialAware's copy is skipped whenever UnifiedReflections reads the G-buffer (and when DeferredFirstPerson captures the viewmodel into
+	// the G-buffer, even with Weapon reflections active).
+	bool	MaterialCopySkipped();
+	// UNOFFICIAL 2026-11-20/30 unified reflections: distance out to which Unified Reflections owns wet surfaces (WetReach) and world G-buffer
+	// indirect IBL (UnifiedIblReach, replacing forward getSurfaceIBL inside DrawDistance without doubling).
 	float	WetReach();
+	float	UnifiedIblReach() const;
 
 	// UNOFFICIAL 2026-10-25 (NVR DXVK): every technique as src\hlsl\NewVegas\Compute\Reflections*.frag (EffectRecord::ExtRender)
 	bool	ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget, IDirect3DSurface9* RenderedSurface, UINT techniqueIndex, bool ClearRenderTarget, IDirect3DSurface9* SourceBuffer) override;

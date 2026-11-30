@@ -25,6 +25,7 @@
 #include "../../core/RtFlashlightCode.h"
 #include "../../core/Paths.h"	// UNOFFICIAL 2026-11-08 (perf-reflfix4) the shader files' check (LogReflShaderFiles)
 #include "../../core/FdIndirect.h"	// UNOFFICIAL 2026-11-15 DeferredReflections (full deferred renderer, phase 6: docs/next/FD-GI-RESULTS.md)
+#include "../../core/DeferredRenderer.h"
 #include "../../core/DeferredWetness.h"	// UNOFFICIAL 2026-11-20 deferred wetness step 3: the floors' water from the film
 #include <fstream>
 #include <iterator>
@@ -64,13 +65,21 @@ void ReflectionsEffect::UpdateSettings() {
 		const float maxRain = TheSettingManager->GetSettingF("Shaders.WetnessEffects.Main", "MaxRainWetness");
 		Settings.FilmRainScale = 1.0f / (std::max)(maxRain == maxRain ? maxRain : 1.0f, 0.05f);
 	}
-	// UNOFFICIAL 2026-11-21 damp ground to the cube (Reflections.glsl FilmWetness): DampTrace, an Internal A/B key (missing = false, the cube)
-	Settings.DampTrace = TheSettingManager->GetSettingI(section, "DampTrace") != 0;
+	// UNOFFICIAL 2026-11-21/30 DampTrace retired (damp ground always uses the unified smooth-normal path)
+	Settings.DampTrace = true;
+	// UNOFFICIAL 2026-11-30 unified reflections step 2 (missing keys default to 1 / true)
+	{
+		SettingManager::Configuration::ConfigNode uNode;
+		Settings.WetWalls = TheSettingManager->Config.FillNode(&uNode, section, "WetWalls") ? std::clamp(uNode.FloatValue, 0.0f, 1.0f) : 1.0f;
+		Settings.BumpStrength = TheSettingManager->Config.FillNode(&uNode, section, "BumpStrength") ? std::clamp(uNode.FloatValue, 0.0f, 1.0f) : 1.0f;
+		Settings.ProbeStrength = TheSettingManager->Config.FillNode(&uNode, section, "ProbeStrength") ? std::clamp(uNode.FloatValue, 0.0f, 2.0f) : 1.0f;
+		Settings.TraceAllSurfaces = !TheSettingManager->Config.FillNode(&uNode, section, "TraceAllSurfaces") || uNode.BoolValue;
+	}
 	// UNOFFICIAL 2026-11-22 (upstream 1.1.3 merge) upstream 1.1.1's forward wet film, parked until the owner decides (review: with this fork's
 	// MaxRainWetness 0.5 its damp roughness, 0.5-0.61, is past the trace's 0.35 hand-over, so wet open ground loses its mirror)
 	Settings.ForwardWetFilm = TheSettingManager->GetSettingI(section, "ForwardWetFilm") != 0;
 	Settings.MaxDistance = std::clamp(TheSettingManager->GetSettingF(section, "MaxDistance"), 200.0f, 20000.0f);
-	Settings.Steps = std::clamp(TheSettingManager->GetSettingI(section, "Steps"), 8, 64);
+	Settings.Steps = std::clamp(TheSettingManager->GetSettingI(section, "Steps"), 0, 64);	// 0 = Probes-only preset (zero ray marching)
 	Settings.Thickness = std::clamp(TheSettingManager->GetSettingF(section, "Thickness"), 0.1f, 10.0f);
 	Settings.Temporal = std::clamp(TheSettingManager->GetSettingF(section, "Temporal"), 0.0f, 0.95f);
 	// UNOFFICIAL 2026-11-09 TemporalJitterFix (core/TemporalBackbone.h ShiftReprojection; missing key: on)
@@ -114,10 +123,9 @@ void ReflectionsEffect::UpdateSettings() {
 	Settings.MaterialAware = ReflMaterial::CompiledIn() ? std::clamp(TheSettingManager->GetSettingI(section, "MaterialAware"), 0, 2) : 0;
 	Settings.MaterialReflect = std::clamp(TheSettingManager->GetSettingF(section, "MaterialReflect"), 0.0f, 2.0f);
 	Settings.MaterialMaxRoughness = std::clamp(TheSettingManager->GetSettingF(section, "MaterialMaxRoughness"), 0.05f, 1.0f);
-	// UNOFFICIAL 2026-10-21 ReflectAdd: live, but only compiled into the effect when above 0 at startup (ReflMaterial::AddCompiledIn).
-	Settings.ReflectAdd = ReflMaterial::AddCompiledIn() ? std::clamp(TheSettingManager->GetSettingF(section, "ReflectAdd"), 0.0f, 1.0f) : 0.0f;
-	// UNOFFICIAL 2026-10-21 SpecularOcclusion: live, compiled into the effect only when above 0 at startup (ReflMaterial::OccCompiledIn).
-	Settings.SpecularOcclusion = ReflMaterial::OccCompiledIn() ? std::clamp(TheSettingManager->GetSettingF(section, "SpecularOcclusion"), 0.0f, 1.0f) : 0.0f;
+	// UNOFFICIAL 2026-11-30 ReflectAdd and SpecularOcclusion are live in Vulkan (cb.flags); no startup latch required.
+	Settings.ReflectAdd = std::clamp(TheSettingManager->GetSettingF(section, "ReflectAdd"), 0.0f, 1.0f);
+	Settings.SpecularOcclusion = std::clamp(TheSettingManager->GetSettingF(section, "SpecularOcclusion"), 0.0f, 1.0f);
 	Settings.SpecularOcclusionLevel = std::clamp(TheSettingManager->GetSettingF(section, "SpecularOcclusionLevel"), 0.05f, 4.0f);
 	Settings.GlassReflect = std::clamp(TheSettingManager->GetSettingF(section, "GlassReflect"), 0.0f, 2.0f);	// UNOFFICIAL 2026-10-29 (core/GlassMask.h)
 	Settings.MaterialBufferRoughness = TheSettingManager->GetSettingI(section, "MaterialBufferRoughness") != 0;	// UNOFFICIAL 2026-10-30
@@ -394,8 +402,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x0B8DCDADu }, { "ReflectionsRTResolve", 0xF208611Eu }, { "ReflectionsRayGen", 0x7D218D7Cu }, { "ReflectionsTemporal", 0xD5558F06u },
-		{ "ReflectionsCapture", 0xC60E65FCu }, { "ReflectionsFilter", 0x317813F0u },
+		{ "ReflectionsComposite", 0x0B0C4EFCu }, { "ReflectionsRTResolve", 0x64425C8Cu }, { "ReflectionsRayGen", 0x1F6B88E2u }, { "ReflectionsTemporal", 0xF973AA0Au },
+		{ "ReflectionsCapture", 0xD598270Cu }, { "ReflectionsFilter", 0x16FE26A5u },
 		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -944,13 +952,15 @@ bool ReflectionsEffect::GBufferFrame() {
 	return gbufferOn;
 }
 
-// UNOFFICIAL 2026-11-20 unified reflections step 2 (docs/DESIGN.md "Unified reflections design"): with UnifiedReflections used this frame, outdoors in a
-// frame this effect can mirror the wet floors (its rain strength above 0, DeferredWetness's fallback able to give it the whole film, the effect
-// and its targets there), the wet floors' reflection is this effect's alone up to DrawDistance: DeferredWetness takes its sky reflection out there
-// (Shaders/DeferredWetness.hlsl DWSkyKeep) and Wetness Effects' screen pass skips its trace (it still draws the lamps' streaks). Walls, objects
-// that do not face up and anything past DrawDistance keep the sky reflection, since this effect gives them no wet reflection. Decided once a frame,
-// first inside the sun pass, so both passes and the chain agree. (A failure later in the frame, a Vulkan pass refused, leaves those floors
-// without the sky that frame: logged by the passes themselves.)
+bool ReflectionsEffect::MaterialCopySkipped() {
+	if (!GBufferFrame()) return false;
+	if (!(Settings.RtWeapon > 0.0f && RtWanted())) return true;
+	return CapturedNormals::VmCapturedThisFrame(TheFrameRateManager->FrameNumber);
+}
+
+// UNOFFICIAL 2026-11-20/30 unified reflections: with UnifiedReflections active outdoors in a wet frame, this effect owns wet reflections
+// out to DrawDistance (floors + WetWalls): DeferredWetness strips its sky reflection there by the same mask (DWSkyKeep) and WetnessReflections
+// skips its trace. Checked against FallbackMayDraw() directly so wet frame 1 is never triple-reflected.
 float ReflectionsEffect::WetReach() {
 	const UINT now = TheFrameRateManager->FrameNumber;
 	if (wetReachAsked == now) return wetReach;
@@ -958,24 +968,38 @@ float ReflectionsEffect::WetReach() {
 	const bool vulkan = !ExtFailed && DxvkCompute::PassesOn() && !DxvkCompute::KeptOnD3D9(Name);
 	const NormalsEffect* normals = TheShaderManager->Effects.Normals;
 	const bool on = Enabled && Effect && normals && normals->Enabled && FdIndirect::UnifiedReflectionsOn() && (vulkan || FdIndirect::UnifiedCompiledIn()) &&
+		!TAAEffect::UpscaledBeforeEffects() &&
 		TheShaderManager->GameState.isExterior && !TheShaderManager->GameState.isUnderwater && Settings.RainWetness > 0.0f &&
-		// (review 2026-11-20) the fallback drew the whole film last frame: a frame it cannot draw (upscaled before the effects, the G-buffer not
-		// this frame's, the first wet frame) leaves Reflections without the film, and drying floors without any reflection; and its sky fallback on
-		DeferredWetness::FallbackPass && !DeferredWetness::FallbackOff && DeferredWetness::FallbackFrame + 1 == now && Settings.SkyFallback &&
+		DeferredWetness::FallbackMayDraw() && Settings.SkyFallback &&
 		Textures.TraceSurface && Textures.BufferSurface && Textures.TempSurface && Textures.HistorySurface &&
 		!(RtPathTrace::Replacing() && TheSettingManager->GetSettingI("Main.Main.RayTracing", "PTReflectionsOff") != 0);
 	const float reach = on ? Settings.DrawDistance : 0.0f;
 	if ((reach > 0.0f) != (wetReach > 0.0f))
-		Logger::Log(reach > 0.0f ? "UNOFFICIAL Reflections UnifiedReflections: the wet floors' reflection is this effect's alone out to %.0f units (DeferredWetness's sky "
-			"reflection and Wetness Effects' screen trace left out there)" : "UNOFFICIAL Reflections UnifiedReflections: the wet floors' reflection is back to all three passes (%.0f)", reach);
+		Logger::Log(reach > 0.0f ? "UNOFFICIAL Reflections UnifiedReflections: wet reflections owned out to %.0f units (WetWalls %.2f; DeferredWetness sky and WetnessEffects SSR suppressed)" :
+			"UNOFFICIAL Reflections UnifiedReflections: wet reflections handoff inactive (%.0f)", reach, Settings.WetWalls);
 	wetReach = reach;
 	return wetReach;
+}
+
+float ReflectionsEffect::UnifiedIblReach() const {
+	if (!Enabled || !Effect || TheShaderManager->GameState.isUnderwater) return 0.0f;
+	if (!FdIndirect::Key("UnifiedReflections") || !CapturedNormals::V2CompiledIn() || !DeferredRenderer::Live || DeferredRenderer::Mode() < 2) return 0.0f;
+	if (ExtFailed || !DxvkCompute::PassesOn() || DxvkCompute::KeptOnD3D9(Name)) return 0.0f;
+	if (TAAEffect::UpscaledBeforeEffects() || Settings.ProbeStrength <= 0.0f) return 0.0f;
+	if (Settings.DebugView != 0 || Settings.RtDebugView != 0 || Settings.RtDenoiserDebugView != 0) return 0.0f;
+	if (!CubeReady() && !Settings.SkyFallback && !Settings.GridFallback) return 0.0f;
+	if (RtPathTrace::Replacing() && TheSettingManager->GetSettingI("Main.Main.RayTracing", "PTReflectionsOff") != 0) return 0.0f;
+	return Settings.DrawDistance;
 }
 
 // core/DeferredWetness.h (it cannot include this effect's header: this file includes it)
 float DeferredWetness::ReflectionsWetReach() {
 	ReflectionsEffect* refl = TheShaderManager->Effects.Reflections;
 	return refl ? refl->WetReach() : 0.0f;
+}
+float DeferredWetness::ReflectionsWetWalls() {
+	ReflectionsEffect* refl = TheShaderManager->Effects.Reflections;
+	return refl && refl->WetReach() > 0.0f ? refl->Settings.WetWalls : 0.0f;
 }
 
 bool ReflectionsEffect::ShouldRender() {
@@ -987,7 +1011,7 @@ bool ReflectionsEffect::ShouldRender() {
 	const NormalsEffect* normals = TheShaderManager->Effects.Normals;
 	const bool surfaces = Constants.Data.x > 0.0f || Constants.Data.y > 0.0f || PuddlesActive || Constants.WetFx.x > 0.5f ||
 		(Constants.Material.x > 0.0f && Constants.Material.z > 0.0f) ||
-		(Constants.Material.z > 0.0f && GBufferFrame()) ||	// (2026-11-20 UnifiedReflections: the G-buffer's shiny objects)
+		((Constants.Material.z > 0.0f || Settings.ProbeStrength > 0.0f) && GBufferFrame()) ||	// (2026-11-20/30 UnifiedReflections: smooth trace + probe-only G-buffer surfaces)
 		(DeferredWetness::FilmWhole() && TheShaderManager->GameState.isExterior && Settings.RainWetness > 0.0f);	// (2026-11-20 the film's water: Reflections.glsl FilmWetness)
 	// UNOFFICIAL 2026-11-04 (tester: no RT gun reflection): the first-person weapon's RT reflection is traced inside this pass, so on
 	// dry ground with GroundSheen 0 (nothing else on screen reflects) it was skipped with it. RT Weapon above 0 keeps the pass on while
@@ -1567,6 +1591,7 @@ namespace {
 		D3DXVECTOR4	wetFx, wetFx2;		// 2026-11-19 WetnessEffects consolidation + AlbedoBuffer/GBufferV2 flags
 		D3DXVECTOR4	skySh[9];			// TESR_SkyIrradianceObjects[0..8]
 		D3DXVECTOR4	skyLowColor, sunPosition, skyData, sunAmount, sunDiskColor, sunsetColor;	// SkylightingMode 1 WetSkyReflection
+		D3DXVECTOR4	refl2;				// UNOFFICIAL 2026-11-30 unified reflections step 2: x BumpStrength, y WetWalls, z ProbeStrength * reflectivity, w TraceAllSurfaces
 	};
 	ReflUniforms ReflUploaded;	// what the uniform buffer holds (one effect instance)
 	struct ReflPush { D3DXVECTOR4 cube; UInt32 linearIndex, pointIndex, mipIndex, pass; };
@@ -1773,8 +1798,8 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	// the water shaders), w their roughness (Reflections.glsl Reflectivity).
 	uniforms.sky.z = waterFrame && RtWanted() ? (Settings.RtWaterSkipPlanar ? 2.0f : 1.0f) : 0.0f;	// (2026-11-05: 2 = the planar pass is skipped)
 	uniforms.sky.w = Settings.RtWaterRoughness;
-	uniforms.flags = D3DXVECTOR4(ReflMaterial::CompiledIn() ? 1.0f : 0.0f, ReflMaterial::AddCompiledIn() ? 1.0f : 0.0f,
-		ReflMaterial::OccCompiledIn() ? 1.0f : 0.0f, materialBound ? 1.0f : 0.0f);
+	uniforms.flags = D3DXVECTOR4(ReflMaterial::CompiledIn() ? 1.0f : 0.0f, Settings.ReflectAdd > 0.0f ? 1.0f : 0.0f,
+		Settings.SpecularOcclusion > 0.0f ? 1.0f : 0.0f, materialBound ? 1.0f : 0.0f);
 	// UNOFFICIAL 2026-10-30 MaterialBufferRoughness: the material buffer (core/CapturedNormals.h, [Main.Main.Quality] MaterialBuffer) when
 	// this build registers it and it is made; looked up once, by name, so a build without it simply leaves this off.
 	static IDirect3DBaseTexture9** materialBuffer = nullptr;
@@ -1871,7 +1896,11 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		const float dampRough = pud && pud->Constants.Data.w > 0.5f ? 1.0f + (0.22f - 1.0f) * rain : 0.0f;
 		// w (2026-11-26) mirror puddles: [Shaders.Puddles.Main] Mirror while the Puddles run (Reflections.glsl PuddleMirror)
 		const float mirror = pud && pud->Constants.Data.w > 0.5f ? pud->Settings.Mirror : 0.0f;
-		uniforms.film2 = D3DXVECTOR4(Settings.DampTrace || !CubeWanted() ? 0.0f : 1.0f, standing, dampRough, mirror);
+		uniforms.film2 = D3DXVECTOR4(CubeReady() ? 1.0f : 0.0f, standing, dampRough, mirror);	// (2026-11-30: bumpy damp ground always routes to pre-blurred cube when cube is ready; smooth wet asphalt & puddles keep trace)
+	}
+	{
+		const float reflScale = TheShaderManager->GameState.isExterior ? Settings.ReflectivityExterior : Settings.ReflectivityInterior;
+		uniforms.refl2 = D3DXVECTOR4(Settings.BumpStrength, Settings.WetWalls, Settings.ProbeStrength * reflScale, Settings.TraceAllSurfaces ? 1.0f : 0.0f);
 	}
 	// 2026-11-19 WetnessEffects consolidation + AlbedoBuffer/GBufferV2 F0 parity
 	IDirect3DBaseTexture9* albedoTex = CapturedNormals::AlbedoTexture && CapturedNormals::AlbedoData.x > 0.5f ?

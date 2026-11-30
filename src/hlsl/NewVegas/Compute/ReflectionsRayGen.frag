@@ -46,6 +46,14 @@ void main() {
     vec3 position = SurfacePosition(pixelUV, depth);   // (2026-10-30: the weapon's own field of view)
     vec3 V = normalize(position);   // eye -> surface
     bool weapon = WeaponAt(pixelUV);   // 2026-10-30 RT weapon reflections: no screen march (it would find the weapon), always a ray
+    // UNOFFICIAL 2026-11-30 step 2: Probe-Only tier skips screen march AND RT rays (Resolve reads cube + light grid + sky along exact mirror R).
+    if (SurfaceProbeOnly && !weapon && abs(RtDebugView - 5.0) > 0.5) {
+        vec3 Rprobe = AboveSurface(pixelUV, position, reflect(V, N));
+        o_color = vec4(0.0);
+        o_dir = vec4(OctEncode(ViewToWorldDir(Rprobe)), 0.0, 0.0);
+        o_ray = vec4(depth, roughness, 0.0, 0.0);
+        return;
+    }
 
     // Spread the reflected direction by the roughness: a GGX half vector round the normal, a new one every frame.
     float a = roughness * roughness;

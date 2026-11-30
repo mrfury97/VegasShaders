@@ -50,7 +50,7 @@
 // The pass's own (c0-c11).
 float4 TESR_DeferredDepthFrame[6] : register(c0);	// Includes/DeferredDepth.hlsl's frame block
 float4 DW_Ctrl  : register(c6);	// x 1 = the linear view z of this frame (DeferredDepth 2), y 1 = [Shaders.Puddles.Main] ObjectPuddles (static objects take standing water),
-                                // z (2026-11-20) the Reflections effect's reach over the wet floors (DWSkyKeep; 0: none)
+                                // z (2026-11-20) the Reflections effect's reach (DWSkyKeep; 0: none), w (2026-11-30) WetWalls share (0 floors only .. 1 all wet surfaces)
 float4 DW_Fog   : register(c7);	// rgb the fog colour the records lerped with (stored curve), w 1 = the game's fog is drawn
 float4 TESR_TerrainData      : register(c10);	// (Includes/Terrain.hlsl) w ambient scale
 float4 TESR_TerrainExtraData : register(c11);	// y saturation (the land's ambient takes the graded albedo)
@@ -67,14 +67,13 @@ sampler2D TESR_DeferredDepthLinear : register(s6) = sampler_state { ADDRESSU = C
 #define DW_LAND_SPEC_BIT 16.0f	// Includes/CapturedNormals.hlsl GBV2_SPEC_BIT: the land's lamps lit with a highlight
 #define DW_HEIGHT_SCALE 0.99f	// TerrainTemplate.hlsl TERRAIN_WET_DEFERRED: r = 4 + DW_HEIGHT_SCALE x height
 
-// UNOFFICIAL 2026-11-20 unified reflections step 2 (docs/DESIGN.md "Unified reflections design"; effects/Reflections/Reflections.cpp WetReach): how much of
-// the film's sky reflection this pass still adds. While the Reflections effect mirrors the wet floors this frame (reach > 0: its DrawDistance)
-// it is THE wet reflection there (the screen, its cube and grid, the sky where they find nothing), so a floor's sky term goes, by the effect's
-// own floor share (the normal 0.75 .. 0.95 up) and its fade toward the reach; walls, steep slopes and the far floors keep it, the effect gives
-// them no wet reflection. upZ: the smooth normal's world z.
-float DWSkyKeep(float upZ, float viewZ, float reach) {
+// UNOFFICIAL 2026-11-20/30 unified reflections (docs/DESIGN.md "Unified reflections design"; effects/Reflections/Reflections.cpp WetReach): how much of
+// the film's sky reflection this pass still adds. While Unified Reflections mirrors wet surfaces (reach > 0: its DrawDistance) it is THE wet reflection
+// there, so the sky term goes by the exact same wet coverage mask (floors upZ 0.75..0.95 blended to all surfaces by wetWalls) and distance fade.
+float DWSkyKeep(float upZ, float viewZ, float reach, float wetWalls) {
     if (!(reach > 0.0f)) return 1.0f;
-    return 1.0f - saturate((upZ - 0.75f) / 0.2f) * (1.0f - smoothstep(0.7f * reach, reach, viewZ));
+    const float cover = lerp(saturate((upZ - 0.75f) / 0.2f), 1.0f, saturate(wetWalls));
+    return 1.0f - cover * (1.0f - smoothstep(0.7f * reach, reach, viewZ));
 }
 
 // A near-land lighting-free pixel that carries the height: albedo alpha 1 + keep (GBufferV2's lighting-free code with a sun; 1.0 itself where
@@ -203,7 +202,7 @@ FB_OUT main(PS_IN IN) {
             const float3 V = -normalize(P);
             const float3 R = reflect(-V, wet.normal);
             const float horizon = saturate(1.0f + 1.2f * dot(R, N));
-            lit += WetSkyReflection(R) * WetReflectance(saturate(dot(wet.normal, V)), wet.roughness, wet.gloss) * horizon * horizon * DWSkyKeep(N.z, viewZ, DW_FB.w);
+            lit += WetSkyReflection(R) * WetReflectance(saturate(dot(wet.normal, V)), wet.roughness, wet.gloss) * horizon * horizon * DWSkyKeep(N.z, viewZ, DW_FB.w, DW_Ctrl.w);
         }
         o.frame.rgb = lerp(o.frame.rgb, pow(max(lit, 0.0f), 1.0f / gamma), fade);
     }
@@ -318,7 +317,7 @@ PS_OUT main(PS_IN IN) {
         const float3 wetR = reflect(-wetV, wet.normal);
         const float wetHorizon = saturate(1.0f + 1.2f * dot(wetR, geoN));
         lit += WetSkyReflection(wetR) * WetReflectance(saturate(dot(wet.normal, wetV)), wet.roughness, wet.gloss) * wetHorizon * wetHorizon * DW_MURK_TINT *
-            DWSkyKeep(geoN.z, viewZ, DW_Ctrl.z);
+            DWSkyKeep(geoN.z, viewZ, DW_Ctrl.z, DW_Ctrl.w);
     }
     frame = DWFog(lit, keep, DW_Fog.w);
     // the forward land's debug views (they replace its fogged colour, which LinearSceneOut then decodes)

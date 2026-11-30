@@ -892,6 +892,22 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 	// 1.8 -> 1.2 and WithMetal 0.85 -> 0.25; retired keys reset) is not taken: those are defaults the owner has not chosen (docs/DESIGN.md
 	// "Upstream 1.1.6-test2 study"). Taking them later = their defaults in the toml fragments plus a NEW step numbered above the version
 	// this build stamps (113 while this build stamps 112), guarded !upstreamRan(103).
+	// 113 (2026-11-30 unified reflections steps 1-3): UnifiedReflections, DeferredWetness, Reflections.Status.Enabled, and
+	// Reflections.RT.RideMainExchange are on by default (DeferredWetness::Fallback now runs before PreStep_RtCore so RT RayGen reads the
+	// same wet film as the composite; DampTrace cube-only split retired). Each moves once only from its old default; player choices stay.
+	if (version < 113) {
+		auto toTrue = [&](const char* section, const char* key) {
+			tomlValue* saved = UserSection(section);
+			if (!saved || !saved->is_table() || !saved->contains(key) || !saved->at(key).is_boolean() || saved->at(key).as_boolean()) return;
+			(*saved)[key] = true;
+			changed += std::string(changed.empty() ? "" : ", ") + section + "." + key + " false -> true";
+		};
+		toTrue("Main.Main.Quality", "DeferredWetness");
+		toTrue("Main.Main.Quality", "UnifiedReflections");
+		toTrue("Shaders.Reflections.Status", "Enabled");
+		toTrue("Shaders.Reflections.RT", "RideMainExchange");
+		toTrue("Shaders.Reflections.Main", "DampTrace");
+	}
 	if (!changed.empty())
 		Logger::Log("UNOFFICIAL settings: old defaults saved by an earlier build moved to the new defaults: %s. "
 			"Change them in the menu and press Save if you want the old values back.", changed.c_str());

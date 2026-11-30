@@ -306,11 +306,11 @@ void main() {
                 weaponTint = hue * (pMax * mix(0.18, 0.90, brightMetal));
             }
             metalF0 = ReflMetalF0(weaponTint, roughness);
-        } else if (albedoKnown) {
-            metalF0 = mix(max(albedoSample.rgb, vec3(0.02)), vec3(1.0), SurfaceMirror);
-        } else if (SurfaceGBuffer) {
-            // (2026-11-20 UnifiedReflections) a material from the G-buffer has its own base colour (COLOR1, linear): that, not a guess
-            metalF0 = ReflMetalF0(saturate(textureLod(sampler2D(t_gbAlbedo, POINT_S), ruv, 0.0).rgb), roughness);
+        } else if (albedoKnown || SurfaceGBuffer) {
+            // (2026-11-30 unified reflections step 1) unified G-buffer / albedo F0: true linear base colour, with ReflMetalF0 keeping
+            // near-black mirror panels (< 0.06 roughness) neutral silver instead of tinting them dark.
+            vec3 baseRgb = albedoKnown ? albedoSample.rgb : textureLod(sampler2D(t_gbAlbedo, POINT_S), ruv, 0.0).rgb;
+            metalF0 = mix(ReflMetalF0(max(baseRgb, vec3(0.02)), roughness), vec3(1.0), SurfaceMirror);
         } else {
             vec3 litColour = linearize(color.rgb);
             vec3 tint = saturate(litColour / max(max(litColour.r, max(litColour.g, litColour.b)), 1.0e-4));
@@ -331,6 +331,15 @@ void main() {
     }
     else {
         share = saturate(amount * EnvironmentFresnelF0(fresnelRough, NdotV, f0)) * saturate(reflection.a);
+    }
+    // (2026-11-30 unified reflections step 2) Horizon occlusion: fade bumped reflections whose mirror ray dips below the smooth
+    // geometric surface (prevents bright grazing rims and speckles on bumpy rocks, walls, and damp ground; exempt on mirrors/puddles).
+    if (!pixelWeapon && cb.film.z > 0.5) {
+        vec3 smoothN = SmoothViewNormal(ruv);
+        vec3 Rview = reflect(V, N);
+        float horizon = saturate(1.0 + 1.2 * dot(Rview, smoothN));
+        horizon *= horizon;
+        share *= mix(horizon, 1.0, max(SurfaceMirror, SurfaceStanding));
     }
     // (2026-11-26 mirror puddles, Reflections.glsl PuddleMirror) standing water shows at least MirrorPuddleShare x Mirror of its reflection
     share = max(share, vec3(MirrorPuddleShare * saturate(PuddleMirror) * SurfaceStanding * saturate(amount) * saturate(reflection.a)));
@@ -353,9 +362,9 @@ void main() {
     if (DebugView > 0.5) { o_color = vec4(delinearize(reflected * share), color.a); return; }
 
     vec3 lin = linearize(color.rgb);
-    // 1. Subtract forward WetSkyReflection on wet surfaces so Reflections replaces it cleanly under SkylightingMode 0 & 1.
+    // 1. Subtract forward WetSkyReflection on wet surfaces when using legacy WetFx (DeferredWetness FilmOn already strips its sky via DWSkyKeep).
     vec3 forwardEnvSpec = vec3(0.0);
-    if (cb.wetFx.x > 0.5 && SurfaceWetGloss > 0.0 && !IsWeapon(ruv)) {
+    if (!FilmOn && cb.wetFx.x > 0.5 && SurfaceWetGloss > 0.0 && !IsWeapon(ruv)) {
         vec3 worldN = ViewToWorldDir(N);
         vec3 worldV = -normalize(toWorld(ruv));
         vec3 worldR = reflect(-worldV, worldN);

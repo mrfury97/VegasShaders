@@ -22,9 +22,10 @@
 #include "RenderRect.h"	// (2026-11-20 step 3) the fallback draws the render rect only
 
 namespace DeferredWetness {
-	// UNOFFICIAL 2026-11-20 unified reflections step 2 (effects/Reflections/Reflections.cpp ReflectionsEffect::WetReach): the distance out to which the
-	// Reflections effect mirrors the wet floors alone this frame (0: it does not). The pass and the fallback take their sky reflection out there.
+	// UNOFFICIAL 2026-11-20/30 unified reflections (effects/Reflections/Reflections.cpp ReflectionsEffect::WetReach): the distance out to which
+	// Unified Reflections mirrors wet surfaces this frame (0: it does not), and the wet-wall share (0 floors only .. 1 all wet surfaces).
 	float ReflectionsWetReach();
+	float ReflectionsWetWalls();
 	inline ShaderRecordPixel* Pass = nullptr;		// the wet frames' pass (Shaders/DeferredWetness.hlsl)
 	inline ShaderRecordPixel* Restore = nullptr;	// the dry frames' (DW_RESTORE): COLOR2.r back to the land's code
 	inline bool PassFailed = false;
@@ -195,8 +196,8 @@ namespace DeferredWetness {
 		if (!DeferredFog::Params(fog)) fog[3] = 0.0f;
 		// c6.y (2026-11-20 step 2): [Shaders.Puddles.Main] ObjectPuddles, as effects/Puddles/Puddles.cpp SetDrawConstants gives the objects their level
 		const float objectPuddles = TheSettingManager->GetSettingI("Shaders.Puddles.Main", "ObjectPuddles") != 0 ? 1.0f : 0.0f;
-		// c6.z (2026-11-20 unified reflections step 2): the Reflections effect's reach over the wet floors (DWSkyKeep; 0: the sky reflection as before)
-		const float own[3][4] = { { linearDepth ? 1.0f : 0.0f, objectPuddles, full ? ReflectionsWetReach() : 0.0f, 0.0f }, { fog[0], fog[1], fog[2], fog[3] }, { proj._33, proj._43, 0.01f, 2.0f } };
+		// c6.z (2026-11-20) the Reflections effect's reach over wet surfaces (DWSkyKeep; 0: the sky reflection as before), c6.w (2026-11-30) WetWalls share
+		const float own[3][4] = { { linearDepth ? 1.0f : 0.0f, objectPuddles, full ? ReflectionsWetReach() : 0.0f, full ? ReflectionsWetWalls() : 0.0f }, { fog[0], fog[1], fog[2], fog[3] }, { proj._33, proj._43, 0.01f, 2.0f } };
 		d->SetPixelShaderConstantF(6, own[0], 3);
 		// the copies on s0-s2 (point, clamp), through the state cache like SetCT's stages (put back below)
 		IDirect3DBaseTexture9* const copies[3] = { frameCopy, full ? AlbedoCopy : CapturedNormals::AlbedoTexture, MaterialCopy };
@@ -268,13 +269,13 @@ namespace DeferredWetness {
 	inline bool FallbackMayDraw() {
 		return FallbackPass && !FallbackOff && CompiledIn() && TheShaderManager->GameState.isExterior && !TheShaderManager->GameState.isUnderwater && WetNow();
 	}
-	inline void Fallback(IDirect3DDevice9* d, IDirect3DSurface9* renderTarget) {
+	inline void Fallback(IDirect3DDevice9* d, IDirect3DSurface9* renderTarget, bool preChain = false) {
 		if (!FallbackMayDraw()) return;
 		// (review 2026-11-20) the G-buffer and the depth frame block must be this frame's and line up with the effects' frame (Data.x: see FilmReady)
 		if (!CapturedNormals::AlbedoTexture || !CapturedNormals::MaterialTexture || CapturedNormals::AlbedoData.x < 0.5f || CapturedNormals::MaterialData.x < 0.5f ||
 			CapturedNormals::Data.x <= 0.0f || !DeferredDepth::Ready() || !MakeTargets(d) || !renderTarget) return;
 		FrameChain& chain = TheShaderManager->Chain;
-		const bool chained = chain.Owns(renderTarget, TheTextureManager->RenderedSurface);	// (puts back an image an earlier effect wrote to the screen)
+		const bool chained = !preChain && chain.Owns(renderTarget, TheTextureManager->RenderedSurface);	// (puts back an image an earlier effect wrote to the screen)
 		IDirect3DSurface9* const target = chained ? TheTextureManager->RenderedSurface : renderTarget;
 		D3DSURFACE_DESC t = {};
 		if (!target || FAILED(target->GetDesc(&t))) return;
@@ -328,8 +329,10 @@ namespace DeferredWetness {
 			if (rec && rec->TextureRef) rec->Texture = *rec->TextureRef;
 		}
 		FallbackPass->SetCT();
-		// DW_FB (c15): z (review 2026-11-20) [Shaders.Puddles.Main] ObjectPuddles, as Apply's c6.y: only the land gets the water level unless it is on
+		// DW_Ctrl (c6): w WetWalls share (DWSkyKeep); DW_FB (c15): z ObjectPuddles, w ReflectionsWetReach
 		const float objectPuddles = TheSettingManager->GetSettingI("Shaders.Puddles.Main", "ObjectPuddles") != 0 ? 1.0f : 0.0f;
+		const float ctrl[4] = { 0.0f, objectPuddles, 0.0f, ReflectionsWetWalls() };
+		d->SetPixelShaderConstantF(6, ctrl, 1);
 		const float own[4] = { FilmLive ? 1.0f : 0.0f, FallbackRange, objectPuddles, ReflectionsWetReach() };	// w (2026-11-20): as Apply's c6.z
 		d->SetPixelShaderConstantF(15, own, 1);
 		IDirect3DBaseTexture9* const inputs[3] = { FrameCopy, CapturedNormals::AlbedoTexture, CapturedNormals::MaterialTexture };
@@ -376,8 +379,8 @@ namespace DeferredWetness {
 		d->SetStreamSource(0, vb, vbOffset, vbStride); if (vb) vb->Release();
 		d->SetVertexShader(vs); if (vs) vs->Release();
 		d->SetPixelShader(ps); if (ps) ps->Release();
-		// off the chain the next effect reads the rendered buffer, which the effects keep as a copy of their target
-		if (!chained && TheTextureManager->RenderedSurface && TheTextureManager->RenderedSurface != target)
+		// off the chain the next effect reads the rendered buffer, which the effects keep as a copy of their target (preChain: ChainBegin copies right after)
+		if (!chained && !preChain && TheTextureManager->RenderedSurface && TheTextureManager->RenderedSurface != target)
 			d->StretchRect(target, NULL, TheTextureManager->RenderedSurface, NULL, D3DTEXF_NONE);
 	}
 }

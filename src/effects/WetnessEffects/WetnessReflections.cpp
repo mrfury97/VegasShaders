@@ -49,6 +49,10 @@ bool WetnessReflectionsEffect::ShouldRender() {
 	WetnessEffectsShaders* Wetness = TheShaderManager->Shaders.Wetness;
 	if (!Wetness || !Wetness->Enabled) return false;
 	if (Settings.DebugView) return true;
+	// UNOFFICIAL 2026-11-30 unified reflections step 3: when Unified Reflections owns all wet surfaces (floors + wet walls) and the
+	// land lamp film already drew (or lamp film is off), skip the redundant WetnessEffects SSR pass completely.
+	if (DeferredWetness::ReflectionsWetReach() > 0.0f && DeferredWetness::ReflectionsWetWalls() >= 0.99f &&
+		(!Settings.LampFilm || DeferredWetness::LampFilmDrawn)) return false;
 	return Wetness->Constants.Flags.x > 0.5f && Settings.Strength > 0.0f;
 }
 

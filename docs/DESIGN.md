@@ -962,6 +962,24 @@ Under the same switch (`UnifiedReflections`; no new key). One wet reflection on 
   floors-only, that the D3D9 port fits.
 - **Not run:** all of it; nothing built, nothing measured.
 
+### Steps 1-3 as built (2026-11-30)
+Built on branch `unified-reflections` and merged to `main` (details in `docs/EFFECTS.md "Reflections"` -> "Unified deferred reflections"):
+- **Proven (code + Slot A bench, `log_gate.py` GATE: PASS):**
+  - Step 1: `DeferredWetness::Fallback` moved into `PreStep_RtCore` before `RtRideBeforeFrame` -> `RideMainExchange = true` now rides the
+    main RT exchange in rain (`v-strip-night`, `ReflectionsRTAlphaTexGlow.spv` 0.147 ms, pixel-identical to non-riding). `WetReach()` checks
+    `FallbackMayDraw()` on wet frame 1; `MaterialCopySkipped()` skips legacy material copy when `VmCapturedThisFrame` is true; `ReflectAdd`
+    and `SpecularOcclusion` are live toggles.
+  - Step 2: All-surface `GBufferMaterial` coverage (excluding skin/grass/hair/eyes/unlit), `WetWalls`, `BumpStrength`, `ProbeStrength`,
+    `TraceAllSurfaces`, zero-march `SurfaceProbeOnly` tier (`Quality = Probes` / `Steps = 0`), fixed `SurfaceGBuffer` metal F0 in
+    `ReflectionsComposite.frag`, horizon occlusion (exempt on mirrors/puddles), `SurfaceMirror` excluded from `SurfaceProbeOnly` (fixes
+    blue-grey washout when `Mirror > 0`), bumpy damp ground routed to pre-blurred cube (no speckles on `v-puddle1` damp gravel or `v-strip-night`).
+  - Step 3: `DeferredWetness` (`DWSkyKeep`) strips wet wall sky by `WetWalls`; `WetnessReflections` skips D3D9 trace when `WetWalls >= 0.99`
+    and lamp film isn't needed; `Specular` zeroes sky reflection when `Reflections` owns IBL; forward `ObjectPixelForward.hlsl` &
+    `NVR_LIGHT_DEFERRED` `ObjectPixelManyLights.hlsl` fade `getSurfaceIBL` / `dielKS` inside `DrawDistance` via `TESR_PBRMetalLook.w < -1.0`.
+    Settings migration step 113 + ImGui menu cleanup (`Probes` preset, hidden redundant `DeferredBumpedNormals` and `WetnessEffects.Reflections.*`).
+- **Not measured:** standalone frame-time delta vs pre-unified `main`.
+- **Still open (Steps 4-5):** water reflection unification (`water-reflection-cost`) and moving Reflections before blended transparents.
+
 ## Reflection speckle
 
 *Original title: Speckled reflections on bumpy wet ground*

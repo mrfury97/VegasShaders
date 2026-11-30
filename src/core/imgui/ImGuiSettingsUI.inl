@@ -219,8 +219,7 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Shaders.PBR.Rmaos",                    "SpecularFromMap",    RestartRule::Changed },	// RMAOS_SPEC_OFF (2026-11-02)
 	{ "Shaders.Reflections.Main",             "MaterialAware",      RestartRule::TurnOn },	// REFL_MATERIAL_ON (core/ReflMaterial.h)
 	{ "Shaders.Reflections.Main",             "CubeResolution",     RestartRule::Changed },	// live cube textures made at start (Reflections.cpp)
-	{ "Shaders.Reflections.Main",             "ReflectAdd",         RestartRule::TurnOn },	// REFL_ADD_ON (Reflections.fx.hlsl)
-	{ "Shaders.Reflections.Main",             "SpecularOcclusion",  RestartRule::TurnOn },	// REFL_SPECOCC_ON (Reflections.fx.hlsl)
+	// (2026-11-30: ReflectAdd and SpecularOcclusion are live in Vulkan via cb.flags; no restart needed)
 	{ "Shaders.PBR.Linear",                   "Enabled",            RestartRule::TurnOn },	// off at runtime = Gamma 1
 	{ "Shaders.PBR.Linear",                   "PreDecode",          RestartRule::Changed },
 	{ "Shaders.Sky.Physical",                 "Enabled",            RestartRule::TurnOn },
@@ -598,14 +597,12 @@ static bool RainWetnessLinked(const std::string& shader) {
 	return shader == "Puddles";
 }
 
-// UNOFFICIAL 2026-11-20 unified reflections (owner: "can we remove the other reflection settings from menu"): while [Main.Main.Quality]
-// UnifiedReflections is on (the renderer is always deferred, 2026-11-28), the Reflections effect takes its material and normals from the
-// G-buffer, so the switches that chose them before are hidden (their saved values stay and still work from the file; the RT weapon still uses
-// MaterialAware). DeferredBumpedNormals stays: it also gives Wetness Effects' wet reflections their bumps. Wetness
-// Effects' reflections, the env-map strengths, metal and Specular stay too: their passes still run (design steps 2-3).
+// UNOFFICIAL 2026-11-20/30 unified reflections (steps 1-3): while UnifiedReflections is on, hide the retired/redundant reflection
+// switches (DeferredReflections, DeferredBumpedNormals, MaterialAware, MaterialBufferRoughness, and WetnessEffects.Reflections.*).
 static bool UnifiedReflectionsHides(const std::string& section, const std::string& key) {
-	const bool listed = (section == "Main.Main.Quality" && key == "DeferredReflections") ||
-		(section == "Shaders.Reflections.Main" && (key == "MaterialAware" || key == "MaterialBufferRoughness"));
+	const bool listed = (section == "Main.Main.Quality" && (key == "DeferredReflections" || key == "DeferredBumpedNormals")) ||
+		(section == "Shaders.Reflections.Main" && (key == "MaterialAware" || key == "MaterialBufferRoughness")) ||
+		(section == "Shaders.WetnessEffects.Reflections");
 	return listed && TheSettingManager->GetSettingI("Main.Main.Quality", "UnifiedReflections") != 0;
 }
 bool UnifiedReflectionsHidesKey(const std::string& section, const std::string& key) { return UnifiedReflectionsHides(section, key); }	// (the "not used" notes, above it)
@@ -1432,18 +1429,21 @@ static const SimpleRow kSimpleRows[] = {
 		"Mirror (showcase): Mirror=1.0 Roughness=0.02 InteriorFloors=2.0 GroundSheen=2.0 SpecularOcclusion=0.0",
 		"Realistic: only shiny materials (tiles, glass, metal, wet ground) reflect, as in life: mostly lamps and bright things show. "
 		"Glossy floors: every floor gets a clear sheen with people and objects in it. Mirror: every floor is a perfect mirror, to show "
-		"off reflections (and ray-traced ones). Turning Specular occlusion back on (Realistic) takes a restart." },
+		"off reflections (and ray-traced ones). Applies immediately." },
 	{ "Shaders.Reflections.Main", "GroundSheen", "Dry ground reflections", nullptr, "How much dry ground, such as roads and pavements, mirrors its surroundings. Streets pick up neon and lamps at night." },
-	{ "Shaders.Reflections.Main", "RainWetness", "Wet ground reflections", nullptr, "How much rain makes the ground mirror neon, lamps and sky. Covered areas stay dry." },
+	{ "Shaders.Reflections.Main", "RainWetness", "Wet ground reflections", nullptr, "How much rain makes surfaces mirror neon, lamps and sky. Covered areas stay dry." },
+	{ "Shaders.Reflections.Main", "WetWalls", "Wet walls and slopes", nullptr, "How strongly wet walls, rocks and steep slopes reflect in rain. 0 limits wet reflections to flat floors." },
 	{ "Shaders.Reflections.Main", "InteriorFloors", "Floor reflections indoors", nullptr, "How much floors indoors mirror the room, wood and carpet too." },
 	{ "Shaders.Reflections.Main", "Roughness", "Dry reflection blur", nullptr, "Lower gives mirror-like dry reflections; higher blurs them to a glow." },
 	{ "Shaders.Reflections.Main", "Mirror", "Mirror floors", nullptr, "0 is real polished stone: you mostly see bright lamps in it unless you look along the floor. 1 turns reflecting floors into true mirrors that show people and objects at any angle. Use with Dry reflection blur near 0.02." },
 	{ "Shaders.Reflections.Main", "WetRoughness", "Wet reflection blur", nullptr, "Lower gives sharp mirror-like reflections in puddles; higher blurs them." },
-	{ "Shaders.Reflections.Main", "MaterialReflect", "Smooth surface reflections", nullptr, "How much smooth materials such as tiles, glass and polished counters reflect. Needs material maps on." },
+	{ "Shaders.Reflections.Main", "MaterialReflect", "Smooth surface reflections", nullptr, "How much smooth materials (tiles, metal, counters, glossy walls) reflect from the G-buffer." },
+	{ "Shaders.Reflections.Main", "ProbeStrength", "Ambient reflection probes", nullptr, "Cheap probe-only reflections (live 3D cube + light grid + sky, zero ray marching) on metals and rough-to-satin surfaces, replacing duplicate forward IBL." },
+	{ "Shaders.Reflections.Main", "BumpStrength", "Surface bump in reflections", nullptr, "How strongly normal maps bend reflections (above the DXT flat-normal tilt floor). 0 keeps reflections smooth." },
 	{ "Shaders.Reflections.Main", "DrawDistance", "Reflection distance", nullptr, "How far away surfaces still reflect." },
 	{ "Shaders.Reflections.Main", nullptr, "Quality",
-		"Low: Steps=12 | Medium: Steps=24 | High: Steps=40",
-		"Higher gives steadier reflections with fewer gaps, and costs more." },
+		"Probes: Steps=0 TraceAllSurfaces=false | Low: Steps=12 TraceAllSurfaces=false | Medium: Steps=24 TraceAllSurfaces=true | High: Steps=40 TraceAllSurfaces=true",
+		"Probes uses only the 3D world cube, light grid and sky (fastest, zero ray marching). Low traces floors and wet surfaces; Medium and High trace all smooth surfaces." },
 	{ "Shaders.Reflections.Main", "CubeMode", "Environment reflections mode", nullptr, "How the live surroundings cube fills: 0 captures screen view only while Reflections is on, 1 keeps it updated for PBR metal/chrome too and fills unseen directions with sky and light grid, 2 (default) also renders a staggered 3D world cubemap so weapons, metal, and glass reflect overhead and behind you." },
 	// UNOFFICIAL 2026-11-27 cube-visible
 	{ "Shaders.Reflections.Main", "CubeStrength", "Environment reflections strength", nullptr, "How clearly the live surroundings cube shows in reflections: on your weapon, metal, chrome and glass, wet ground and puddles. 0 none, 1 as blurred as each surface's roughness, up to 2 sharper on smooth metal and mirrors. Never brighter than the surface's own reflectance, and dark where the surroundings are dark." },

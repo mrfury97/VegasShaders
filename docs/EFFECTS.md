@@ -4816,6 +4816,32 @@ on top where the RT core runs. Half-resolution trace, history and blur into the 
 in the HDR chain (after Specular, before the fog). Started 2026-11-07 (this README did not exist before; the RT path's long history is
 in docs/next/FORK-RT-REFLECTIONS.md (not in this repo)).
 
+### Unified deferred reflections (2026-11-30)
+
+Completed Steps 1-3 of the unified deferred reflection pipeline (`docs/DESIGN.md "Unified reflections design"`) on the Vulkan path:
+- **G-buffer ownership & timing (Step 1):** `DeferredWetness::Fallback` runs in `PreStep_RtCore` right before `RtRideBeforeFrame` (when
+  TAA did not upscale early), completing `t_film` before RT `RayGen` so `RideMainExchange = true` works in rain (proven on bench
+  `v-strip-night`, `ReflectionsRTAlphaTexGlow.spv` 0.147 ms, no second RT exchange). `WetReach()` checks `DeferredWetness::FallbackMayDraw()`
+  directly (eliminating wet frame-1 double reflection). `MaterialCopySkipped()` skips the legacy scene-alpha material copy whenever the
+  G-buffer holds the viewmodel (`VmCapturedThisFrame`). `ReflectAdd` and `SpecularOcclusion` are now live toggles (no startup latch).
+- **All-surface coverage, Probe-Only tier & horizon occlusion (Step 2):** `GBufferMaterial` covers all solid world/gear/cloth objects
+  (excluding skin, grass, hair, eyes, unlit). Added `[Shaders.Reflections.Main]` `WetWalls` (default 1.0), `BumpStrength` (default 1.0,
+  preserving `BumpCodecFloor` 0.045..0.09 DXT tilt protection and `DampBumpLean` 1.0), `ProbeStrength` (default 1.0), and
+  `TraceAllSurfaces` (default true). Added zero-march `SurfaceProbeOnly` tier (all metals 0..1 and smooth-to-satin dielectrics 0.55..0.85,
+  plus `Quality = Probes` / `Steps = 0`) sampling the live 3D world cube + light grid + sky directly. Fixed shadowed `SurfaceGBuffer`
+  metal F0 decode in `ReflectionsComposite.frag`, added horizon occlusion against the smooth normal (exempt on mirrors/puddles), and
+  gated `SurfaceMirror` off `SurfaceProbeOnly` surfaces so `Mirror > 0` never washes out rough walls or furniture. Bumpy damp ground
+  always routes to the pre-blurred cube when ready (`film2.x = CubeReady()`), keeping smooth wet asphalt traced and damp gravel speckle-free.
+- **Competing passes retired & menu cleanup (Step 3):** `DeferredWetness` (`DWSkyKeep`) strips wet sky by `WetWalls`; `WetnessReflections`
+  skips its D3D9 trace when `Reflections` owns wet walls and lamp film is not needed; legacy `Specular` zeroes its sky reflection when
+  `Reflections` owns IBL; forward `ObjectPixelForward.hlsl` and deferred `ObjectPixelManyLights.hlsl` (`NVR_LIGHT_DEFERRED`) fade out
+  `getSurfaceIBL` / `dielKS` inside `DrawDistance` via `TESR_PBRMetalLook.w < -1.0`. Settings migration step 113 moves old defaults to
+  `UnifiedReflections = true`, `MaterialReflect = 1.0`, `MaterialMaxRoughness = 0.5`, `RideMainExchange = true`. ImGui hides
+  `DeferredBumpedNormals` and `WetnessEffects.Reflections.*` while `UnifiedReflections` is on and adds the `Probes` quality preset.
+- **Bench proof (2026-11-30, Slot A, `log_gate.py` GATE: PASS):** `v-saloon` (interior default, Probes preset, owner live `Mirror = 0.8`
+  with zero washout), `v-strip-night` (dry, rain, `WetWalls` 1 vs 0, damp asphalt, RT `RideMainExchange` in rain), `v-puddle1` (daytime
+  mirror puddles + bumpy damp gravel, zero speckles). Frame cost delta not measured standalone.
+
 ### Leaning, narrower mirror images: the normal maps' DXT offset (2026-11-27, refl-projection-fix)
 
 - Seen: owner's save tilted01 (the ARK Computer Room, a room 07 port), level camera facing a red door on a glossy floor: the door's

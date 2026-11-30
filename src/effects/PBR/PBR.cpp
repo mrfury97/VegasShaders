@@ -46,6 +46,7 @@ void PBRShaders::BeginFirstPerson(IDirect3DDevice9* Device) {
 	Constants.Metal.y = MetalSettings.WorldGreyMetal;
 	const float reflectivity = TheShaderManager && TheShaderManager->GameState.isExterior ? ReflectivitySettings.Exterior : ReflectivitySettings.Interior;
 	Constants.MetalLook.z = MetalSettings.Reflections * reflectivity;
+	Constants.MetalLook.w = MetalSettings.DebugView ? 1.0f : 0.0f;	// 1st-person uses weapon handoff on z, never world UnifiedIblReach
 	if (Device) {
 		Device->SetPixelShaderConstantF(34, (const float*)&Constants.Metal, 1);
 		if (!IsEnvTemplateBound()) Device->SetPixelShaderConstantF(36, (const float*)&Constants.MetalLook, 1);
@@ -80,6 +81,8 @@ void PBRShaders::EndFirstPerson(IDirect3DDevice9* Device) {
 	Constants.Metal.y = MetalSettings.WorldGreyMetal;
 	const float reflectivity = TheShaderManager && TheShaderManager->GameState.isExterior ? ReflectivitySettings.Exterior : ReflectivitySettings.Interior;
 	Constants.MetalLook.z = MetalSettings.Reflections * reflectivity;
+	const ReflectionsEffect* refl = TheShaderManager ? TheShaderManager->Effects.Reflections : nullptr;
+	Constants.MetalLook.w = MetalSettings.DebugView ? 1.0f : (refl ? -refl->UnifiedIblReach() : 0.0f);
 	if (Device) {
 		Device->SetPixelShaderConstantF(34, (const float*)&Constants.Metal, 1);
 		if (!IsEnvTemplateBound()) Device->SetPixelShaderConstantF(36, (const float*)&Constants.MetalLook, 1);
@@ -130,7 +133,8 @@ void PBRShaders::UpdateSettings() {
 	Constants.MetalLook.y = std::clamp(TheSettingManager->GetSettingF("Shaders.PBR.Metal", "PolishedRoughness"), 0.05f, 1.0f);
 	MetalSettings.Reflections = std::clamp(TheSettingManager->GetSettingF("Shaders.PBR.Metal", "Reflections"), 0.0f, 4.0f);
 	Constants.MetalLook.z = MetalSettings.Reflections;	// times Reflectivity in UpdateConstants
-	Constants.MetalLook.w = TheSettingManager->GetSettingI("Shaders.PBR.Metal", "DebugView") ? 1.0f : 0.0f;
+	MetalSettings.DebugView = TheSettingManager->GetSettingI("Shaders.PBR.Metal", "DebugView") != 0;
+	Constants.MetalLook.w = MetalSettings.DebugView ? 1.0f : 0.0f;
 	// UNOFFICIAL SharpSky (SkyAmbient.hlsl SkyAmbientSharpened): metal and the env maps take the sky from the direction they
 	// reflect, sharper, rather than its smooth average. 0 = the plain sky.
 	Constants.SharpSky.x = std::clamp(TheSettingManager->GetSettingF("Shaders.PBR.Metal", "SharpSky"), 0.0f, 1.0f);
@@ -430,5 +434,6 @@ void PBRShaders::UpdateConstants() {
 	const float reflectivity = TheShaderManager->GameState.isExterior ? ReflectivitySettings.Exterior : ReflectivitySettings.Interior;
 	Constants.Math.y = reflectivity - 1.0f;
 	Constants.MetalLook.z = MetalSettings.Reflections * reflectivity;
+	Constants.MetalLook.w = MetalSettings.DebugView ? 1.0f : (reflections ? -reflections->UnifiedIblReach() : 0.0f);
 	Constants.Env.w = reflectivity - 1.0f;
 };

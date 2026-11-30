@@ -22,10 +22,11 @@ void main() {
     bool weapon = WeaponAt(pixelUV);
     const bool mirrorPixel = roughness < 0.03;
     vec3 R;
-    if (weapon) {
-        // Weapons read the pre-filtered 360-degree surroundings cubemap by roughness (EnvAlong),
-        // so use the exact normal-mapped mirror direction instead of jittered GGX / AboveSurface.
+    if (weapon || SurfaceProbeOnly) {
+        // Weapons and Probe-Only tier read the pre-filtered 360-degree surroundings cubemap + light grid + sky by roughness,
+        // so use the exact mirror direction with zero GGX jitter and zero screen-space ray marching.
         R = reflect(V, N);
+        if (!weapon) R = AboveSurface(pixelUV, position, R);
     } else {
         // Spread the reflected direction by the roughness: a GGX half vector round the normal, a new one every frame.
         float a = roughness * roughness;
@@ -50,7 +51,7 @@ void main() {
     float lastT = 0.0;
     float lastZ = position.z;
     float hitT = -1.0;
-    bool searching = !weapon;
+    bool searching = !weapon && !SurfaceProbeOnly;
     for (float i = 1.0; i <= Steps && searching; i += 1.0) {
         float s = (i - 1.0 + jitter) / Steps;
         float t = RayLength * s * s + 2.0;

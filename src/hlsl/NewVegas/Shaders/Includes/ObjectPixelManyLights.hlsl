@@ -357,22 +357,52 @@ PS_OUTPUT main(PS_INPUT IN) {
         #define LIGHT_FINISH lightRoughness, metallic
         #include "includes/ManyLightsDirect.hlsl"
         #undef LIGHT_FINISH
-        lighting += getAmbientLighting(AmbientColor.rgb, baseColor.rgb * (1.0f - metallic) * (1.0f - dielKS4), skyNormal,
-                                       SHADOW_WP_VALID(IN) ? 1.0f : 0.0f);
-        #if defined(NVR_LIVE_CUBE) && !defined(NVR_SLOT_TIGHT)
-            #if CAPTURED_NORMALS_ON >= 4
-                float3 metalWorldNormal4 = dot(gbShadingNormal, gbShadingNormal) > 1.0e-4f ? normalize(gbShadingNormal) : skyNormal;
+        // (2026-11-30 unified reflections: fade forward IBL inside DrawDistance on deferred G-buffer records;
+        // Deferred\Fallback\* SLS2034/2036 sit at 32/32 ps_3_0 temps so only NVR_LIGHT_DEFERRED records take this.)
+        #if defined(NVR_LIGHT_DEFERRED)
+            float unifiedKeep4 = 1.0f;
+            [branch] if (TESR_PBRMetalLook.w < -1.0f) {
+                const float uReach = -TESR_PBRMetalLook.w;
+                unifiedKeep4 = SHADOW_WP_VALID(IN) ? smoothstep(0.7f * uReach, uReach, length(SHADOW_WP_LOAD(IN))) : 0.0f;
+            }
+            dielKS4 *= unifiedKeep4;
+            lighting += getAmbientLighting(AmbientColor.rgb, baseColor.rgb * (1.0f - metallic) * (1.0f - dielKS4), skyNormal,
+                                           SHADOW_WP_VALID(IN) ? 1.0f : 0.0f);
+            [branch] if (unifiedKeep4 > 0.001f) {
+            #if defined(NVR_LIVE_CUBE) && !defined(NVR_SLOT_TIGHT)
+                #if CAPTURED_NORMALS_ON >= 4
+                    float3 metalWorldNormal4 = dot(gbShadingNormal, gbShadingNormal) > 1.0e-4f ? normalize(gbShadingNormal) : skyNormal;
+                #else
+                    float3 metalWorldNormal4 = skyNormal;
+                #endif
+                float metalWpValid4 = SHADOW_WP_VALID(IN) ? 1.0f : 0.0f;
+                float3 metalWp4 = SHADOW_WP_LOAD(IN);
+                float upReflect4 = metalWpValid4 > 0.0f ? reflect(normalize(metalWp4), metalWorldNormal4).z : 0.0f;
+                lighting += getSurfaceIBL(AmbientColor.rgb, baseColor.rgb, lightRoughness, ndv4, upReflect4, metalWpValid4,
+                                          metalWp4, metalWorldNormal4, skyNormal, saturate(viewNorm4.z), metallic, dielKS4) * unifiedKeep4;
             #else
-                float3 metalWorldNormal4 = skyNormal;
+                lighting += getSurfaceIBL(AmbientColor.rgb, baseColor.rgb, lightRoughness, ndv4, 0.0f, 0.0f,
+                                          (0.0f).xxx, (0.0f).xxx, (0.0f).xxx, saturate(viewNorm4.z), metallic, dielKS4) * unifiedKeep4;
             #endif
-            float metalWpValid4 = SHADOW_WP_VALID(IN) ? 1.0f : 0.0f;
-            float3 metalWp4 = SHADOW_WP_LOAD(IN);
-            float upReflect4 = metalWpValid4 > 0.0f ? reflect(normalize(metalWp4), metalWorldNormal4).z : 0.0f;
-            lighting += getSurfaceIBL(AmbientColor.rgb, baseColor.rgb, lightRoughness, ndv4, upReflect4, metalWpValid4,
-                                      metalWp4, metalWorldNormal4, skyNormal, saturate(viewNorm4.z), metallic, dielKS4);
+            }
         #else
-            lighting += getSurfaceIBL(AmbientColor.rgb, baseColor.rgb, lightRoughness, ndv4, 0.0f, 0.0f,
-                                      (0.0f).xxx, (0.0f).xxx, (0.0f).xxx, saturate(viewNorm4.z), metallic, dielKS4);
+            lighting += getAmbientLighting(AmbientColor.rgb, baseColor.rgb * (1.0f - metallic) * (1.0f - dielKS4), skyNormal,
+                                           SHADOW_WP_VALID(IN) ? 1.0f : 0.0f);
+            #if defined(NVR_LIVE_CUBE) && !defined(NVR_SLOT_TIGHT)
+                #if CAPTURED_NORMALS_ON >= 4
+                    float3 metalWorldNormal4 = dot(gbShadingNormal, gbShadingNormal) > 1.0e-4f ? normalize(gbShadingNormal) : skyNormal;
+                #else
+                    float3 metalWorldNormal4 = skyNormal;
+                #endif
+                float metalWpValid4 = SHADOW_WP_VALID(IN) ? 1.0f : 0.0f;
+                float3 metalWp4 = SHADOW_WP_LOAD(IN);
+                float upReflect4 = metalWpValid4 > 0.0f ? reflect(normalize(metalWp4), metalWorldNormal4).z : 0.0f;
+                lighting += getSurfaceIBL(AmbientColor.rgb, baseColor.rgb, lightRoughness, ndv4, upReflect4, metalWpValid4,
+                                          metalWp4, metalWorldNormal4, skyNormal, saturate(viewNorm4.z), metallic, dielKS4);
+            #else
+                lighting += getSurfaceIBL(AmbientColor.rgb, baseColor.rgb, lightRoughness, ndv4, 0.0f, 0.0f,
+                                          (0.0f).xxx, (0.0f).xxx, (0.0f).xxx, saturate(viewNorm4.z), metallic, dielKS4);
+            #endif
         #endif
     }
     else

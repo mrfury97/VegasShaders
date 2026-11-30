@@ -324,6 +324,10 @@ void ShaderManager::PreStep_RtCore(ChainContext& ctx) {
 		// UNOFFICIAL 2026-11-10 (PT early kick, env NVR_RT_EARLY_PT; a no-op without it) the path tracer's early frame collected. Before
 		// Frame, not between Frame and Replace: Frame's exchange collects anything still open first (RtCore's safety net), which would
 		// leave this call nothing to do.
+		// UNOFFICIAL 2026-11-30 unified reflections: run DeferredWetness::Fallback right after DepthAndNormals and BEFORE RtRideBeforeFrame
+		// so the complete wetness film (G-buffer + fallback + stale-grass clear) is ready when RT RayGen rides the main exchange (unlocks
+		// RideMainExchange = true in rain without mismatching ReflectionsComposite). Non-G-buffer pixels are darkened multiplicatively before shadows/AO.
+		if (!TAAEffect::UpscaledBeforeEffects()) DeferredWetness::Fallback(Device, ctx.RenderTarget, true);
 		// UNOFFICIAL 2026-11-11 [Shaders.Reflections.RT] RideMainExchange (off: returns at once): RT reflections' RayGen drawn now, so its
 		// rays go with Frame's exchange below instead of a second round trip from the Reflections step
 		Effects.Reflections->RtRideBeforeFrame(Device, ctx.RenderTarget);
@@ -620,10 +624,9 @@ void ShaderManager::PreStep_CompositePlan(ChainContext& ctx) {
 	VolumetricFogEffect* Fog = Effects.VolumetricFog;
 	const bool shadowApplies = GameState.isExterior && wouldRender(Effects.ShadowsExteriors);
 	const bool aoApplies = wouldRender(AO);
-	// (2026-11-21: WetWorld, which held this off in wet frames, is gone; the wet passes of the material step read and change the picture there
-	// too, so they count: Wetness Effects' reflections and the deferred wetness fallback.)
+	// (2026-11-30: DeferredWetness::Fallback now runs in PreStep_RtCore before ChainBegin, so only WetnessReflections sits between shadow/AO and fog.)
 	const bool effectsBetween = wouldRender(Effects.SnowAccumulation) ||
-		wouldRender(Effects.WetnessReflections) || DeferredWetness::FallbackMayDraw() ||
+		wouldRender(Effects.WetnessReflections) ||
 		wouldRender(Effects.Specular) || wouldRender(Effects.Underwater) ||
 		wouldRender(Effects.BounceLight) || wouldRender(Effects.Reflections) || ambientLight; // must see the scene with its shadows and AO applied
 	// UNOFFICIAL 2026-10-18 InteriorShadowFold ([Main.Main.Performance]; evidence\intshadow-LOG.md): indoors with the forward lamp
@@ -829,7 +832,7 @@ void ShaderManager::PreStep_SpecularBouncePlan(ChainContext& ctx) {
 	const bool specularRenders = wouldRender(Effects.Specular) && Effects.Specular->Textures.LightSurface;
 	// (Not with the bounce light's NeonSpill on: its own combine has the spill's debug views and street smoothing.)
 	const bool bounceIntoSpecular = specularRenders && wouldRender(Effects.BounceLight) &&
-		!wouldRender(Effects.WetnessReflections) && !DeferredWetness::FallbackMayDraw() &&
+		!wouldRender(Effects.WetnessReflections) &&
 		Effects.Specular->CanTakeBounce() && !Effects.BounceLight->SpillOn() &&
 		!Effects.BounceLight->HardEdgesOn();
 	ctx.specularRenders = specularRenders;
@@ -909,10 +912,7 @@ void ShaderManager::PreStep_WetFlashlightSpecularUnderwater(ChainContext& ctx) {
 		GpuProfileScope gpu(materialEffectsTimer, Device);
 		// UNOFFICIAL 2026-11-04 Wetness Effects' reflections (after the shadows, AO and bounce light, so what wet surfaces reflect is
 		// shaded as it is seen), and the wetness the HUD raindrops read next frame (as Physically-Based-Reloaded).
-		// UNOFFICIAL 2026-11-20 deferred wetness step 3 (core/DeferredWetness.h Fallback; DeferredWetness on, wet, outdoors): the film for every
-		// pixel its pass inside the sun pass did not work out, and the water layer on the lit colour where no record drew at all, so the screen
-		// pass below and the Reflections effect read one film for the whole screen
-		DeferredWetness::Fallback(Device, RenderTarget);
+		// (2026-11-30: DeferredWetness::Fallback ran earlier in PreStep_RtCore so t_film is ready for RT RideMainExchange.)
 		{	// (2026-11-18 DeferredBumpedNormals: its normal-mapped normal on stage 4, cleared after)
 			Effects.WetnessReflections->BindShadingNormals(Device);
 			Effects.WetnessReflections->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface);

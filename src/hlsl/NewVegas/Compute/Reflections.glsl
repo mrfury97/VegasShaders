@@ -100,6 +100,7 @@ layout(set = 2, binding = 0, std140) uniform Constants {
     vec4 sunAmount;             // TESR_SunAmount
     vec4 sunDiskColor;          // TESR_SunDiskColor
     vec4 sunsetColor;           // TESR_SunsetColor
+    vec4 refl2;                 // UNOFFICIAL 2026-11-30 unified reflections step 2: x BumpStrength, y WetWalls, z ProbeStrength * reflectivity, w TraceAllSurfaces
 } cb;
 
 layout(push_constant) uniform Push {
@@ -148,6 +149,10 @@ layout(location = 0) out vec4 o_color;
 // UNOFFICIAL 2026-11-27 cube-visible: [Shaders.Reflections.Main] CubeStrength (0-2): how much the surroundings cube shows wherever it
 // is read (EnvAlong): its share min(k, 1); above 1 its blur on smooth surfaces cut by k (CubeLod). Reflections.fx.hlsl's twin.
 #define CubeStrength cb.grid2.w
+#define BumpStrength cb.refl2.x
+#define WetWalls cb.refl2.y
+#define ProbeStrength cb.refl2.z
+#define TraceAllSurfaces (cb.refl2.w > 0.5)
 const int RefineSteps = 5;
 const float BrightestReflection = 16.0;   // linear: a lamp's core reflected in one texel cannot flash the whole puddle
 
@@ -266,7 +271,7 @@ float BumpKeep(vec2 uv) {
         if (cb.film2.w > 0.0 && f.g > 0.001) wet *= 1.0 - FilmStandingShare(f.g);
         keep *= 1.0 - DampBumpLean * wet;
     }
-    return keep;
+    return keep * saturate(BumpStrength);
 }
 // (2026-11-27, refl-projection-fix: the owner's "tilted" reflections) the bend the reflection follows starts above the normal map's own
 // compression error. A BC1 / BC3 (DXT) normal map keeps red in 5 bits, so a flat texel (128) is stored as 123 (or 132): the whole surface
@@ -487,6 +492,7 @@ vec4 MaterialAt(vec2 uv) { return cb.material.x > 0.5 ? textureLod(sampler2D(t_m
 // kReflMaterialPS's, DeferredReflections' copy pass.)
 #define GBufferOn (cb.gbuffer.x > 0.5)
 bool SurfaceGBuffer = false;   // set by Reflectivity: this pixel's material is the G-buffer's (the composite takes a metal's colour from COLOR1)
+bool SurfaceProbeOnly = false; // UNOFFICIAL 2026-11-30 step 2: true = skip SSR march & RT ray, sample live cube + light grid + sky directly
 bool GBufferRecordAt(vec2 uv) {
     if (textureLod(sampler2D(t_gbAlbedo, POINT_S), uv, 0.0).a < 0.5) return false;
     vec4 c = textureLod(sampler2D(t_gbNormals, POINT_S), uv, 0.0);
@@ -501,13 +507,19 @@ vec4 GBufferMaterial(vec2 uv) {
     float c = floor(m.r + 0.01);
     float spec = c >= 15.5 ? 1.0 : 0.0;
     float model = c - 16.0 * spec;
-    if (model > 4.5 && model < 9.5) return vec4(1.0, 0.0, 0.5, 0.0);
+    // Skin (6), grass (7), hair (8), eyes (9), unlit (10): never reflect (marked b = -1 so caller skips).
+    if (model > 5.5 && model < 10.5) return vec4(1.0, 0.0, -1.0, 0.0);
+    // Plants/foliage (5): rough unless wet.
+    if (abs(model - 5.0) < 0.5) return vec4(1.0, 0.0, 0.5, 0.0);
     float b = m.b < -1.99 && m.b > -3.01 ? -2.0 - m.b : m.b;   // (the path tracer's matte code back to the roughness)
     if (b < 0.0) return vec4(0.0);                              // no roughness recorded
-    return vec4(saturate(b), saturate((m.r - floor(m.r)) / 0.49), spec > 0.5 && model < 3.5 ? 1.0 : 0.5, 0.0);
+    float metal = saturate((m.r - floor(m.r)) / 0.49);
+    // Terrain (4) uses floor/wet rule (0.5); solid world/gear/cloth/SSS objects (1..3, 11..14) get 1.0 (all-surface) when specular or metal,
+    // and 0.6 when diffuse-only (eligible for wet walls & gentle probe tier).
+    float kind = abs(model - 4.0) < 0.5 ? 0.5 : (spec > 0.5 || metal > 0.02 ? 1.0 : 0.6);
+    return vec4(saturate(b), metal, kind, 0.0);
 }
-// The surface's material for Reflectivity: the G-buffer's with UnifiedReflections, else MaterialAware's copy. (The first-person weapon keeps
-// MaterialAt: the G-buffer holds no first person; the C++ still makes the copy while the RT weapon rays run, MaterialCopySkipped.)
+// The surface's material for Reflectivity: the G-buffer's with UnifiedReflections, else MaterialAware's copy.
 vec4 SurfaceMaterialAt(vec2 uv) {
     if (!GBufferOn) return MaterialAt(uv);
     vec4 m = GBufferMaterial(uv);
@@ -539,11 +551,14 @@ float MaterialReflectivity(vec2 uv, float depth, float floorShare, vec4 material
     float worldZ = cb.cameraPosition.z + toWorld(uv).z * depth;
     roughness = max(material.r, 0.02);
     if (floorShare > 0.0 && abs(worldZ - cb.waterSettings.x) < max(2.0, depth * 0.002)) return WaterReflectivity(depth, roughness);   // water reflects on its own (RT water: rays)
-    float maxRough = cb.material.y;
-    float dry = cb.material.z * (1.0 - smoothstep(0.6 * maxRough, maxRough, material.r));
+    float maxRough = max(cb.material.y, 0.05);
+    float traceMask = TraceAllSurfaces ? 1.0 : floorShare;
+    float floorDry = DryReflect * floorShare * (1.0 - smoothstep(0.65, 0.90, roughness));
+    float dryTrace = max(cb.material.z * (1.0 - smoothstep(0.6 * maxRough, maxRough, roughness)) * traceMask, floorDry);
     float wetness = 0.0, standing = 0.0, wetRoughness = WetRoughness;
     FilmDamp = 0.0; FilmStanding = 0.0;
-    if (FilmOn) { if (floorShare > 0.0) wetness = FilmWetness(uv, wetRoughness) * floorShare; }   // 2026-11-20 the film (above)
+    float wetMask = mix(floorShare, 1.0, saturate(WetWalls));
+    if (FilmOn) { if (wetMask > 0.0) wetness = FilmWetness(uv, wetRoughness) * wetMask; }   // 2026-11-20/30 unified film (floors + WetWalls)
     else {
     wetness = Wetness * floorShare;
     standing = floorShare > 0.0 ? PuddleStanding(uv, depth, ViewToWorldDir(ViewNormal(uv)).z) : 0.0;   // 2026-11-08 Puddles
@@ -551,13 +566,23 @@ float MaterialReflectivity(vec2 uv, float depth, float floorShare, vec4 material
     wetness = max(max(wetness, standing), SurfaceWetGloss);   // (upstream 1.1.1: Wetness Effects' forward film, ComputeWetFxFilm)
     if (cb.wetFx.x > 0.5 && SurfaceWetGloss > 0.0) wetRoughness = SurfaceWetRough;
     }
+    // UNOFFICIAL 2026-11-30 step 2: Probe-only tier (live 3D world cube + light grid + sky, zero ray marching) covers all metals (0..1)
+    // and smooth-to-satin dielectrics (fading out 0.55..0.85 so matte dirt/concrete stays matte), replacing forward getSurfaceIBL on G-buffer pixels.
+    float metal = material.g;
+    float probeWeight = max(metal, 1.0 - smoothstep(0.55, 0.85, roughness));
+    float dryProbe = ProbeStrength * probeWeight;
+    float dry = max(dryTrace, dryProbe);
+    bool wantTrace = (Steps >= 0.5) && ((dryTrace > 0.01) || (wetness > 0.01 && (wetRoughness <= maxRough || FilmStanding > 0.05 || standing > 0.05)));
+    SurfaceProbeOnly = !wantTrace;
+
     float amount = dry + wetness;
+    if (amount <= 0.001) return 0.0;
     roughness = mix(roughness, wetRoughness, wetness / max(amount, 1.0e-4));
     roughness = mix(roughness, cb.puddle2.z, standing);
     SurfaceDamp = FilmDamp * wetness / max(amount, 1.0e-4);   // (2026-11-21, FilmWetness)
     SurfaceWetShare = saturate(wetness / max(amount, 1.0e-4)) * (1.0 - FilmDamp);   // (2026-11-26 puddle mirror)
     SurfaceStanding = saturate(max(FilmStanding * SurfaceWetShare, standing));   // (2026-11-26 mirror puddles)
-    SurfaceMetal = material.g;
+    SurfaceMetal = metal;
     SurfaceRmaos = (material.a > 0.5);
     float fade = 1.0 - smoothstep(0.7 * DrawDistance, DrawDistance, depth);
     return min(amount, 2.0) * fade;
@@ -573,6 +598,7 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
     SurfaceWetGloss = 0.0;
     SurfaceWetRough = 1.0;
     SurfaceRmaos = false;
+    SurfaceProbeOnly = false;
     if (MaterialOn || GBufferOn) SurfaceMetal = 0.0;
     SurfaceGBuffer = false;
     // UNOFFICIAL 2026-10-31 RT water: the water (flat, at the water height) at any distance, before DrawDistance's cut.
@@ -590,20 +616,22 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
         bool hasPartRough = false;
         float partMetal = -1.0;
         bool explicitRmaos = false;
-        if (MaterialOn) {
+        if (VmGBufferOn) {
+            vec4 written = textureLod(sampler2D(t_matbuf, POINT_S), uv, 0.0);
+            if (written.r > 0.5 && written.b >= 0.0) {
+                partRough = saturate(written.b);
+                hasPartRough = true;
+                float vmMetal = saturate((written.r - floor(written.r + 0.004)) / 0.49);
+                if (vmMetal > 0.01) partMetal = vmMetal;
+            }
+        }
+        if (MaterialOn && !hasPartRough) {
             vec4 material = MaterialAt(uv);
             if (material.b > 0.25) {
                 partRough = saturate(material.r);
                 hasPartRough = true;
                 if (material.a > 0.5) { partMetal = material.g; explicitRmaos = true; }
                 else if (material.g > 0.01) partMetal = material.g;
-            }
-        }
-        if (!hasPartRough && MatBufRoughOn && VmGBufferOn) {
-            vec4 written = textureLod(sampler2D(t_matbuf, POINT_S), uv, 0.0);
-            if (written.r > 0.5 && written.b >= 0.0) {
-                partRough = saturate(written.b);
-                hasPartRough = true;
             }
         }
         SurfaceRmaos = explicitRmaos;
@@ -648,16 +676,32 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
     vec4 material = vec4(0.0);   // (2026-11-20 UnifiedReflections: read once, the floor rule below takes it too)
     if (MaterialOn || GBufferOn) {
         material = SurfaceMaterialAt(uv);
-        if (material.b > 0.75) return MaterialReflectivity(uv, depth, floorShare, material, roughness);
+        if (material.b < -0.5) return 0.0;   // skin, grass, hair, eyes, unlit: never reflect
+        if (material.b > 0.55) return MaterialReflectivity(uv, depth, floorShare, material, roughness);
     }
     float worldZ = cb.cameraPosition.z + toWorld(uv).z * depth;
     if (floorShare > 0.0 && abs(worldZ - cb.waterSettings.x) < max(2.0, depth * 0.002)) return WaterReflectivity(depth, roughness);   // water reflects on its own (RT water: rays)
     float fade = 1.0 - smoothstep(0.7 * DrawDistance, DrawDistance, depth);
-    // (upstream 1.1.1) walls and steep faces: only Wetness Effects' forward film (no G-buffer film this frame: the C++ leaves wetFx.x 0 then)
+    // Walls and steep slopes (terrain cliffs, diffuse surfaces, non-G-buffer walls): wet film when FilmOn & WetWalls > 0, else forward WetFx fallback.
     if (floorShare <= 0.0) {
+        if (FilmOn && WetWalls > 0.0) {
+            float wetRoughness = WetRoughness;
+            FilmDamp = 0.0; FilmStanding = 0.0;
+            float wetness = FilmWetness(uv, wetRoughness) * saturate(WetWalls);
+            if (wetness > 0.001) {
+                if (MaterialOn || GBufferOn) { vec4 merged = material; if (merged.b > 0.25 && merged.b <= 0.75) { SurfaceMetal = merged.g; SurfaceRmaos = (merged.a > 0.5); } }
+                roughness = wetRoughness;
+                SurfaceProbeOnly = (Steps < 0.5) || (wetRoughness > max(cb.material.y, 0.05) && FilmStanding <= 0.05);
+                SurfaceDamp = FilmDamp;
+                SurfaceWetShare = 1.0 - FilmDamp;
+                SurfaceStanding = FilmStanding * SurfaceWetShare;
+                return min(wetness, 2.0) * fade;
+            }
+        }
         if (!FilmOn && SurfaceWetGloss > 0.01) {
             if (MaterialOn || GBufferOn) { vec4 merged = material; if (merged.b > 0.25 && merged.b <= 0.75) { SurfaceMetal = merged.g; SurfaceRmaos = (merged.a > 0.5); } }
             roughness = SurfaceWetRough;
+            SurfaceProbeOnly = (Steps < 0.5) || (SurfaceWetRough > max(cb.material.y, 0.05));
             return SurfaceWetGloss * (1.0 - smoothstep(0.35, 0.75, SurfaceWetRough)) * fade;
         }
         return 0.0;
@@ -686,6 +730,7 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
     SurfaceDamp = FilmDamp * wetness / max(amount, 1.0e-4);   // (2026-11-21, FilmWetness)
     SurfaceWetShare = saturate(wetness / max(amount, 1.0e-4)) * (1.0 - FilmDamp);   // (2026-11-26 puddle mirror)
     SurfaceStanding = saturate(max(FilmStanding * SurfaceWetShare, standing));   // (2026-11-26 mirror puddles)
+    if (Steps < 0.5) SurfaceProbeOnly = true;
     return min(amount, 2.0) * floorShare * fade;   // above 1: stronger than a real surface, for taste
 }
 
@@ -726,7 +771,7 @@ float Reflectivity(vec2 uv, float depth, vec3 viewNormal, out float roughness) {
     float amount = ReflectivityOwn(uv, depth, viewNormal, roughness);
     float mirror = saturate(abs(cb.grid3.w));
     if (cb.grid3.w < 0.0 && roughness >= 0.05) mirror = 0.0;
-    if (amount <= 0.0 || SurfaceWater || IsWeapon(uv)) mirror = 0.0;
+    if (amount <= 0.0 || SurfaceWater || IsWeapon(uv) || SurfaceProbeOnly) mirror = 0.0;
     SurfaceMirror = mirror;
     if (mirror > 0.0 && amount > 0.0 && !SurfaceWater && !IsWeapon(uv)) roughness = mix(roughness, min(roughness, DryRoughness), mirror);
     // (2026-11-20) the geometry's curvature over the pixel's footprint (NormalVarianceRoughness), after Mirror: it is the pixel's, not the material's
