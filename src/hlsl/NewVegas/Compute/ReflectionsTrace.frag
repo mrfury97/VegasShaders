@@ -47,15 +47,17 @@ void main() {
     }
 
     // March: steps that grow along the ray (fine near the surface, coarse far off), the first one shifted by the noise.
-    // (2026-12-01 unified water) Extend march reach on lakes/rivers so distant shorelines and landmarks hit cleanly.
-    float marchLen = SurfaceWater ? max(RayLength, 24000.0) : RayLength;
+    // (2026-12-01 unified water) Extend march reach & step floor on lakes/rivers and reject self-water intersections INSIDE the march
+    // and refinement loops so grazing water rays skim smoothly across the lake plane to hit distant mountains, Hoover Dam, piers and houses.
+    float marchLen = SurfaceWater ? max(RayLength, 32000.0) : RayLength;
+    float marchSteps = SurfaceWater ? max(Steps, 36.0) : Steps;
     float jitter = mirrorPixel ? 0.5 : GradientNoise(vpos + vec2(11.0, 71.0));
     float lastT = 0.0;
     float lastZ = position.z;
     float hitT = -1.0;
     bool searching = !weapon && !SurfaceProbeOnly;
-    for (float i = 1.0; i <= Steps && searching; i += 1.0) {
-        float s = (i - 1.0 + jitter) / Steps;
+    for (float i = 1.0; i <= marchSteps && searching; i += 1.0) {
+        float s = (i - 1.0 + jitter) / marchSteps;
         float t = marchLen * s * s + 2.0;
         vec3 p = position + R * t;
         vec2 at = ToScreen(p);
@@ -63,8 +65,10 @@ void main() {
         else {
             float sceneZ = readDepthLod(at);
             float behind = p.z - sceneZ;
-            float thickness = (max(abs(p.z - lastZ), 20.0) * 1.5 + t * 0.03) * ThicknessScale;
-            if (behind > 0.0 && behind < thickness && sceneZ < farZ * 0.98) { hitT = t; searching = false; }
+            float thickSlope = SurfaceWater ? 0.045 : 0.03;
+            float thickness = (max(abs(p.z - lastZ), 20.0) * 1.5 + t * thickSlope) * ThicknessScale;
+            bool isSelfWater = SurfaceWater && abs(cb.cameraPosition.z + toWorld(at).z * sceneZ - cb.waterSettings.x) < max(6.0, sceneZ * 0.004);
+            if (!isSelfWater && behind > 0.0 && behind < thickness && sceneZ < farZ * 0.98) { hitT = t; searching = false; }
             else { lastT = t; lastZ = p.z; }
         }
     }
@@ -76,12 +80,17 @@ void main() {
         for (int r = 0; r < RefineSteps; r++) {
             float m = 0.5 * (lo + hi);
             vec3 q = position + R * m;
-            if (q.z > readDepthLod(ToScreen(q))) hi = m; else lo = m;
+            vec2 qAt = ToScreen(q);
+            float qZ = readDepthLod(qAt);
+            bool qSelf = SurfaceWater && abs(cb.cameraPosition.z + toWorld(qAt).z * qZ - cb.waterSettings.x) < max(6.0, qZ * 0.004);
+            if (!qSelf && q.z > qZ) hi = m; else lo = m;
         }
         vec2 hit = ToScreen(position + R * hi);
+        float hitDepth = readDepthLod(hit);
+        bool selfWaterHit = SurfaceWater && abs(cb.cameraPosition.z + toWorld(hit).z * hitDepth - cb.waterSettings.x) < max(6.0, hitDepth * 0.004);
         vec3 hitNormal = ViewNormal(hit);
-        // Not the weapon (it is not where the depth says, for the world), not the back of something.
-        if (!IsWeapon(hit) && dot(hitNormal, R) < 0.2) {
+        // Not the weapon (it is not where the depth says, for the world), not the back of something, and not the water plane itself.
+        if (!IsWeapon(hit) && !selfWaterHit && dot(hitNormal, R) < 0.2) {
             colour = linearize(textureLod(sampler2D(t_rendered, LINEAR_S), hit, 0.0).rgb);
             vec2 edge = min(rectToScreen(hit), 1.0 - rectToScreen(hit));
             confidence = saturate(min(edge.x, edge.y) * 12.0) * (1.0 - smoothstep(0.75, 1.0, hi / marchLen));
@@ -136,15 +145,15 @@ void main() {
         o_color = vec4(Tame(colour), 1.0);
         return;
     }
-    // Fireflies: a lower cap on rough surfaces; everything after this pass averages in the compressed space (Tame).
-    float brightest = max(colour.r, max(colour.g, colour.b));
-    float capRough = mix(roughness, min(roughness, DampMaxRoughness), damp);   // (2026-11-21: damp ground's glints capped as when traced)
-    colour *= min(1.0, mix(BrightestReflection, 3.0, saturate(capRough * 2.0)) / max(brightest, 1.0e-4));
     // (2026-12-01 unified water) When planar water is still drawn (!WaterPlanarSkipped), keep only crisp screen-space hits
     // so misses fall back seamlessly to the planar reflection map instead of replacing distant lakes with the coarse 128px cube.
     if (SurfaceWater && !WaterPlanarSkipped) {
         colour = hitColour;
         confidence = screenShare;
     }
+    // Fireflies: a lower cap on rough surfaces; everything after this pass averages in the compressed space (Tame).
+    float brightest = max(colour.r, max(colour.g, colour.b));
+    float capRough = mix(roughness, min(roughness, DampMaxRoughness), damp);   // (2026-11-21: damp ground's glints capped as when traced)
+    colour *= min(1.0, mix(BrightestReflection, 3.0, saturate(capRough * 2.0)) / max(brightest, 1.0e-4));
     o_color = vec4(Tame(colour) * confidence, confidence);
 }

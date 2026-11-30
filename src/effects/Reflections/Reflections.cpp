@@ -404,7 +404,7 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x5415B906u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0x07A1542Cu }, { "ReflectionsTemporal", 0x97841FF7u },
+		{ "ReflectionsComposite", 0x5415B906u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0xD7145C11u }, { "ReflectionsTemporal", 0x97841FF7u },
 		{ "ReflectionsCapture", 0xD598270Cu }, { "ReflectionsFilter", 0x16FE26A5u },
 		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
@@ -492,7 +492,7 @@ bool ReflectionsEffect::RtRayGen(IDirect3DDevice9* Device) {
 	// SplitTest (no helper): RayGen casts no ray, so Resolve must give the normal trace's picture exactly (the split checked on any GPU).
 	rtRays = RtCoreClient::Ready();
 	weaponFrame = rtRays && Settings.RtWeapon > 0.0f;	// UNOFFICIAL 2026-10-30 (2026-11-19: supported in RenderRect sub-rect frames too)
-	waterFrame = rtRays && Settings.RtWater && !TheShaderManager->GameState.isUnderwater;	// UNOFFICIAL 2026-10-31 (the same)
+	waterFrame = rtRays && (Settings.WaterReflect || Settings.RtWater) && !TheShaderManager->GameState.isUnderwater;	// UNOFFICIAL 2026-10-31 / 2026-12-01 unified water upgrades to RT automatically
 	if (rtRays && Settings.RtHitLamps) RtGatherLamps(Settings.RtDistance); else { RtLampCount = 0; RtFlashIndex = -1; RtFlashCode = 0.0f; }	// UNOFFICIAL 2026-10-29 (before RayGen: both passes read them)
 	if (!ExtRender(Device, Rt.MarchSurface, Rt.MarchSurface, 8, false, Rt.MarchSurface)) return false;
 	if (rtRays) {
@@ -1019,16 +1019,17 @@ bool ReflectionsEffect::ShouldRender() {
 	// dry ground with GroundSheen 0 (nothing else on screen reflects) it was skipped with it. RT Weapon above 0 keeps the pass on while
 	// the weapon rays can run (2026-11-19: supported in RenderRect sub-rect frames too).
 	const bool weapon = WeaponReflectionsActive();
+	const bool water = (Settings.WaterReflect || Settings.RtWater) && !TheShaderManager->GameState.isUnderwater && (RtWanted() || NonRtWeaponActive());
 	nothingReflects = !surfaces;
 	if (!surfaces && Settings.RtEnabled) {
 		static bool told = false;
 		if (!told) {
 			told = true;
 			Logger::Log("UNOFFICIAL Reflections: RT reflections are on but nothing on screen reflects here (GroundSheen / InteriorFloors 0, "
-				"dry, no material reflections)%s", weapon ? "; the pass runs for weapon reflections" : ": the pass is skipped");
+				"dry, no material reflections)%s", (weapon || water) ? "; the pass runs for weapon/water reflections" : ": the pass is skipped");
 		}
 	}
-	return !TheShaderManager->GameState.isUnderwater && normals && normals->Enabled && (surfaces || weapon) &&
+	return !TheShaderManager->GameState.isUnderwater && normals && normals->Enabled && (surfaces || weapon || water) &&
 		Textures.TraceSurface && Textures.BufferSurface && Textures.TempSurface && Textures.HistorySurface;
 }
 
@@ -1136,9 +1137,10 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 	// trace's noise moves only while TAA / FSR / DLSS averages frames, else frame 0. Off: FrameNumber % 64 with Temporal or RR, else 0.
 	Constants.Data2.w = RtNoiseFrame(temporal, rrRaw);	// (2026-11-11: the same expression, now a function)
 
-	// The surroundings cube (which updates GridStep before Capture runs), before the trace reads it.
+	// SkyPanorama before CubeStep (2026-12-01): Capture reads the fresh panorama on the very same frame (no 1-frame stale sky on
+	// load or weather cut), and any sudden sky/weather jump triggers panoSkyJumped so CubeStep flushes stale off-screen sky immediately.
+	RenderSkyPano(Device);
 	CubeStep(Device);
-	RenderSkyPano(Device);	// UNOFFICIAL 2026-10-31 SkyPanorama (before the trace and Resolve read it)
 
 	auto pass = [&](IDirect3DSurface9* target, UINT technique) {
 		Device->SetRenderTarget(0, target);
@@ -1255,7 +1257,8 @@ static void ReprojectToFrame(D3DXMATRIX& out, const D3DXMATRIX& view, const D3DX
 
 void ReflectionsEffect::UpdateWaterConstants() {
 	const UINT now = TheFrameRateManager->FrameNumber;
-	const bool rtWater = Settings.RtWater && RtWanted();
+	const bool waterOn = Settings.WaterReflect || Settings.RtWater;
+	const bool rtWater = waterOn && RtWanted();
 	const bool ssrWater = Settings.WaterReflect && NonRtWeaponActive();
 	bool valid = Enabled && (rtWater || ssrWater) && rtWaterFrame != 0 && rtWaterFrame + 1 == now &&
 		!TheShaderManager->GameState.isUnderwater && !TheShaderManager->GameState.isCameraCut;
@@ -1266,7 +1269,7 @@ void ReflectionsEffect::UpdateWaterConstants() {
 	// The water shaders' TEXCOORD0 is camera-relative world (WorldMat; + TESR_CameraPosition = world). UNOFFICIAL 2026-11-03 RenderScale
 	// < 1: a rect frame traced the water into the top-left of Buffer; the water's inside test reads TESR_RTWaterData.w (the scale) as the edge.
 	if (valid) ReprojectToFrame(Constants.WaterReproject, rtWaterView, rtWaterProj, move, rtWaterScaleX, rtWaterScaleY);
-	const bool skipPlanar = rtWater ? Settings.RtWaterSkipPlanar : Settings.WaterSkipPlanar;
+	const bool skipPlanar = Settings.WaterSkipPlanar || (rtWater && Settings.RtWaterSkipPlanar);
 	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && skipPlanar ? 1.0f : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
 
 	// UNOFFICIAL 2026-11-12 [Shaders.Reflections.Main] ReplaceForward (docs/EFFECTS.md "Reflections", "Replace, not add"). The composite lays the reflection over the
@@ -1347,7 +1350,17 @@ void ReflectionsEffect::RenderSkyPano(IDirect3DDevice9* Device) {
 			}
 	}
 	const UINT now = TheFrameRateManager->FrameNumber;
-	const bool reset = panoFrame == 0 || panoFrame + 1 != now || TheShaderManager->GameState.isCameraCut;
+	const ShaderConstants& sc = TheShaderManager->ShaderConst;
+	bool skyJump = false;
+	if (panoLastSky.x >= 0.0f) {
+		const float dSky = (std::max)({ fabsf(sc.skyColor.x - panoLastSky.x), fabsf(sc.skyColor.y - panoLastSky.y), fabsf(sc.skyColor.z - panoLastSky.z) });
+		const float dHor = (std::max)({ fabsf(sc.horizonColor.x - panoLastHorizon.x), fabsf(sc.horizonColor.y - panoLastHorizon.y), fabsf(sc.horizonColor.z - panoLastHorizon.z) });
+		skyJump = (dSky > 0.06f || dHor > 0.06f);
+	}
+	panoLastSky = sc.skyColor;
+	panoLastHorizon = sc.horizonColor;
+	panoSkyJumped = skyJump;
+	const bool reset = panoFrame == 0 || panoFrame + 1 != now || TheShaderManager->GameState.isCameraCut || skyJump;
 	const int write = panoIndex ^ 1;
 	const D3DXVECTOR4 cube = Constants.Cube;
 	Constants.Cube = D3DXVECTOR4(0.0f, (float)kSkyPanoSize, 0.0f, reset ? 1.0f : 0.0f);
@@ -1512,6 +1525,8 @@ void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
 	const float moved = empty ? 0.0f : (float)sqrt(dx * dx + dy * dy + dz * dz);
 	const float moveScale = 2.0f * (std::max)(Settings.CubeMoveThreshold, 16.0f);
 	float movedDecay = (std::min)(moved / moveScale, 1.0f);
+	const bool skyFlush = panoSkyJumped;
+	panoSkyJumped = false;
 	// (2026-11-28, interiors on the bench) a restart (entering a cell, a load, a jump) also starts the world cube over at the new place, and
 	// it takes a few frames (two faces a frame) to draw its six faces: the capture restarted from the backdrop alone, and with the camera standing the world
 	// cube then seeped in at CubeFade (0.1 % a frame): the Saloon showed a blue haze, the ARK room nothing of the room behind. The first
@@ -1530,7 +1545,7 @@ void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
 		Logger::Log("UNOFFICIAL Reflections cube: the world cube filled what is out of view, %u frames after the restart", now - cubeWorldPendingFrame);
 	}
 	if (Settings.CubeMode < 2 || now - cubeWorldPendingFrame > 120) cubeWorldPending = false;
-	RenderCube(Device, empty, movedDecay);
+	RenderCube(Device, empty || skyFlush, movedDecay);
 	cubeCell = cell;
 	cubeValid = true;
 	cubeFrame = now;
@@ -1802,9 +1817,9 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	uniforms.sky = extSky;
 	// UNOFFICIAL 2026-10-31 / 2026-12-01 unified & RT water: z 1 = water pixels reflect via SSR/cube/RT this frame (the composite leaves them to
 	// the water shaders), z 2 = planar pass skipped, w their roughness (Reflections.glsl Reflectivity).
-	const bool rtWaterNow = Settings.RtWater && RtWanted();
+	const bool rtWaterNow = (Settings.WaterReflect || Settings.RtWater) && RtWanted();
 	const bool waterActive = waterFrame && (rtWaterNow || NonRtWeaponActive());
-	const bool skipPlanarNow = rtWaterNow ? Settings.RtWaterSkipPlanar : Settings.WaterSkipPlanar;
+	const bool skipPlanarNow = Settings.WaterSkipPlanar || (rtWaterNow && Settings.RtWaterSkipPlanar);
 	uniforms.sky.z = waterActive ? (skipPlanarNow ? 2.0f : 1.0f) : 0.0f;
 	uniforms.sky.w = Settings.RtWaterRoughness;
 	uniforms.flags = D3DXVECTOR4(ReflMaterial::CompiledIn() ? 1.0f : 0.0f, Settings.ReflectAdd > 0.0f ? 1.0f : 0.0f,

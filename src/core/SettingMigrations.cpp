@@ -913,6 +913,18 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 	if (version < 114) {
 		replace("Shaders.Puddles.Main", "Mirror", 1.0, 0.0, false);
 	}
+	// 115 (2026-12-01 unified water reflections): [Shaders.Reflections.Main] WaterReflect and WaterSkipPlanar default false -> true
+	// (self-water SSR rejection, shoreline clamp, SkyPanorama weather-jump flush, and interior autowater wired; skips ~0.7-0.84 ms CPU planar pass).
+	if (version < 115) {
+		auto toTrue = [&](const char* section, const char* key) {
+			tomlValue* saved = UserSection(section);
+			if (!saved || !saved->is_table() || !saved->contains(key) || !saved->at(key).is_boolean() || saved->at(key).as_boolean()) return;
+			(*saved)[key] = true;
+			changed += std::string(changed.empty() ? "" : ", ") + section + "." + key + " false -> true";
+		};
+		toTrue("Shaders.Reflections.Main", "WaterReflect");
+		toTrue("Shaders.Reflections.Main", "WaterSkipPlanar");
+	}
 	if (!changed.empty())
 		Logger::Log("UNOFFICIAL settings: old defaults saved by an earlier build moved to the new defaults: %s. "
 			"Change them in the menu and press Save if you want the old values back.", changed.c_str());

@@ -464,13 +464,22 @@ static const char* InactiveReason(const char* section, const char* key) {
 	if (sec == "Shaders.Reflections.Main" && is({ "GridBrightness" }) && NumericSetting(section, "GridFallback") == 0.0f)
 		return "Only used with GridFallback on.";
 	// UNOFFICIAL 2026-10-20 MaterialAware (core/ReflMaterial.h): the material comes from the _rmaos maps.
-	if (sec == "Shaders.Reflections.Main" && is({ "MaterialAware", "MaterialReflect", "MaterialMaxRoughness" }) && NumericSetting("Shaders.PBR.Rmaos", "Enabled") == 0.0f)
-		return "Only used with the _rmaos maps on ([Shaders.PBR.Rmaos] Enabled): the materials come from them.";
-	// (2026-11-20: not while UnifiedReflections hides MaterialAware: the G-buffer's materials read both, whatever MaterialAware says)
+	// (2026-11-20/12-01: under UnifiedReflections, MaterialReflect/MaterialMaxRoughness read the G-buffer even without _rmaos.)
 	bool UnifiedReflectionsHidesKey(const std::string& section, const std::string& key);
+	const bool unifiedRefl = UnifiedReflectionsHidesKey("Shaders.Reflections.Main", "MaterialAware");
+	if (sec == "Shaders.Reflections.Main" && is({ "MaterialAware" }) && NumericSetting("Shaders.PBR.Rmaos", "Enabled") == 0.0f)
+		return "Only used with the _rmaos maps on ([Shaders.PBR.Rmaos] Enabled): the materials come from them.";
+	if (sec == "Shaders.Reflections.Main" && is({ "MaterialReflect", "MaterialMaxRoughness" }) && !unifiedRefl &&
+		NumericSetting("Shaders.PBR.Rmaos", "Enabled") == 0.0f)
+		return "Only used with the _rmaos maps on ([Shaders.PBR.Rmaos] Enabled): the materials come from them.";
 	if (sec == "Shaders.Reflections.Main" && is({ "MaterialReflect", "MaterialMaxRoughness" }) && NumericSetting(section, "MaterialAware") != 1.0f &&
-		!UnifiedReflectionsHidesKey("Shaders.Reflections.Main", "MaterialAware"))
+		!unifiedRefl)
 		return "Only used with MaterialAware 1.";
+	if (sec == "Shaders.Reflections.Main" && is({ "WaterSkipPlanar" }) && NumericSetting(section, "WaterReflect") == 0.0f)
+		return "Only used with Unified water reflections (WaterReflect) on.";
+	if (sec == "Shaders.Reflections.RT" && is({ "WaterPlanarRefresh", "WaterRoughness" }) &&
+		NumericSetting("Shaders.Reflections.Main", "WaterReflect") == 0.0f && NumericSetting(section, "Water") == 0.0f)
+		return "Only used with Unified water reflections on.";
 	// UNOFFICIAL 2026-10-21 cloth indoors (core/ClothWind.h BeginFrame): the indoor set is read only while its switch is on; indoors
 	// there is no weather, so the weather's wind is never used there.
 	if (sec == "Shaders.Cloth.Interiors" && !is({ "Enabled" }) && NumericSetting(section, "Enabled") == 0.0f)
@@ -598,10 +607,12 @@ static bool RainWetnessLinked(const std::string& shader) {
 }
 
 // UNOFFICIAL 2026-11-20/30/12-01 unified reflections: while UnifiedReflections is on, hide the retired/redundant reflection
-// switches (DeferredReflections, DeferredBumpedNormals, MaterialAware, MaterialBufferRoughness, DampTrace, ForwardWetFilm, and WetnessEffects.Reflections.*).
+// switches (DeferredReflections, DeferredBumpedNormals, MaterialAware, MaterialBufferRoughness, DampTrace, ForwardWetFilm,
+// WetnessEffects.Reflections.*, and RT's duplicate Water/WaterSkipPlanar which Main.WaterReflect/WaterSkipPlanar now drive).
 static bool UnifiedReflectionsHides(const std::string& section, const std::string& key) {
 	const bool listed = (section == "Main.Main.Quality" && (key == "DeferredReflections" || key == "DeferredBumpedNormals")) ||
 		(section == "Shaders.Reflections.Main" && (key == "MaterialAware" || key == "MaterialBufferRoughness" || key == "DampTrace" || key == "ForwardWetFilm")) ||
+		(section == "Shaders.Reflections.RT" && (key == "Water" || key == "WaterSkipPlanar")) ||
 		(section == "Shaders.WetnessEffects.Reflections");
 	return listed && TheSettingManager->GetSettingI("Main.Main.Quality", "UnifiedReflections") != 0;
 }
@@ -1428,14 +1439,14 @@ static const SimpleRow kSimpleRows[] = {
 		"Glossy floors: Mirror=0.3 Roughness=0.12 InteriorFloors=1.0 GroundSheen=1.0 SpecularOcclusion=0.0 | "
 		"Mirror (showcase): Mirror=1.0 Roughness=0.02 InteriorFloors=2.0 GroundSheen=2.0 SpecularOcclusion=0.0",
 		"Realistic: only shiny materials (tiles, glass, metal, wet ground) reflect, as in life: mostly lamps and bright things show. "
-		"Glossy floors: every floor gets a clear sheen with people and objects in it. Mirror: every floor is a perfect mirror, to show "
-		"off reflections (and ray-traced ones). Applies immediately." },
+		"Glossy floors: every floor gets a clear sheen with people and objects in it. Mirror: every dry floor is a perfect mirror, to show "
+		"off reflections (puddles keep physical water Fresnel; adjust Puddles > Mirror separately). Applies immediately." },
 	{ "Shaders.Reflections.Main", "GroundSheen", "Dry ground reflections", nullptr, "How much dry ground, such as roads and pavements, mirrors its surroundings. Streets pick up neon and lamps at night." },
 	{ "Shaders.Reflections.Main", "RainWetness", "Wet ground reflections", nullptr, "How much rain makes surfaces mirror neon, lamps and sky. Covered areas stay dry." },
 	{ "Shaders.Reflections.Main", "WetWalls", "Wet walls and slopes", nullptr, "How strongly wet walls, rocks and steep slopes reflect in rain. 0 limits wet reflections to flat floors." },
 	{ "Shaders.Reflections.Main", "InteriorFloors", "Floor reflections indoors", nullptr, "How much floors indoors mirror the room, wood and carpet too." },
 	{ "Shaders.Reflections.Main", "Roughness", "Dry reflection blur", nullptr, "Lower gives mirror-like dry reflections; higher blurs them to a glow." },
-	{ "Shaders.Reflections.Main", "Mirror", "Mirror floors", nullptr, "0 is real polished stone: you mostly see bright lamps in it unless you look along the floor. 1 turns reflecting floors into true mirrors that show people and objects at any angle. Use with Dry reflection blur near 0.02." },
+	{ "Shaders.Reflections.Main", "Mirror", "Mirror floors", nullptr, "0 is real polished stone: you mostly see bright lamps in it unless you look along the floor. 1 turns dry reflecting floors into true mirrors at any angle (does not override physical water Fresnel on puddles). Use with Dry reflection blur near 0.02." },
 	{ "Shaders.Reflections.Main", "WetRoughness", "Wet reflection blur", nullptr, "Lower gives sharp mirror-like reflections in puddles; higher blurs them." },
 	{ "Shaders.Reflections.Main", "MaterialReflect", "Smooth surface reflections", nullptr, "How much smooth materials (tiles, metal, counters, glossy walls) reflect from the G-buffer." },
 	{ "Shaders.Reflections.Main", "ProbeStrength", "Ambient reflection probes", nullptr, "Cheap probe-only reflections (live 3D cube + light grid + sky, zero ray marching) on metals and rough-to-satin surfaces, replacing duplicate forward IBL." },
@@ -2166,6 +2177,8 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.WetnessEffects.HudRaindrops", "DropSize", "Drop size", nullptr, "Bigger gives larger drops." },
 	{ "Shaders.WetnessEffects.HudRaindrops", "Darkness", "Wet darkening", nullptr, "How much each drop darkens the surface under it, as if soaking in." },
 	{ "Shaders.WetnessEffects.HudRaindrops", "WetTime", "Time to get wet or dry", nullptr, "Seconds of heavy rain for a surface to wet through, and to dry off again." },
+	// Puddles (Main)
+	{ "Shaders.Puddles.Main", "Mirror", "Puddle grazing reflection boost", nullptr, "0 is physical water Fresnel (transparent straight down showing mud/pebbles, mirroring at grazing angles). Above 0 boosts grazing reflections for a wetter stylised look without turning top-down puddles into opaque chrome." },
 	// Wetness (Reflections)
 	{ "Shaders.WetnessEffects.Reflections", "Enabled", "Wet reflections", nullptr, "Wet ground and objects reflect what is on screen, not just the sky. Needs Wetness Effects on." },
 	{ "Shaders.WetnessEffects.Reflections", "Strength", "Reflection strength", nullptr, "How much of the reflection shows the scene instead of the sky." },

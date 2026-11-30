@@ -266,6 +266,9 @@ private:
 	bool				panoReady = false;		// written this frame: the passes after it read it
 	bool				panoDrawing = false;	// inside its own pass (technique 10)
 	bool				panoFailed = false;
+	D3DXVECTOR4			panoLastSky = D3DXVECTOR4(-1.0f, -1.0f, -1.0f, 0.0f);		// UNOFFICIAL 2026-12-01 detect weather/time sky jumps so SkyPanorama + CubeStep flush stale sky
+	D3DXVECTOR4			panoLastHorizon = D3DXVECTOR4(-1.0f, -1.0f, -1.0f, 0.0f);
+	bool				panoSkyJumped = false;
 	ExtPass				extPanoPass;
 	void				RenderSkyPano(IDirect3DDevice9* Device);
 	UINT				rtWaterFrame = 0;		// the FrameNumber whose Buffer holds the water's RT reflection (0 none)

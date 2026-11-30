@@ -4861,12 +4861,32 @@ Fixed the opaque mercury-puddle look, zenith starburst streaks, 90-degree 3D cub
   - Replaced the flat `x 0.4` standing-water darkening crush in `DeferredWetness.hlsl` with depth-driven Beer-Lambert absorption
     (`PuddleWaterAbsorption`), feathered `FilmStandingShare` (`0.35..0.85`), kept puddle roughness/ripples active even at `Mirror = 0`, and
     added subtle ambient wind micro-ripples (`DW_PUDDLE_WIND`, ~0.4 deg in puddle interiors, fading to zero at shorelines and distance).
-- **Step 4 — Unified water reflections (`Reflections.cpp`, `ReflectionsTrace.frag`, `Render.cpp`):** Added live `[Shaders.Reflections.Main]`
-  `WaterReflect` (default `false`, opt-in) and `WaterSkipPlanar` (default `false`) so lakes/rivers can use the unified 24,000-unit SSR + 3D
-  world cubemap pass without requiring RT, falling back cleanly to the planar map when `!WaterSkipPlanar` or skipping the ~0.7 ms CPU planar
-  camera (`WaterPlanarRefresh`) when `WaterSkipPlanar = true`. Hid retired `DampTrace` & `ForwardWetFilm` when `UnifiedReflections` is on.
+- **Step 4 — Unified water reflections complete & on by default (2026-12-01, migration step 115):**
+  - `[Shaders.Reflections.Main] WaterReflect` (default `true`) and `WaterSkipPlanar` (default `true`) now control BOTH non-RT Vulkan SSR+cube
+    and RT water automatically (upgrading to RT rays whenever `[Shaders.Reflections.RT] Enabled` is on, while still honoring legacy `RT.Water = true`).
+    `Reflections.cpp` keeps the pass active for water even if dry/wet floor reflections are off.
+  - **Self-water SSR rejection (`ReflectionsTrace.frag`, `ReflectionsRayGen.frag`):** Extended water SSR march to `max(RayLength, 32000.0)` and
+    `max(Steps, 36.0)` (`thickSlope = 0.045`) and rejected self-water depth hits **inside** both the march loop and binary refinement loop (not just
+    post-march), eliminating the far-shore flat green band on Lake Mead so grazing rays skim across the water to hit distant mountains, Hoover Dam,
+    radio towers, floating docks, dead trees, and flooded houses. Moved firefly clamping after the water planar-fallback split.
+  - **Shoreline & screen-edge wave-lookup fixes (`Includes/Water.hlsl`):** Reduced wave UV distortion (`0.65 * refractionCoeff`), fixed the
+    un-offset `p0` fallback check when wave distortion pushes past screen borders (`inside < 0.5 || s0.a > s.a`), added a 4% edge clamp for
+    `WaterSkipPlanar` panning, and lifted partial half-res shoreline alpha via `smoothstep(0.02, 0.15, s.a)` when planar is skipped (recovering
+    exact un-premultiplied `s.rgb / s.a` without a 1 px pale-blue horizon halo).
+  - **Interior autowater (`WATER008.pso.hlsl`, `WATER025.pso.hlsl`):** Wired `getRTWaterReflection` (falling back to `lin_fog_color`) so flooded
+    vaults, caves, and sewers also get unified SSR + 3D world cubemap + light grid reflections.
+  - **SkyPanorama weather-jump flush (`Reflections.cpp`, `ReflectionsSkyPano.frag`):** Moved `RenderSkyPano` before `CubeStep` so Capture reads
+    the fresh panorama on the same frame, added automatic reset of both `SkyPanorama` and `CubeStep` when `skyColor` or `horizonColor` jumps
+    (`> 0.06` across a frame — weather cuts, `fw`, wait/sleep, loads), and shortened `SkyPanorama` off-screen fade from 60 s (`1/3600`) to ~10 s
+    (`1/600`), fixing the off-screen horizontal sky cutoff seen on `v-water3` after weather switches.
+  - **Menu unification (`ImGuiSettingsUI.inl`):** Stopped falsely greying out `MaterialReflect` / `MaterialMaxRoughness` when `Rmaos` is off under
+    `UnifiedReflections`; hid duplicate `Shaders.Reflections.RT` `Water` / `WaterSkipPlanar` switches; added grey-out guards for `WaterSkipPlanar`
+    and `RT.WaterPlanarRefresh` / `WaterRoughness` when `WaterReflect` is off; added plain label/tooltip for `Shaders.Puddles.Main` `Mirror` and
+    clarified the `Look` / `Mirror` tooltips.
 - **Bench proof (2026-12-01, Slot A, `log_gate.py` GATE: PASS):** `v-puddle1` grazing + 78-deg top-down (`20261201-095513-slotA`),
-  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` planar vs unified SSR vs `WaterSkipPlanar` (`20261201-101034-slotA`, 13 vs 16).
+  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` Lake Mead + Hoover Dam (`20261201-104645-slotA`, 13 vs 16), `v-water2`
+  flooded houses (`20261201-104750-slotA`, 13 vs 16), and `v-water3` Camp Golf pond with default `WaterReflect`/`WaterSkipPlanar` ON + weather
+  transition (`20261201-113602-slotA`, 14 vs 16, zero `y=0.78` cutoff).
 
 ### Leaning, narrower mirror images: the normal maps' DXT offset (2026-11-27, refl-projection-fix)
 

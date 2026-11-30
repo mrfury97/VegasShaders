@@ -978,11 +978,15 @@ Built on branch `unified-reflections` and merged to `main` (details in `docs/EFF
     `NVR_LIGHT_DEFERRED` `ObjectPixelManyLights.hlsl` fade `getSurfaceIBL` / `dielKS` inside `DrawDistance` via `TESR_PBRMetalLook.w < -1.0`.
     Settings migration step 113 + ImGui menu cleanup (`Probes` preset, hidden redundant `DeferredBumpedNormals` and `WetnessEffects.Reflections.*`).
 - **Not measured:** standalone frame-time delta vs pre-unified `main`.
-- **Step 4 & PBR puddle polish (2026-12-01, `pbr-puddles-refl-finish`, merged to `main`):** Fixed `ReflectionsSkyPano.frag` zenith starburst,
+- **Step 4 complete — Unified water reflections & menu unification (2026-12-01, `pbr-puddles-refl-finish` + `unified-water-refl`, merged to `main`):**
+  Fixed `ReflectionsSkyPano.frag` zenith starburst + weather-jump flush (`RenderSkyPano` before `CubeStep`, auto-reset on sky/horizon jumps, ~10 s fade),
   removed `OpenSkyAlong` 90-deg ortho-box seam in `CubeMode 2`, switched puddles to physical water PBR (`F0 = 0.02`, `Mirror` exempt on water,
-  default `Puddles.Main.Mirror = 0.0` with grazing-angle boost, Beer-Lambert depth absorption, feathered `FilmStandingShare`, ambient wind
-  micro-ripples), and added opt-in unified non-RT water reflections (`WaterReflect` + `WaterSkipPlanar`, 24,000-unit SSR + planar fallback).
-  Bench-verified on `v-puddle1` (grazing + top-down), `v-strip-night`, and `v-water1` (`log_gate.py` GATE: PASS).
+  default `Puddles.Main.Mirror = 0.0` with grazing-angle boost, Beer-Lambert depth absorption, feathered `FilmStandingShare`, ambient wind micro-ripples).
+  Completed unified water reflections (self-water SSR rejection inside march & refinement loops, 32,000-unit/36-step march, `Water.hlsl` shoreline/edge
+  fixes, interior autowater `WATER008`/`WATER025`, single `WaterReflect` + `WaterSkipPlanar` switches driving both SSR+cube and RT water, duplicate
+  `RT.Water`/`RT.WaterSkipPlanar` hidden in ImGui, `MaterialReflect`/`MaterialMaxRoughness` no longer greyed out without `_rmaos`). Shipped ON by
+  default (`WaterReflect = true`, `WaterSkipPlanar = true`, migration step 115, skipping the ~0.66-0.84 ms CPU planar pass).
+  Bench-verified across `v-puddle1`, `v-strip-night`, `v-water1`, `v-water2`, and `v-water3` (`log_gate.py` GATE: PASS on every run).
 - **Still open (Step 5, optional):** moving Reflections before blended transparents.
 
 ## Reflection speckle

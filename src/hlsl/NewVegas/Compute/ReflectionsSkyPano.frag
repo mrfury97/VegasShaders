@@ -76,7 +76,7 @@ void main() {
         }
         if (fillW > 1.0e-3) estimate = mix(estimate, fillCol, saturate(fillW));
     }
-    float seen = max(last.a - 1.0 / 3600.0, 0.0);   // what was seen fades back to the estimate (~1 minute at 60 fps)
+    float seen = max(last.a - 1.0 / 600.0, 0.0);   // what was seen fades back to the live sky/cloud estimate (~10 s at 60 fps)
     vec3 colour = last.rgb;
 
     vec3 view = WorldToViewDir(d);
