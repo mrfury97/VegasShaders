@@ -199,6 +199,13 @@
 #if defined(PS) && defined(VANILLA_BRIDGE_ON) && VANILLA_BRIDGE_ON && defined(SPECULAR) && defined(PAR_TOGGLES)
     #define NVR_VANILLA_BRIDGE
 #endif
+// UNOFFICIAL 2026-12-01 material rules (Object.hlsl): per-texture roughness & VanillaBridge opt-out for parallax objects (rocks, boulders, masonry).
+#ifndef MATERIAL_RULES_ON
+    #define MATERIAL_RULES_ON 0
+#endif
+#if defined(PS) && MATERIAL_RULES_ON
+    #define MATERIAL_RULES
+#endif
 #include "includes/Object.hlsl"	// shared code
 #ifdef PS
     #define SHADOW_CLOUD_IN 1   // UNOFFICIAL 2026-11-04 ForwardCloudShadows (Includes/Shadow.hlsl): the clouds' shadow on the sun term (always compiled in; its strength switches it live)
@@ -943,6 +950,7 @@ PS_OUTPUT main(PS_INPUT pin)
     #endif
     litSum.rgb = outCol;
     litSum.rgb = RmaosDebug(litSum.rgb, albedoPx.rgb);	// UNOFFICIAL [Shaders.PBR.Rmaos] DebugView
+    litSum.rgb = MaterialRulesDebug(litSum.rgb, albedoPx.rgb);	// UNOFFICIAL [Shaders.PBR.MaterialRules] DebugView
 
     // Fog.
     #ifdef PAR_FOG

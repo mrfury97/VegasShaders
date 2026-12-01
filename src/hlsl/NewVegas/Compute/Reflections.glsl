@@ -567,10 +567,14 @@ float MaterialReflectivity(vec2 uv, float depth, float floorShare, vec4 material
     float worldZ = cb.cameraPosition.z + toWorld(uv).z * depth;
     roughness = clamp(material.r * MaterialRoughnessScale, 0.02, 1.0);
     if (floorShare > 0.0 && abs(worldZ - cb.waterSettings.x) < max(2.0, depth * 0.002)) return WaterReflectivity(depth, roughness);   // water reflects on its own (RT water: rays)
+    // Diffuse-only G-buffer objects (kind == 0.6: spec == 0 and metal <= 0.02) have no game specular and often carry white unauthored normal alpha;
+    // keep them ineligible for dry MaterialReflect / ProbeStrength / GroundSheen so matte rocks and plaster only reflect when wet.
+    bool hasSpec = (material.b > 0.75);
     float maxRough = max(cb.material.y, 0.05);
     float traceMask = TraceAllSurfaces ? 1.0 : floorShare;
-    float floorDry = DryReflect * floorShare * (1.0 - smoothstep(0.65, 0.90, roughness));
-    float dryTrace = max(cb.material.z * (1.0 - smoothstep(0.6 * maxRough, maxRough, roughness)) * traceMask, floorDry);
+    float floorDry = hasSpec ? DryReflect * floorShare * (1.0 - smoothstep(0.65, 0.90, roughness)) : 0.0;
+    float dryTrace = hasSpec ? cb.material.z * (1.0 - smoothstep(0.6 * maxRough, maxRough, roughness)) * traceMask : 0.0;
+    dryTrace = max(dryTrace, floorDry);
     float wetness = 0.0, standing = 0.0, wetRoughness = WetRoughness;
     FilmDamp = 0.0; FilmStanding = 0.0;
     float wetMask = mix(floorShare, 1.0, saturate(WetWalls));
@@ -586,7 +590,7 @@ float MaterialReflectivity(vec2 uv, float depth, float floorShare, vec4 material
     // and smooth-to-satin dielectrics (fading out 0.55..0.85 so matte dirt/concrete stays matte), replacing forward getSurfaceIBL on G-buffer pixels.
     float metal = material.g;
     float probeWeight = max(metal, 1.0 - smoothstep(0.55, 0.85, roughness));
-    float dryProbe = ProbeStrength * probeWeight;
+    float dryProbe = hasSpec ? ProbeStrength * probeWeight : 0.0;
     float dry = max(dryTrace, dryProbe);
     bool wantTrace = (Steps >= 0.5) && ((dryTrace > 0.01) || (wetness > 0.01 && (wetRoughness <= maxRough || FilmStanding > 0.05 || standing > 0.05)));
     SurfaceProbeOnly = !wantTrace;
@@ -731,17 +735,26 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
     wetness = max(max(wetness, standing), SurfaceWetGloss);   // (upstream 1.1.1: Wetness Effects' forward film, ComputeWetFxFilm)
     if (cb.wetFx.x > 0.5 && SurfaceWetGloss > 0.0) wetRoughness = SurfaceWetRough;
     }
-    float amount = DryReflect + wetness;
-    // UNOFFICIAL 2026-10-30 MaterialBufferRoughness: where the game's shader wrote the roughness it lit the surface with (TESR_MaterialBuffer:
-    // r class > 0, b roughness, -1 none), the dry surface takes it instead of the one DryRoughness (polished floors sharp, carpets blurred).
+    // UNOFFICIAL 2026-10-30 MaterialBufferRoughness: keep authored per-material roughness scaled by MaterialRoughnessScale
+    // alone (never crush matte 0.85+ terrain by DryRoughness / 0.4 when Roughness is tuned low for flat surfaces), and
+    // attenuate GroundSheen by smoothness so matte desert dirt/rock stays matte while puddles & wet film keep full reflectiveness.
+    float dryReflect = DryReflect;
     float dryRoughness = DryRoughness;
-    float dryScale = MaterialRoughnessScale * (DryRoughness / 0.4);
-    // UNOFFICIAL 2026-10-31: the copy with MaterialAware on carries it already (b 0.5, core/CapturedNormals.h MergeIntoReflMaterial)
-    if (MaterialOn || GBufferOn) { vec4 merged = material; if (merged.b > 0.25 && merged.b <= 0.75) { dryRoughness = clamp(max(merged.r, 0.02) * dryScale, 0.02, 1.0); SurfaceMetal = merged.g; SurfaceRmaos = (merged.a > 0.5); } }
+    float matRough = -1.0;
+    if (MaterialOn || GBufferOn) {
+        vec4 merged = material;
+        if (merged.b > 0.25 && merged.b <= 0.75) { matRough = max(merged.r, 0.02); SurfaceMetal = merged.g; SurfaceRmaos = (merged.a > 0.5); }
+    }
     if (MatBufRoughOn) {
         vec4 written = textureLod(sampler2D(t_matbuf, POINT_S), uv, 0.0);
-        if (written.r > 0.5 && written.b >= 0.0) dryRoughness = clamp(saturate(written.b) * dryScale, 0.02, 1.0);
+        if (written.r > 0.5 && written.b >= 0.0) matRough = saturate(written.b);
     }
+    if (matRough >= 0.0) {
+        dryRoughness = clamp(matRough * MaterialRoughnessScale, 0.02, 1.0);
+        dryReflect *= (1.0 - smoothstep(0.65, 0.90, dryRoughness));
+    }
+    float amount = dryReflect + wetness;
+    if (amount <= 0.001) return 0.0;
     roughness = mix(dryRoughness, wetRoughness, wetness / max(amount, 1.0e-4));
     roughness = mix(roughness, cb.puddle2.z, standing);
     SurfaceDamp = FilmDamp * wetness / max(amount, 1.0e-4);   // (2026-11-21, FilmWetness)

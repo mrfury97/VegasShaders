@@ -427,10 +427,12 @@ float Reflectivity(float2 uv, float depth, float3 viewNormal, out float roughnes
 #endif
 	[branch] if (material.b > 0.75) return MaterialReflectivity(uv, depth, floorShare, material, roughness);
 	float matRoughScale = TESR_ReflectionsLayout.w > 0.0 ? TESR_ReflectionsLayout.w : 1.0;
-	float dryRoughness = material.b > 0.25 ? clamp(max(material.r, 0.02) * matRoughScale * (DryRoughness / 0.4), 0.02, 1.0) : DryRoughness;
+	float dryRoughness = material.b > 0.25 ? clamp(max(material.r, 0.02) * matRoughScale, 0.02, 1.0) : DryRoughness;
+	float dryReflect = material.b > 0.25 ? DryReflect * (1.0 - smoothstep(0.65, 0.90, dryRoughness)) : DryReflect;
 	SurfaceMetal = material.b > 0.25 ? material.g : 0.0;
 #else
 	float dryRoughness = DryRoughness;
+	float dryReflect = DryReflect;
 #endif
 	float fade = 1.0 - smoothstep(0.7 * DrawDistance, DrawDistance, depth);
 	[branch] if (floorShare <= 0.0) {
@@ -448,7 +450,8 @@ float Reflectivity(float2 uv, float depth, float3 viewNormal, out float roughnes
 	FilmStanding = 0.0;
 	[branch] if (TESR_ReflectionsFilm.x > 0.5) wetness = FilmWetness(uv, wetRoughness);
 	else if (wetness > 0.0 && RoofMaskOn > 0.5) wetness *= OpenAbove(uv, depth);
-	float amount = DryReflect + wetness;
+	float amount = dryReflect + wetness;
+	if (amount <= 0.001) return 0.0;
 	roughness = lerp(dryRoughness, wetRoughness, wetness / max(amount, 1.0e-4));
 	SurfaceStanding = FilmStanding * saturate(wetness / max(amount, 1.0e-4));
 #else
@@ -456,7 +459,8 @@ float Reflectivity(float2 uv, float depth, float3 viewNormal, out float roughnes
 	float standing = PuddleStandingFx(uv, depth, worldNormal.z);
 	[branch] if ((wetness > 0.0 || standing > 0.0) && RoofMaskOn > 0.5) { float open = OpenAbove(uv, depth); wetness *= open; standing *= open; }
 	wetness = max(max(wetness, standing), SurfaceWetGloss);
-	float amount = DryReflect + wetness;
+	float amount = dryReflect + wetness;
+	if (amount <= 0.001) return 0.0;
 	float wetTargetRough = TESR_ReflectionsWetFx.x > 0.5 && SurfaceWetGloss > 0.0 ? SurfaceWetRough : WetRoughness;
 	roughness = lerp(dryRoughness, wetTargetRough, wetness / max(amount, 1.0e-4));
 	roughness = lerp(roughness, max(TESR_ReflectionsWetFx2.y, 0.01), standing);
