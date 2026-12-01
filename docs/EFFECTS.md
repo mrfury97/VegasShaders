@@ -4883,6 +4883,11 @@ Fixed the opaque mercury-puddle look, zenith starburst streaks, 90-degree 3D cub
     `UnifiedReflections`; hid duplicate `Shaders.Reflections.RT` `Water` / `WaterSkipPlanar` switches; added grey-out guards for `WaterSkipPlanar`
     and `RT.WaterPlanarRefresh` / `WaterRoughness` when `WaterReflect` is off; added plain label/tooltip for `Shaders.Puddles.Main` `Mirror` and
     clarified the `Look` / `Mirror` tooltips.
+  - **Reflections UI overhaul & structured layout (`ImGuiSettingsUI.inl`, `ImGuiPages.inl`):**
+    - Organized Simple mode (`@Cat.Lighting` -> `Reflections`) into top-level `Mode` / `Quality` / `Floor style` selectors plus collapsible groups (`Surfaces & materials`, `Rain & wet surfaces`, `Water & glass`, `First-person weapon`, `Dry floor overrides`, `360-degree environment cube`, `Ray tracing (RTX)`), eliminating duplicate/jumping `Weapon` and `RT.Enabled` controls and adding missing `WeaponMetal`, `WeaponRoughness`, and `WaterRoughness` Simple rows.
+    - Organized Advanced mode (`kMenuGroups`) into 7 `Shaders.Reflections.Main` groups and 6 `Shaders.Reflections.RT` groups with zero ungrouped player settings.
+    - Converted Reflections floats to clamped `SliderFloat` bars, converted `CubeMode` / `CubeResolution` to named dropdowns, added honest grey-outs (`CubeMap=0`, `CubeMode<2`, `Steps=0`, `Mirror<=0`, `SpecularOcclusion<=0`, `Weapon<=0`, `WaterReflect=0`), and clarified overlapping wet/puddle/forward-gate tooltips while keeping 100% TOML key compatibility.
+  - **360-degree whip-pan cubemap fallback (`Includes/Water.hlsl`, `WATER000/008/017/025/033.pso.hlsl`, `Reflections.cpp`):** `UpdateWaterConstants` encodes live `TESR_ReflectionsEnv` availability in `TESR_RTWaterData.y == 2.0`, and `getRTWaterReflection` samples `TESR_ReflectionsEnv` (dual-mip blur `0.1`/`2.0` along wave-attenuated `reflect(-eyeDir, cubeN)` with a 5% screen-border feather) whenever newly revealed fast-pan screen edges fall outside last frame's reprojected buffer under `WaterSkipPlanar`, eliminating the flat pale-grey `horizon.rgb` edge wall.
   - **Surgical planar reflection skip (`Base.h`, `Hooks.cpp`, `Render.cpp`):** `Hooks::RenderReflections` (`0x004E1BC0`) is
     `TESWaterSystem::UpdateWaterSystem`, which also updates `EyePos`, wading ripples, and the screen-space water `DepthMap`
     (`MTSetupSelectiveDepthTexture` + `SetupDepth`/`FinishDepth`). Skipping `0x004E1BC0` every 7/8 frames via `WaterPlanarRefresh` froze `DepthMap`
@@ -4891,9 +4896,8 @@ Fixed the opaque mercury-puddle look, zenith starburst streaks, 90-degree 3D cub
     `0x004E9D40`/`0x004EB220`, decrementing `TESWaterSystem::iAccumulationCount` in the 3 `MTSetup*` hooks to keep MT thread stage indices contiguous)
     keeps `DepthMap` live every frame while still skipping all planar reflection camera renders. `RT.WaterPlanarRefresh` is hidden in the unified menu.
 - **Bench proof (2026-12-01, Slot A, `log_gate.py` GATE: PASS):** `v-puddle1` grazing + 78-deg top-down (`20261201-095513-slotA`),
-  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` Lake Mead + Hoover Dam (`20261201-104645-slotA`, 13 vs 16; + camera-pan test),
-  `v-water2` flooded houses (`20261201-104750-slotA`, 13 vs 16), and `v-water3` Camp Golf pond with default `WaterReflect`/`WaterSkipPlanar` ON + weather
-  transition (`20261201-113602-slotA`, 14 vs 16, zero `y=0.78` cutoff).
+  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` Lake Mead + Hoover Dam (`20261201-104645-slotA`, 13 vs 16; + whip-pan test `20261201-200903-slotA`, 14 vs 14 vs `185342-slotA`),
+  `v-water2` flooded houses (`20261201-104750-slotA`, 13 vs 16), and `v-water3` Camp Golf pond (`20261201-113602-slotA`, 14 vs 16; `20261201-201049-slotA`, 14 vs 14 vs `185834-slotA`).
 
 ### Leaning, narrower mirror images: the normal maps' DXT offset (2026-11-27, refl-projection-fix)
 

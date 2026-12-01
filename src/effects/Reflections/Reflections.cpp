@@ -1270,7 +1270,8 @@ void ReflectionsEffect::UpdateWaterConstants() {
 	// < 1: a rect frame traced the water into the top-left of Buffer; the water's inside test reads TESR_RTWaterData.w (the scale) as the edge.
 	if (valid) ReprojectToFrame(Constants.WaterReproject, rtWaterView, rtWaterProj, move, rtWaterScaleX, rtWaterScaleY);
 	const bool skipPlanar = Settings.WaterSkipPlanar || (rtWater && Settings.RtWaterSkipPlanar);
-	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && skipPlanar ? 1.0f : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
+	const bool cubeReady = CubeReady() && Cubes.EnvSlot != nullptr;
+	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && skipPlanar ? (cubeReady ? 2.0f : 1.0f) : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
 
 	// UNOFFICIAL 2026-11-12 [Shaders.Reflections.Main] ReplaceForward (docs/EFFECTS.md "Reflections", "Replace, not add"). The composite lays the reflection over the
 	// lit picture by its Fresnel share only (4 % on stone or glass looking straight on), so the game's env-map pass, an additive cube map at

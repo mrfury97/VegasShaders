@@ -107,9 +107,9 @@ float4 refractionLookup(float4 pos, float4 renderScale, float4 reciprocalResolut
 // UNOFFICIAL 2026-10-31 RT water reflections ([Shaders.Reflections.RT] Water, docs/next/FORK-RT-REFLECTIONS.md "Water"): last frame's
 // RT reflection of this spot (TESR_ReflectionsBuffer, half resolution: Tame(colour) x confidence, confidence), found by reprojecting
 // the surface point -- moved along the waves as the planar map's lookup is (refractionCoeff x the wave normal, in world units on the
-// plane) -- into the frame that traced it. Where it holds nothing (off screen then, past DrawDistance, RT not running: TESR_RTWaterData.x 0)
-// the planar map, or the horizon colour while the planar pass is skipped (TESR_RTWaterData.y).
-float4 getRTWaterReflection(PS_INPUT IN, float3 surfaceNormal, float refractionCoeff, float4 planar, float4 horizon) {
+// plane) -- into the frame that traced it. Where it holds nothing (off screen on fast turns, past DrawDistance, RT not running: TESR_RTWaterData.x 0)
+// the planar map (y 0), the horizon colour (y 1), or the live 360-degree surroundings cubemap TESR_ReflectionsEnv (y 2, 2026-12-01 whip-pan fix).
+float4 getRTWaterReflection(PS_INPUT IN, float3 surfaceNormal, float3 eyeDir, float refractionCoeff, float4 planar, float4 horizon) {
     [branch] if (TESR_RTWaterData.x < 0.5) return planar;
     float3 p0 = IN.LTEXCOORD_0.xyz;   // camera-relative world (the vertex shader's WorldMat)
     float3 p = p0;
@@ -121,29 +121,43 @@ float4 getRTWaterReflection(PS_INPUT IN, float3 surfaceNormal, float refractionC
     float edge = TESR_RTWaterData.w > 0.0 ? TESR_RTWaterData.w : 1.0;
     float inside = (clip.w > 0.0 && uv.x > 0.0 && uv.y > 0.0 && uv.x < edge && uv.y < edge) ? 1.0 : 0.0;
     float4 s = tex2Dlod(TESR_ReflectionsBuffer, float4(uv, 0.0, 0.0));
+    float2 uvUsed = uv;
     // (2026-12-01 unified water) If wave distortion pushed the lookup off the screen edge or onto dry shoreline / pier geometry,
     // fall back to the un-offset water pixel so shore edges never bleed dry terrain or flash bright horizon specks.
     [branch] if (inside < 0.5 || s.a < 0.25) {
         float4 clip0 = mul(float4(p0, 1.0), TESR_RTWaterReproject);
         float2 uv0 = clip0.xy / max(clip0.w, 1.0e-4) * float2(0.5, -0.5) + 0.5;
         float inside0 = (clip0.w > 0.0 && uv0.x > 0.0 && uv0.y > 0.0 && uv0.x < edge && uv0.y < edge) ? 1.0 : 0.0;
-        if (inside0 < 0.5 && TESR_RTWaterData.y > 0.5 && clip0.w > 0.0 && uv0.x > -0.04 && uv0.y > -0.04 && uv0.x < edge + 0.04 && uv0.y < edge + 0.04) {
+        if (inside0 < 0.5 && TESR_RTWaterData.y > 0.5 && TESR_RTWaterData.y < 1.5 && clip0.w > 0.0 && uv0.x > -0.04 && uv0.y > -0.04 && uv0.x < edge + 0.04 && uv0.y < edge + 0.04) {
             uv0 = clamp(uv0, float2(0.002, 0.002), float2(edge - 0.002, edge - 0.002));
             inside0 = 1.0;
         }
         if (inside0 > 0.5) {
             float4 s0 = tex2Dlod(TESR_ReflectionsBuffer, float4(uv0, 0.0, 0.0));
-            if (inside < 0.5 || s0.a > s.a) { s = s0; inside = inside0; }
+            if (inside < 0.5 || s0.a > s.a) { s = s0; inside = inside0; uvUsed = uv0; }
         }
     }
     // When planar water is skipped (TESR_RTWaterData.y > 0.5), traced water texels carry full confidence (~1.0); partial s.a
     // along half-res shorelines / pier pilings is bilinear bleed against dry (0) texels, and s.rgb / s.a already recovers the
     // clean reflection color — lifting share via smoothstep eliminates the 1px bright horizon fringe at shorelines.
     float effAlpha = TESR_RTWaterData.y > 0.5 ? smoothstep(0.02, 0.15, s.a) : saturate(s.a);
-    float share = effAlpha * inside * TESR_RTWaterData.z;
+    float2 borderDist = min(uvUsed, edge - uvUsed);
+    float edgeFade = TESR_RTWaterData.y > 1.5 ? smoothstep(0.0, 0.05 * edge, min(borderDist.x, borderDist.y)) : 1.0;
+    float share = effAlpha * inside * edgeFade * TESR_RTWaterData.z;
     float3 t = s.rgb / max(s.a, 1.0e-4);
     float3 traced = t / max(1.0 - dot(t, float3(0.2126, 0.7152, 0.0722)), 1.0e-3);   // Untame (Compute/Reflections.glsl)
     float3 otherwise = TESR_RTWaterData.y > 0.5 ? horizon.rgb : planar.rgb;
+    [branch] if (TESR_RTWaterData.y > 1.5 && share < 0.999) {
+        float waveScale = clamp(refractionCoeff * 0.06 + 0.05, 0.05, 0.20);
+        float3 cubeN = normalize(float3(surfaceNormal.xy * waveScale, max(surfaceNormal.z, 0.001)));
+        float3 r = reflect(-eyeDir, cubeN);
+        r.z = max(r.z, 0.015);
+        float4 envSharp = texCUBElod(TESR_ReflectionsEnv, float4(r, 0.1));
+        float4 envCoarse = texCUBElod(TESR_ReflectionsEnv, float4(r, 2.0));
+        float4 envM = envSharp + envCoarse * (1.0 - saturate(envSharp.a));
+        float3 envCol = envM.rgb / max(envM.a, 1.0e-4);
+        otherwise = lerp(horizon.rgb, envCol, saturate(envM.a));
+    }
     return float4(lerp(otherwise, traced, share), planar.a);
 }
 #endif
