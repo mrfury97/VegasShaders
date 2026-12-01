@@ -55,11 +55,13 @@ public:
 		float	GridBrightness;	// its brightness
 		int		MaterialAware;	// UNOFFICIAL 2026-10-20: 1 = the _rmaos materials decide what reflects (core/ReflMaterial.h); 2 = filled, not used (test)
 		float	MaterialReflect;	// how much a smooth known material reflects
+		float	MaterialRoughnessScale;	// UNOFFICIAL 2026-12-01: multiplier on G-buffer / material roughness (1.0 = authored roughness)
 		float	MaterialMaxRoughness;	// known materials at least this rough do not reflect
 		float	ReflectAdd;		// UNOFFICIAL 2026-10-21: 0 the reflection replaces its share of the surface's colour (as before), 1 it is added on top
 		float	SpecularOcclusion;		// UNOFFICIAL 2026-10-21: how much blurred reflections dim where the surface itself is dark (0 off)
 		float	SpecularOcclusionLevel;	// the surface / reflection brightness ratio that keeps all of the reflection
 		float	GlassReflect;	// UNOFFICIAL 2026-10-29 (core/GlassMask.h, Vulkan passes only): how much see-through glass reflects (0 off: nothing hooked)
+		float	GlassRoughness;	// UNOFFICIAL 2026-12-01: reflection roughness on glass windows, bottles and shop fronts (0.01-0.5, default 0.03)
 		bool	MaterialBufferRoughness;	// UNOFFICIAL 2026-10-30 (Vulkan passes only): the floor guess takes TESR_MaterialBuffer's roughness where written
 		bool	CloudSky;		// UNOFFICIAL 2026-10-30 (Vulkan passes only, with VolumetricClouds): the sky fallback shows the clouds (the cloud sky probe)
 		bool	ReplaceForward;	// UNOFFICIAL 2026-11-12: the game's env-map pass leaves out the share of its cube map that last frame's reflection covered (docs/EFFECTS.md "Reflections", "Replace, not add")

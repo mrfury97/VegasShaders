@@ -137,6 +137,8 @@ layout(location = 0) out vec4 o_color;
 #define DrawDistance cb.data4.x
 #define RoofMaskOn cb.data4.y
 #define LowTexel cb.layoutData.xy
+#define MaterialRoughnessScale (cb.layoutData.w > 0.0 ? cb.layoutData.w : 1.0)
+#define GlassRoughness (cb.gbuffer.w > 0.0 ? cb.gbuffer.w : 0.03)
 #define CubeFace pc.cube.x
 #define CubeSize pc.cube.y
 #define CubeMip pc.cube.z
@@ -395,7 +397,9 @@ float FilmStanding = 0.0;      // FilmWetness's standing-water share of the film
 float SurfaceStanding = 0.0;   // the standing-water share of the pixel's reflection (Reflectivity), for the composite's mirror floor
 float FilmWetness(vec2 uv, out float roughness) {
     vec4 f = textureLod(sampler2D(t_film, POINT_S), uv, 0.0);
-    float sharp = clamp(f.g, min(WetRoughness, DampMaxRoughness), DampMaxRoughness);
+    float wetScale = WetRoughness < 0.08 ? saturate((WetRoughness - 0.02) / 0.06) : 1.0;
+    float baseSharp = clamp(f.g, min(WetRoughness, DampMaxRoughness), DampMaxRoughness);
+    float sharp = WetRoughness < 0.08 ? mix(WetRoughness, baseSharp, wetScale) : max(baseSharp, WetRoughness);
     // (2026-11-21, slot A/B) the standing share read back from the film's roughness, which Puddles makes lerp(damp, standing, share):
     // a puddle's soft edge (share 0.3-0.6 and more) stays traced, as its core; below that it is damp ground. Without Puddles (z 0): the
     // roughness alone, as the first build.
@@ -419,7 +423,10 @@ float FilmWetness(vec2 uv, out float roughness) {
         }
         FilmDamp *= smoothstep(0.01, 0.04, bend);
     }
-    roughness = mix(sharp, max(f.g, 0.01), FilmDamp);
+    float dampScale = WetRoughness < 0.08 ? mix(0.25, 1.0, wetScale) : mix(1.0, 2.0, saturate((WetRoughness - 0.08) / 0.92));
+    float bumpyRough = clamp(max(f.g, 0.01) * dampScale, 0.05, 1.0);
+    if (WetRoughness > 0.08) bumpyRough = max(bumpyRough, WetRoughness);
+    roughness = mix(sharp, bumpyRough, FilmDamp);
     // (2026-12-01 PBR puddles) standing water always uses its own Puddles Roughness (cb.film2.y), even with Mirror = 0.
     FilmStanding = f.g > 0.001 ? FilmStandingShare(f.g) * (1.0 - FilmDamp) : 0.0;
     roughness = mix(roughness, cb.film2.y, FilmStanding);
@@ -538,17 +545,27 @@ void ComputeWetFxFilm(vec2 uv, float depth, vec3 worldNormal) {
     float standing = PuddleStanding(uv, depth, worldNormal.z) * open;
     if (PuddlesOn) {
         SurfaceWetGloss = saturate(max(rain, standing));
-        SurfaceWetRough = mix(max(mix(1.0, 0.22, rain), 0.05), max(cb.puddle2.z, 0.01), standing);
+        float dampR = max(mix(1.0, 0.22, rain), 0.05);
+        if (abs(WetRoughness - 0.08) > 1.0e-3) {
+            float ws = saturate((WetRoughness - 0.02) / 0.06);
+            dampR = WetRoughness < 0.08 ? mix(WetRoughness, dampR, ws) : max(dampR, WetRoughness);
+        }
+        SurfaceWetRough = mix(dampR, max(cb.puddle2.z, 0.01), standing);
     } else {
         float puddle = max(rain, saturate(cb.wetFx.z * minAngle * cb.wetFx2.x * 0.5) * open * nearFactor);
         SurfaceWetGloss = saturate(puddle);
-        SurfaceWetRough = max(1.0 - SurfaceWetGloss, 0.05);
+        float dampR = max(1.0 - SurfaceWetGloss, 0.05);
+        if (abs(WetRoughness - 0.08) > 1.0e-3) {
+            float ws = saturate((WetRoughness - 0.02) / 0.06);
+            dampR = WetRoughness < 0.08 ? mix(WetRoughness, dampR, ws) : max(dampR, WetRoughness);
+        }
+        SurfaceWetRough = dampR;
     }
 }
 
 float MaterialReflectivity(vec2 uv, float depth, float floorShare, vec4 material, out float roughness) {
     float worldZ = cb.cameraPosition.z + toWorld(uv).z * depth;
-    roughness = max(material.r, 0.02);
+    roughness = clamp(material.r * MaterialRoughnessScale, 0.02, 1.0);
     if (floorShare > 0.0 && abs(worldZ - cb.waterSettings.x) < max(2.0, depth * 0.002)) return WaterReflectivity(depth, roughness);   // water reflects on its own (RT water: rays)
     float maxRough = max(cb.material.y, 0.05);
     float traceMask = TraceAllSurfaces ? 1.0 : floorShare;
@@ -587,9 +604,8 @@ float MaterialReflectivity(vec2 uv, float depth, float floorShare, vec4 material
     return min(amount, 2.0) * fade;
 }
 
-// UNOFFICIAL 2026-10-29 glass ([Shaders.Reflections.Main] GlassReflect = cb.material.w, 0 off): the glass mask's pixels are smooth glass
+// UNOFFICIAL 2026-10-29 glass ([Shaders.Reflections.Main] GlassReflect = cb.material.w, 0 off; GlassRoughness = cb.gbuffer.w): the glass mask's pixels are smooth glass
 // facing any way (the depth and the rebuilt normal there are the glass's: FNV's glass writes depth). The Fresnel of the composite does the rest.
-const float GlassRoughness = 0.03;
 
 // How much a surface reflects (before Fresnel) and how rough it is. 0 where it never reflects.
 float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness) {
@@ -642,7 +658,7 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
                     partMetal = saturate((written.r - floor(written.r + 0.004)) / 0.49);
                 }
             }
-            roughness = clamp(partRough, 0.02, 1.0);
+            roughness = clamp(partRough * (cb.weapon.w / 0.28), 0.02, 1.0);
             SurfaceMetal = cb.material2.w > 0.0 ? saturate(partMetal * min(cb.material2.w, 1.0)) : 0.0;
             return cb.weapon.z;
         }
@@ -654,8 +670,9 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
         weaponTop = max(weaponLit.r, max(weaponLit.g, weaponLit.b));
         weaponPMax = sqrt(saturate(weaponTop));
         if (cb.weapon.w > 0.05) {
+            float wScale = cb.weapon.w / 0.28;
             float brightMetal = smoothstep(0.22, 0.72, weaponPMax);
-            roughness = mix(max(roughness, 0.34), max(roughness * 0.75, 0.12), brightMetal);
+            roughness = clamp(mix(max(roughness, 0.34 * wScale), max(roughness * 0.75, 0.12 * wScale), brightMetal), 0.02, 1.0);
         }
         if (cb.material2.w > 0.0) {
             float saturation = weaponTop > 1.0e-4 ? (weaponTop - min(weaponLit.r, min(weaponLit.g, weaponLit.b))) / weaponTop : 0.0;
@@ -718,11 +735,12 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
     // UNOFFICIAL 2026-10-30 MaterialBufferRoughness: where the game's shader wrote the roughness it lit the surface with (TESR_MaterialBuffer:
     // r class > 0, b roughness, -1 none), the dry surface takes it instead of the one DryRoughness (polished floors sharp, carpets blurred).
     float dryRoughness = DryRoughness;
+    float dryScale = MaterialRoughnessScale * (DryRoughness / 0.4);
     // UNOFFICIAL 2026-10-31: the copy with MaterialAware on carries it already (b 0.5, core/CapturedNormals.h MergeIntoReflMaterial)
-    if (MaterialOn || GBufferOn) { vec4 merged = material; if (merged.b > 0.25 && merged.b <= 0.75) { dryRoughness = max(merged.r, 0.02); SurfaceMetal = merged.g; SurfaceRmaos = (merged.a > 0.5); } }
+    if (MaterialOn || GBufferOn) { vec4 merged = material; if (merged.b > 0.25 && merged.b <= 0.75) { dryRoughness = clamp(max(merged.r, 0.02) * dryScale, 0.02, 1.0); SurfaceMetal = merged.g; SurfaceRmaos = (merged.a > 0.5); } }
     if (MatBufRoughOn) {
         vec4 written = textureLod(sampler2D(t_matbuf, POINT_S), uv, 0.0);
-        if (written.r > 0.5 && written.b >= 0.0) dryRoughness = saturate(written.b);
+        if (written.r > 0.5 && written.b >= 0.0) dryRoughness = clamp(saturate(written.b) * dryScale, 0.02, 1.0);
     }
     roughness = mix(dryRoughness, wetRoughness, wetness / max(amount, 1.0e-4));
     roughness = mix(roughness, cb.puddle2.z, standing);

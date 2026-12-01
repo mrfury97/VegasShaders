@@ -122,12 +122,20 @@ void ReflectionsEffect::UpdateSettings() {
 	// UNOFFICIAL 2026-10-20 MaterialAware (core/ReflMaterial.h): needs the shaders compiled with it (on at startup, with the _rmaos maps).
 	Settings.MaterialAware = ReflMaterial::CompiledIn() ? std::clamp(TheSettingManager->GetSettingI(section, "MaterialAware"), 0, 2) : 0;
 	Settings.MaterialReflect = std::clamp(TheSettingManager->GetSettingF(section, "MaterialReflect"), 0.0f, 2.0f);
+	{
+		SettingManager::Configuration::ConfigNode mNode;
+		Settings.MaterialRoughnessScale = TheSettingManager->Config.FillNode(&mNode, section, "MaterialRoughnessScale") ? std::clamp(mNode.FloatValue, 0.1f, 2.0f) : 1.0f;
+	}
 	Settings.MaterialMaxRoughness = std::clamp(TheSettingManager->GetSettingF(section, "MaterialMaxRoughness"), 0.05f, 1.0f);
 	// UNOFFICIAL 2026-11-30 ReflectAdd and SpecularOcclusion are live in Vulkan (cb.flags); no startup latch required.
 	Settings.ReflectAdd = std::clamp(TheSettingManager->GetSettingF(section, "ReflectAdd"), 0.0f, 1.0f);
 	Settings.SpecularOcclusion = std::clamp(TheSettingManager->GetSettingF(section, "SpecularOcclusion"), 0.0f, 1.0f);
 	Settings.SpecularOcclusionLevel = std::clamp(TheSettingManager->GetSettingF(section, "SpecularOcclusionLevel"), 0.05f, 4.0f);
 	Settings.GlassReflect = std::clamp(TheSettingManager->GetSettingF(section, "GlassReflect"), 0.0f, 2.0f);	// UNOFFICIAL 2026-10-29 (core/GlassMask.h)
+	{
+		SettingManager::Configuration::ConfigNode gNode;
+		Settings.GlassRoughness = TheSettingManager->Config.FillNode(&gNode, section, "GlassRoughness") ? std::clamp(gNode.FloatValue, 0.01f, 0.5f) : 0.03f;
+	}
 	Settings.MaterialBufferRoughness = TheSettingManager->GetSettingI(section, "MaterialBufferRoughness") != 0;	// UNOFFICIAL 2026-10-30
 	Settings.CloudSky = TheSettingManager->GetSettingI(section, "CloudSky") != 0;	// UNOFFICIAL 2026-10-30
 	Settings.ReplaceForward = TheSettingManager->GetSettingI(section, "ReplaceForward") != 0;	// UNOFFICIAL 2026-11-12 (a missing key reads 0: the env-map pass as before)
@@ -404,8 +412,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x5415B906u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0xD7145C11u }, { "ReflectionsTemporal", 0x97841FF7u },
-		{ "ReflectionsCapture", 0xD598270Cu }, { "ReflectionsFilter", 0x16FE26A5u },
+		{ "ReflectionsComposite", 0xA02FBFB0u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0xCA6EEE1Du }, { "ReflectionsTemporal", 0x204AE436u },
+		{ "ReflectionsCapture", 0x8D26430Fu }, { "ReflectionsFilter", 0x68CAFCD5u },
 		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -835,7 +843,7 @@ void ReflectionsEffect::UpdateConstants() {
 	Constants.Data4.z = Settings.ReflectAdd;
 	Constants.Data4.w = Settings.SpecularOcclusion;
 	Constants.Layout.z = Settings.SpecularOcclusionLevel;
-	Constants.Layout.w = 0.0f;
+	Constants.Layout.w = Settings.MaterialRoughnessScale;
 	// UNOFFICIAL 2026-10-20 MaterialAware: x is set again by CaptureMaterial (1 only when the buffer was filled this frame).
 	Constants.Material = D3DXVECTOR4(Settings.MaterialAware == 1 && materialFilled ? 1.0f : 0.0f, Settings.MaterialMaxRoughness, Settings.MaterialReflect * reflectivity, 0.0f);
 	WeaponMask::Wanted = WeaponReflectionsActive() && !Settings.RtWeaponHands;
@@ -1271,7 +1279,7 @@ void ReflectionsEffect::UpdateWaterConstants() {
 	if (valid) ReprojectToFrame(Constants.WaterReproject, rtWaterView, rtWaterProj, move, rtWaterScaleX, rtWaterScaleY);
 	const bool skipPlanar = Settings.WaterSkipPlanar || (rtWater && Settings.RtWaterSkipPlanar);
 	const bool cubeReady = CubeReady() && Cubes.EnvSlot != nullptr;
-	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && skipPlanar ? (cubeReady ? 2.0f : 1.0f) : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
+	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && skipPlanar ? (cubeReady ? (2.0f + Settings.RtWaterRoughness) : 1.0f) : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
 
 	// UNOFFICIAL 2026-11-12 [Shaders.Reflections.Main] ReplaceForward (docs/EFFECTS.md "Reflections", "Replace, not add"). The composite lays the reflection over the
 	// lit picture by its Fresnel share only (4 % on stone or glass looking straight on), so the game's env-map pass, an additive cube map at
@@ -1906,7 +1914,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	// w (2026-11-20, owner's first look): 1 / MaxRainWetness, so open ground in full rain counts as fully wet, as the rain guess did
 	uniforms.film = D3DXVECTOR4(film ? 1.0f : 0.0f, TheShaderManager->GameState.isExterior ? Settings.RainWetness : 0.0f,
 		normals != SlotTexture("TESR_NormalsBuffer") ? 1.0f : 0.0f, Settings.FilmRainScale);
-	uniforms.gbuffer = D3DXVECTOR4(gbuffer ? 1.0f : 0.0f, CapturedNormals::Data.y, CapturedNormals::Data.z, 0.0f);
+	uniforms.gbuffer = D3DXVECTOR4(gbuffer ? 1.0f : 0.0f, CapturedNormals::Data.y, CapturedNormals::Data.z, Settings.GlassRoughness);
 	// (2026-11-21) film2: x damp ground to the cube, not with DampTrace and not without the cube (CubeMap off, underwater: damp ground would have
 	// only the sky then; review); y the film's roughness under standing water, from the running Puddles (TESR_PuddleData.w on, TESR_PuddleLook.x:
 	// what the surfaces were drawn with), else Wetness Effects' floor for its own puddles (0.05)

@@ -152,8 +152,11 @@ float4 getRTWaterReflection(PS_INPUT IN, float3 surfaceNormal, float3 eyeDir, fl
         float3 cubeN = normalize(float3(surfaceNormal.xy * waveScale, max(surfaceNormal.z, 0.001)));
         float3 r = reflect(-eyeDir, cubeN);
         r.z = max(r.z, 0.015);
-        float4 envSharp = texCUBElod(TESR_ReflectionsEnv, float4(r, 0.1));
-        float4 envCoarse = texCUBElod(TESR_ReflectionsEnv, float4(r, 2.0));
+        float waterRough = saturate(TESR_RTWaterData.y - 2.0);
+        float envLod = clamp(waterRough * 6.0, 0.1, 4.0);
+        float envCoarseLod = min(envLod + 2.0, 6.0);
+        float4 envSharp = texCUBElod(TESR_ReflectionsEnv, float4(r, envLod));
+        float4 envCoarse = texCUBElod(TESR_ReflectionsEnv, float4(r, envCoarseLod));
         float4 envM = envSharp + envCoarse * (1.0 - saturate(envSharp.a));
         float3 envCol = envM.rgb / max(envM.a, 1.0e-4);
         otherwise = lerp(horizon.rgb, envCol, saturate(envM.a));

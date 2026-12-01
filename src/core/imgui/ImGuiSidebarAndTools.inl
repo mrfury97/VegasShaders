@@ -633,7 +633,7 @@ static const CategoryScope kCategoryScopes[] = {
 	{ "@Cat.Lighting", "@AmbientLight, @AmbientOcclusion, @BounceLight, @PBR, @Specular, @Reflections, @Flashlight, Shaders.AmbientLight.Main, "
 		"Shaders.AmbientOcclusion.Exteriors, Shaders.AmbientOcclusion.Interiors, Shaders.AmbientOcclusion.GTAO, Shaders.AmbientOcclusion.RT, "
 		"Shaders.AmbientOcclusion.Skylighting, Shaders.BounceLight.Main, Shaders.PBR.Main, Shaders.PBR.Metal, Shaders.PBR.Rmaos, Shaders.PBR.Linear, "
-		"Shaders.Specular.Exterior, Shaders.Specular.Rain, Shaders.Reflections.Main, Shaders.Reflections.RT, Shaders.Flashlight.Main, "
+		"Shaders.Specular.Exterior, Shaders.Specular.Rain, Shaders.Reflections.Main, Shaders.Reflections.RT, Shaders.Puddles.Main:Roughness, Shaders.Flashlight.Main, "
 		"Shaders.Flashlight.Deferred" },
 	{ "@Cat.Shadows", "@ShadowsExteriors, @ContactHardening, @CloudShadows, @ShadowsInteriors, @VolumetricClouds, Shaders.VolumetricClouds.Main:Shadows, "
 		"Shaders.ShadowsExteriors.Main, Shaders.ShadowsExteriors.ScreenSpace, Shaders.ShadowsExteriors.SSShadows, Shaders.ShadowsExteriors.TerrainShadows, Shaders.ShadowsExteriors.RT, "

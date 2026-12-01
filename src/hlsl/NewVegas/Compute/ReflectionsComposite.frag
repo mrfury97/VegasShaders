@@ -267,7 +267,7 @@ void main() {
     // (2026-11-21, Reflections.glsl FilmWetness) damp ground's reflection is the cube at the film's own roughness (0.61 at MaxRainWetness 0.5),
     // but its STRENGTH stays what the traced damp ground had (the Fresnel at most DampMaxRoughness 0.3): at that roughness the split-sum
     // Fresnel falls to a quarter at 5 degrees, the owner's test10 look ("no reflections"). A blurred sheen at the old strength, not a mirror.
-    float fresnelRough = mix(roughness, min(roughness, DampMaxRoughness), SurfaceDamp);
+    float fresnelRough = mix(roughness, min(roughness, max(DampMaxRoughness, WetRoughness)), SurfaceDamp);
     // Read AlbedoBuffer for both world and 1st-person weapon pixels; on weapons, non-PBR diffuse textures paint dark blued
     // steel at low linear values (~0.03-0.08), so remap perceptual brightness into realistic conductor F0 [0.30..0.90]
     // instead of letting dark diffuse albedo crush metal reflections down to dielectric 0.04.

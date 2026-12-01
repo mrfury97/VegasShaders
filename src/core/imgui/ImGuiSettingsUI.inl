@@ -469,12 +469,20 @@ static const char* InactiveReason(const char* section, const char* key) {
 	const bool unifiedRefl = UnifiedReflectionsHidesKey("Shaders.Reflections.Main", "MaterialAware");
 	if (sec == "Shaders.Reflections.Main" && is({ "MaterialAware" }) && NumericSetting("Shaders.PBR.Rmaos", "Enabled") == 0.0f)
 		return "Only used with the _rmaos maps on ([Shaders.PBR.Rmaos] Enabled): the materials come from them.";
-	if (sec == "Shaders.Reflections.Main" && is({ "MaterialReflect", "MaterialMaxRoughness" }) && !unifiedRefl &&
+	if (sec == "Shaders.Reflections.Main" && is({ "MaterialReflect", "MaterialRoughnessScale", "MaterialMaxRoughness" }) && !unifiedRefl &&
 		NumericSetting("Shaders.PBR.Rmaos", "Enabled") == 0.0f)
 		return "Only used with the _rmaos maps on ([Shaders.PBR.Rmaos] Enabled): the materials come from them.";
-	if (sec == "Shaders.Reflections.Main" && is({ "MaterialReflect", "MaterialMaxRoughness" }) && NumericSetting(section, "MaterialAware") != 1.0f &&
+	if (sec == "Shaders.Reflections.Main" && is({ "MaterialReflect", "MaterialRoughnessScale", "MaterialMaxRoughness" }) && NumericSetting(section, "MaterialAware") != 1.0f &&
 		!unifiedRefl)
 		return "Only used with MaterialAware 1.";
+	if (sec == "Shaders.Reflections.Main" && is({ "MaterialRoughnessScale" }) &&
+		NumericSetting(section, "MaterialReflect") <= 0.0f && NumericSetting(section, "ProbeStrength") <= 0.0f)
+		return "Only used when Smooth surfaces (MaterialReflect) or Probe reflections (ProbeStrength) is above 0.";
+	if (sec == "Shaders.Reflections.Main" && is({ "Roughness" }) &&
+		NumericSetting(section, "GroundSheen") <= 0.0f && NumericSetting(section, "InteriorFloors") <= 0.0f && NumericSetting(section, "Mirror") <= 0.0f)
+		return "Only used when Dry roads & ground, Dry indoor floors, or Mirror-floor override is above 0.";
+	if (sec == "Shaders.Reflections.Main" && is({ "GlassRoughness" }) && NumericSetting(section, "GlassReflect") <= 0.0f)
+		return "Only used when Windows & glass (GlassReflect) is above 0.";
 	if (sec == "Shaders.Reflections.Main" && is({ "WaterSkipPlanar" }) && NumericSetting(section, "WaterReflect") == 0.0f)
 		return "Only used with Unified water reflections (WaterReflect) on.";
 	if (sec == "Shaders.Reflections.Main" &&
@@ -1226,9 +1234,9 @@ static const SimpleRow kSimpleRows[] = {
 		"Maximum surface roughness that traces hardware ray-traced reflections; rougher surfaces stay on the SSR / 3D cube probe tier. Damp ground follows WetRoughness; standing puddles stay smooth (~0.03) and keep RT rays." },
 	{ "Shaders.Reflections.RT", "Weapon", "Weapon reflection strength", nullptr, "Your first-person weapon reflects its surroundings (the live 360-degree cube on all DXVK GPUs, or ray-traced hits when RT reflections are on). Strongest on metal parts." },
 	{ "Shaders.Reflections.RT", "WeaponMetal", "Weapon metal tint", nullptr, "How strongly metallic weapon parts tint and intensify reflections. 0 treats the whole weapon as non-metal (dielectric)." },
-	{ "Shaders.Reflections.RT", "WeaponRoughness", "Weapon blur", nullptr, "Base reflection blur for the first-person weapon (0.02 mirror chrome, 0.28 satin gunmetal, 1.0 diffuse), preserving _rmaos/material contrast." },
+	{ "Shaders.Reflections.RT", "WeaponRoughness", "Weapon reflection roughness", nullptr, "Reflection roughness for the first-person weapon (0.02 = mirror chrome, 0.28 = satin gunmetal, 1.0 = matte), preserving per-part _rmaos/material contrast." },
 	{ "Shaders.Reflections.RT", "WeaponHands", "Hands and arms reflect too", nullptr, "Off: only the gun reflects. On: your hands, gloves and arms reflect like the gun (the whole first-person model)." },
-	{ "Shaders.Reflections.RT", "WaterRoughness", "Water ray blur", nullptr, "Reflection roughness used by lakes and rivers before wave normals break up the image (0.02 is a clean mirror)." },
+	{ "Shaders.Reflections.RT", "WaterRoughness", "Water reflection roughness", nullptr, "Reflection roughness on lakes, rivers and interior water before wave normals break up the image (0.00-0.02 = crisp mirror, higher = softer/blurred water reflections)." },
 	// Light shafts and fog (UNOFFICIAL 2026-11-07 ptaaa-fog)
 	// (2026-11-13: said "Sunbeams through windows": it is outdoors only, and it adds no shafts of its own. A tester: "no worky".)
 	{ "Shaders.VolumetricLight.RT", "Enabled", "Ray-traced light shafts and fog", nullptr, "Outdoors only. The sunbeams past trees, fences and buildings, and the "
@@ -1463,21 +1471,23 @@ static const SimpleRow kSimpleRows[] = {
 		"Sets the overall floor style. Realistic reflects only genuinely shiny materials (tiles, metal, glass, rain, puddles). Glossy floors gives all roads and indoor floors a clear sheen. Mirror turns dry floors into sharp showcase mirrors (puddles always keep physical water Fresnel under Weather & water > Puddles)." },
 	// Surfaces & materials
 	{ "Shaders.Reflections.Main", "MaterialReflect", "Smooth surfaces", nullptr, "How strongly glossy materials (polished tiles, metal, counters, lacquer) reflect from the G-buffer." },
+	{ "Shaders.Reflections.Main", "MaterialRoughnessScale", "Object reflection roughness", nullptr, "Scales reflection roughness on objects, metals, tiles and world materials (1.0 = authored roughness; lower = sharper/glossier, higher = softer/blurrier)." },
 	{ "Shaders.Reflections.Main", "ProbeStrength", "Ambient probes (metal & rough)", nullptr, "Probe-only reflections (live 3D world cube + light grid + sky, zero ray marching) on metals and rough-to-satin surfaces." },
 	{ "Shaders.Reflections.Main", "BumpStrength", "Surface bump detail", nullptr, "How strongly normal maps bend reflections (filtering out DXT flat-normal tilt noise). 0 keeps reflections smooth." },
 	{ "Shaders.Reflections.Main", "DrawDistance", "Reflection distance", nullptr, "Maximum distance (game units) at which surfaces still reflect." },
 	// Rain & wet surfaces
 	{ "Shaders.Reflections.Main", "RainWetness", "Wet ground & streets", nullptr, "How strongly rain wetness reflects neon, lamps and sky outdoors. Covered areas stay dry." },
 	{ "Shaders.Reflections.Main", "WetWalls", "Wet walls & slopes", nullptr, "How strongly vertical walls, rocks and steep slopes reflect in rain. 0 limits wet reflections to flat ground." },
-	{ "Shaders.Reflections.Main", "WetRoughness", "Damp surface blur", nullptr, "Reflection blur on damp rain-soaked streets and walls (lower = sharper sheen). Standing rain puddles have their own water roughness under Weather & water > Puddles." },
+	{ "Shaders.Reflections.Main", "WetRoughness", "Damp surface roughness", nullptr, "Reflection roughness on damp rain-soaked streets, dirt and walls (0.02 = sharp wet mirror, 0.08 = balanced sheen, 1.0 = matte). Standing puddles use Puddle reflection roughness below." },
 	// Water & glass
 	{ "Shaders.Reflections.Main", "WaterReflect", "Unified water reflections", nullptr, "Lakes, rivers and interior water reflect through the unified SSR + 3D world cubemap pass (with RT when enabled), bent by water waves." },
 	{ "Shaders.Reflections.Main", "WaterSkipPlanar", "Skip game planar water pass", nullptr, "Skips only the game's extra planar water reflection camera pass while keeping water depth, wading and shorelines live every frame." },
 	{ "Shaders.Reflections.Main", "GlassReflect", "Windows & glass", nullptr, "Reflection strength on translucent glass windows, bottles and shop fronts." },
+	{ "Shaders.Reflections.Main", "GlassRoughness", "Glass reflection roughness", nullptr, "Reflection roughness on translucent glass windows, bottles and shop fronts (0.01-0.03 = crisp glass, higher = frosted/blurred)." },
 	// Dry floor overrides
 	{ "Shaders.Reflections.Main", "GroundSheen", "Dry roads & ground", nullptr, "Extra reflection sheen on dry outdoor roads and ground even without rain or shiny material maps. 0 keeps dry dirt/asphalt non-mirror." },
 	{ "Shaders.Reflections.Main", "InteriorFloors", "Dry indoor floors", nullptr, "Extra reflection sheen on all indoor floors (wood, stone and carpet). 0 lets only genuinely glossy surfaces reflect indoors." },
-	{ "Shaders.Reflections.Main", "Roughness", "Dry floor blur", nullptr, "Reflection blur on dry floor overrides (GroundSheen / InteriorFloors). Low gives sharper reflections; higher blurs them into a soft sheen." },
+	{ "Shaders.Reflections.Main", "Roughness", "Dry floor roughness", nullptr, "Reflection roughness on dry floor overrides (GroundSheen / InteriorFloors; scales material floors too). Low gives sharp floor mirrors; higher blurs them into a soft sheen." },
 	{ "Shaders.Reflections.Main", "Mirror", "Mirror-floor override", nullptr, "0 uses realistic dielectric Fresnel on dry floors; 1 forces dry floors into full mirrors at all angles. Does not override physical water Fresnel on puddles." },
 	// 360° environment cube
 	{ "Shaders.Reflections.Main", "CubeMode", "Environment cube mode", nullptr, "How the live surroundings cube fills: 0 captures screen view only while Reflections is on, 1 fills unseen directions with sky and light grid, 2 (default) renders a 360-degree 3D world cubemap so weapons, metal, glass and fast camera turns reflect everything around you." },
@@ -2194,6 +2204,7 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.WetnessEffects.HudRaindrops", "Darkness", "Wet darkening", nullptr, "How much each drop darkens the surface under it, as if soaking in." },
 	{ "Shaders.WetnessEffects.HudRaindrops", "WetTime", "Time to get wet or dry", nullptr, "Seconds of heavy rain for a surface to wet through, and to dry off again." },
 	// Puddles (Main)
+	{ "Shaders.Puddles.Main", "Roughness", "Puddle reflection roughness", nullptr, "Reflection roughness on standing rain puddles (0.01-0.03 = crisp mirror puddle, higher = softer/rippled reflections)." },
 	{ "Shaders.Puddles.Main", "Mirror", "Puddle grazing reflection boost", nullptr, "0 is physical water Fresnel (transparent straight down showing mud/pebbles, mirroring at grazing angles). Above 0 boosts grazing reflections for a wetter stylised look without turning top-down puddles into opaque chrome." },
 	// Wetness (Reflections)
 	{ "Shaders.WetnessEffects.Reflections", "Enabled", "Wet reflections", nullptr, "Wet ground and objects reflect what is on screen, not just the sky. Needs Wetness Effects on." },
@@ -2475,10 +2486,13 @@ static const std::unordered_map<std::string, FloatRange> kFloatSliders = {
 	{ "Shaders.Reflections.Main.WetRoughness", { 0.02f, 1.0f, "%.2f" } },
 	{ "Shaders.Reflections.Main.Mirror", { 0.0f, 1.0f, "%.2f" } },
 	{ "Shaders.Reflections.Main.MaterialReflect", { 0.0f, 2.0f, "%.2f" } },
+	{ "Shaders.Reflections.Main.MaterialRoughnessScale", { 0.1f, 2.0f, "%.2f" } },
 	{ "Shaders.Reflections.Main.MaterialMaxRoughness", { 0.05f, 1.0f, "%.2f" } },
 	{ "Shaders.Reflections.Main.ProbeStrength", { 0.0f, 2.0f, "%.2f" } },
 	{ "Shaders.Reflections.Main.BumpStrength", { 0.0f, 1.0f, "%.2f" } },
 	{ "Shaders.Reflections.Main.GlassReflect", { 0.0f, 2.0f, "%.2f" } },
+	{ "Shaders.Reflections.Main.GlassRoughness", { 0.01f, 0.5f, "%.2f" } },
+	{ "Shaders.Puddles.Main.Roughness", { 0.01f, 0.5f, "%.2f" } },
 	{ "Shaders.Reflections.Main.DrawDistance", { 500.0f, 50000.0f, "%.0f" } },
 	{ "Shaders.Reflections.Main.MaxDistance", { 200.0f, 20000.0f, "%.0f" } },
 	{ "Shaders.Reflections.Main.Temporal", { 0.0f, 0.95f, "%.2f" } },

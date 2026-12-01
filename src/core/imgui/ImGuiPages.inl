@@ -340,13 +340,13 @@ static const MenuGroup kMenuGroups[] = {
 
 	// Shaders.Reflections.Main
 	{ "Shaders.Reflections.Main", "Surfaces & materials",
-		"MaterialReflect, MaterialMaxRoughness, ProbeStrength, BumpStrength, RoughnessOverrides, MaterialAware, MaterialBufferRoughness",
+		"MaterialReflect, MaterialRoughnessScale, MaterialMaxRoughness, ProbeStrength, BumpStrength, RoughnessOverrides, MaterialAware, MaterialBufferRoughness",
 		FogType::None, true, "G-buffer material reflections, probe-only IBL tier, and surface normal bump filtering.", nullptr },
 	{ "Shaders.Reflections.Main", "Rain & wet surfaces",
 		"RainWetness, WetWalls, WetRoughness",
 		FogType::None, true, "Reflections on rain-wet roads, slopes and walls (standing puddles use Weather & water > Puddles).", nullptr },
 	{ "Shaders.Reflections.Main", "Water & glass",
-		"WaterReflect, WaterSkipPlanar, GlassReflect",
+		"WaterReflect, WaterSkipPlanar, GlassReflect, GlassRoughness",
 		FogType::None, true, "Unified SSR + 3D world cubemap water reflections and refractive/reflective glass surfaces.", nullptr },
 	{ "Shaders.Reflections.Main", "Dry floor overrides",
 		"GroundSheen, InteriorFloors, Roughness, Mirror, MirrorSmoothOnly",
@@ -2909,17 +2909,19 @@ static void RenderCatLighting() {
 				DrawSimpleChoiceNamed("Shaders.Reflections.Main", "Floor style");
 
 				if (MenuWidgets::SubHeader("Surfaces & materials###cat_refl_surf", true,
-						ScopeMarked("Shaders.Reflections.Main:MaterialReflect, Shaders.Reflections.Main:ProbeStrength, Shaders.Reflections.Main:BumpStrength, Shaders.Reflections.Main:DrawDistance"))) {
-					DrawVisualItem({ "Shaders.Reflections.Main", "MaterialReflect, ProbeStrength, BumpStrength, DrawDistance", nullptr }, false);
+						ScopeMarked("Shaders.Reflections.Main:MaterialReflect, Shaders.Reflections.Main:MaterialRoughnessScale, Shaders.Reflections.Main:ProbeStrength, Shaders.Reflections.Main:BumpStrength, Shaders.Reflections.Main:DrawDistance"))) {
+					DrawVisualItem({ "Shaders.Reflections.Main", "MaterialReflect, MaterialRoughnessScale, ProbeStrength, BumpStrength, DrawDistance", nullptr }, false);
 				}
 				if (MenuWidgets::SubHeader("Rain & wet surfaces###cat_refl_wet", true,
-						ScopeMarked("Shaders.Reflections.Main:RainWetness, Shaders.Reflections.Main:WetWalls, Shaders.Reflections.Main:WetRoughness"))) {
+						ScopeMarked("Shaders.Reflections.Main:RainWetness, Shaders.Reflections.Main:WetWalls, Shaders.Reflections.Main:WetRoughness, Shaders.Puddles.Main:Roughness"))) {
 					DrawVisualItem({ "Shaders.Reflections.Main", "RainWetness, WetWalls, WetRoughness", nullptr }, false);
+					DrawVisualItem({ "Shaders.Puddles.Main", "Roughness", nullptr }, false);
 				}
 				if (MenuWidgets::SubHeader("Water & glass###cat_refl_water", true,
-						ScopeMarked("Shaders.Reflections.Main:WaterReflect, Shaders.Reflections.Main:WaterSkipPlanar, Shaders.Reflections.Main:GlassReflect, Shaders.Reflections.RT:WaterRoughness"))) {
-					DrawVisualItem({ "Shaders.Reflections.Main", "WaterReflect, WaterSkipPlanar, GlassReflect", nullptr }, false);
+						ScopeMarked("Shaders.Reflections.Main:WaterReflect, Shaders.Reflections.Main:WaterSkipPlanar, Shaders.Reflections.RT:WaterRoughness, Shaders.Reflections.Main:GlassReflect, Shaders.Reflections.Main:GlassRoughness"))) {
+					DrawVisualItem({ "Shaders.Reflections.Main", "WaterReflect, WaterSkipPlanar", nullptr }, false);
 					DrawVisualItem({ "Shaders.Reflections.RT", "WaterRoughness", nullptr }, false);
+					DrawVisualItem({ "Shaders.Reflections.Main", "GlassReflect, GlassRoughness", nullptr }, false);
 				}
 				if (MenuWidgets::SubHeader("First-person weapon###cat_refl_weapon", false,
 						ScopeMarked("Shaders.Reflections.RT:Weapon, Shaders.Reflections.RT:WeaponHands, Shaders.Reflections.RT:WeaponMetal, Shaders.Reflections.RT:WeaponRoughness"))) {

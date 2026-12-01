@@ -367,7 +367,8 @@ float CurvatureRoughness(float2 uv, float depth, float roughness) {
 // face up and are open to the sky, whatever they are made of (a wet surface is smooth). Its metal tints the reflection (Composite).
 float MaterialReflectivity(float2 uv, float depth, float floorShare, float4 material, out float roughness) {
 	float worldZ = TESR_CameraPosition.z + toWorld(uv).z * depth;
-	roughness = max(material.r, 0.02);
+	float matRoughScale = TESR_ReflectionsLayout.w > 0.0 ? TESR_ReflectionsLayout.w : 1.0;
+	roughness = clamp(material.r * matRoughScale, 0.02, 1.0);
 	[branch] if (floorShare > 0.0 && abs(worldZ - TESR_WaterSettings.x) < max(2.0, depth * 0.002)) return 0.0;   // water reflects on its own
 	float maxRough = TESR_ReflectionsMaterial.y;
 	float dry = TESR_ReflectionsMaterial.z * (1.0 - smoothstep(0.6 * maxRough, maxRough, material.r));
@@ -425,7 +426,8 @@ float Reflectivity(float2 uv, float depth, float3 viewNormal, out float roughnes
 	float4 material = MaterialAt(uv);
 #endif
 	[branch] if (material.b > 0.75) return MaterialReflectivity(uv, depth, floorShare, material, roughness);
-	float dryRoughness = material.b > 0.25 ? max(material.r, 0.02) : DryRoughness;
+	float matRoughScale = TESR_ReflectionsLayout.w > 0.0 ? TESR_ReflectionsLayout.w : 1.0;
+	float dryRoughness = material.b > 0.25 ? clamp(max(material.r, 0.02) * matRoughScale * (DryRoughness / 0.4), 0.02, 1.0) : DryRoughness;
 	SurfaceMetal = material.b > 0.25 ? material.g : 0.0;
 #else
 	float dryRoughness = DryRoughness;
