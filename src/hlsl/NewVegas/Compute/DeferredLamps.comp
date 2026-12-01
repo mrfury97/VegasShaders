@@ -452,16 +452,7 @@ vec3 SkinSkyReflection(vec3 V, vec3 geometricNormal, vec3 N, float skinRough, fl
     return LinColor(radiance) * (LinScale(cb.pbrExtraData.y) * weight);
 }
 
-// Point shadow helpers (PointShadowForward.hlsl FIT 0 + TruePCF + EvenTaps + RT)
-const vec4 kPointShadowEven[12] = vec4[12](
-    vec4(-0.60000, +0.60000, +0.20000, 1.0), vec4(-0.20000, -0.20000, -0.20000, 1.0),
-    vec4(+0.20000, -0.60000, +0.60000, 1.0), vec4(+0.60000, +0.20000, -0.60000, 1.0),
-    vec4(-0.08452, -0.25355, -0.59161, 1.0), vec4(-0.42258, +0.42258, +0.59161, 1.0),
-    vec4(+0.59161, -0.08452, -0.08452, 1.0), vec4(+0.25355, +0.08452, +0.42258, 1.0),
-    vec4(-0.59161, +0.25355, -0.42258, 1.0), vec4(+0.42258, -0.59161, +0.25355, 1.0),
-    vec4(+0.08452, +0.59161, -0.25355, 1.0), vec4(-0.25355, -0.42258, +0.08452, 1.0)
-);
-
+// Point shadow helpers (PointShadowForward.hlsl FIT 0 + TruePCF + Vogel disc + RT)
 vec2 PointShadowOct(vec3 v) {
     vec3 n = v / (abs(v.x) + abs(v.y) + abs(v.z));
     vec2 sgn = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
@@ -470,7 +461,8 @@ vec2 PointShadowOct(vec3 v) {
 }
 
 float PointShadowAtlasTap(vec4 tile, vec3 v) {
-    return textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), tile.xy + PointShadowOct(v) * tile.z, 0.0).r;
+    vec2 uv = clamp(tile.xy + PointShadowOct(v) * tile.z, tile.xy, tile.xy + tile.z);
+    return textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), uv, 0.0).r;
 }
 
 vec4 PointShadowNear(vec4 stored, float lightW) {
@@ -492,35 +484,15 @@ float PointShadowAtlasBlocked(vec4 tile, vec3 v, float threshold, float nearK, f
     vec2 f = fract(p);
     vec2 b = (p - f + 0.5) / size;
     float t = 1.0 / size;
+    vec2 b0 = clamp(b, tile.xy, tile.xy + tile.z);
+    vec2 b1 = clamp(b + vec2(t), tile.xy, tile.xy + tile.z);
     vec4 s = vec4(
-        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), b, 0.0).r,
-        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), b + vec2(t, 0.0), 0.0).r,
-        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), b + vec2(0.0, t), 0.0).r,
-        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), b + vec2(t, t), 0.0).r);
+        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), b0, 0.0).r,
+        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), vec2(b1.x, b0.y), 0.0).r,
+        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), vec2(b0.x, b1.y), 0.0).r,
+        textureLod(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), b1, 0.0).r);
     vec4 blk = vec4(lessThanEqual(s, vec4(threshold))) * PointShadowKeep(s, nearK, lightW);
     return mix(mix(blk.x, blk.y, f.x), mix(blk.z, blk.w, f.x), f.y);
-}
-
-float PointShadowRing(vec4 tile, vec3 dir, float s, float threshold, float nearK, float lightW) {
-    vec4 a = vec4(
-        PointShadowAtlasTap(tile, dir + vec3( s, 0.0, 0.0)),
-        PointShadowAtlasTap(tile, dir + vec3(-s, 0.0, 0.0)),
-        PointShadowAtlasTap(tile, dir + vec3(0.0,  s, 0.0)),
-        PointShadowAtlasTap(tile, dir + vec3(0.0, -s, 0.0)));
-    vec4 b = vec4(
-        PointShadowAtlasTap(tile, dir + vec3(0.0, 0.0,  s)),
-        PointShadowAtlasTap(tile, dir + vec3(0.0, 0.0, -s)), 1.0, 1.0);
-    return dot(vec4(lessThanEqual(a, vec4(threshold))) * PointShadowKeep(a, nearK, lightW), vec4(1.0)) +
-           dot((vec4(lessThanEqual(b, vec4(threshold))) * PointShadowKeep(b, nearK, lightW)).xy, vec2(1.0));
-}
-
-float PointShadowEven4(vec4 tile, vec3 dir, float s, float threshold, float nearK, float lightW, int idx) {
-    vec4 v = vec4(
-        PointShadowAtlasTap(tile, dir + s * kPointShadowEven[idx].xyz),
-        PointShadowAtlasTap(tile, dir + s * kPointShadowEven[idx + 1].xyz),
-        PointShadowAtlasTap(tile, dir + s * kPointShadowEven[idx + 2].xyz),
-        PointShadowAtlasTap(tile, dir + s * kPointShadowEven[idx + 3].xyz));
-    return dot(vec4(lessThanEqual(v, vec4(threshold))) * PointShadowKeep(v, nearK, lightW), vec4(1.0));
 }
 
 float PointShadowTraced(float slot, vec3 worldPos) {
@@ -568,7 +540,7 @@ float PointShadowDone(float cubeLit, float rayLit, float fade) {
     return mix(1.0, l, cb.psParams.x * abs(fade));
 }
 
-float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 normal, float att, float rtSlot) {
+float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 normal, float att, float rtSlot, ivec2 px) {
     if (!(light.w > 0.0)) return 1.0;
     vec3 toPixel = worldPos - light.xyz;
     float len = length(toPixel);
@@ -589,7 +561,13 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
         if (!(tile.z > 0.0)) return PointShadowDone(1.0, rayLit, fade);
     }
 
-    vec3 p = toPixel + normal * (cb.psParams.z * len);
+    // Per-lamp tile scale: PointShadowForward::Publish divides spreads by max(ShadowCubeMapSize, NearCubeSize);
+    // near lamps (tile.z ~ 0.25) have NearCubeSize cubes, while far/pool lamps (tile.z <= 0.125) keep base cubes.
+    float tileScale = (cb.psDebug.x > 1.01 && tile.z < 0.18) ? cb.psDebug.x : 1.0;
+    vec3 Ldir = -toPixel / max(len, 1.0e-4);
+    float NdotL = clamp(dot(normal, Ldir), 0.0, 1.0);
+    float slopeBias = clamp(sqrt(max(1.0 - NdotL * NdotL, 0.0)), 0.25, 1.0);
+    vec3 p = toPixel + normal * (cb.psParams.z * tileScale * slopeBias * len);
     float d = length(p) * light.w;
     float threshold = d - cb.psParams.y * d;
     float nearK = cb.psDebug.y > 0.0 ? 1.0 / (cb.psDebug.y * light.w) : 1.0e18;
@@ -598,78 +576,64 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
     float lit;
     if (cb.psParams.w > 0.0) {
         float major = max(abs(dir.x), max(abs(dir.y), abs(dir.z)));
-        float s = cb.psParams.w * major;
+        float s = cb.psParams.w * major * tileScale;
         if (HasFlag(kFlagPsMag)) {
-            s = max(s, clamp(len * inversesqrt(max(dot(worldPos, worldPos), 1.0e-8)) * cb.psFocus.x + cb.psFocus.y, 0.0, 1.0) * cb.psFocus.z * major);
+            s = max(s, clamp(len * inversesqrt(max(dot(worldPos, worldPos), 1.0e-8)) * (cb.psFocus.x * tileScale) + cb.psFocus.y, 0.0, 1.0) * cb.psFocus.z * major * tileScale);
         }
+
+        // Orthonormal tangent frame around the light-to-pixel ray + static screen-space IGN rotation
+        vec3 dNorm = dir * inversesqrt(max(dot(dir, dir), 1.0e-12));
+        vec3 refAxis = abs(dNorm.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 tanU = normalize(cross(refAxis, dNorm));
+        vec3 tanV = cross(dNorm, tanU);
+        float ign = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))));
+        float baseAngle = ign * 6.2831853;
+        const float kGoldenAngle = 2.39996323;
+
         if (cb.psSoft.x + cb.psSoft.w > 0.0) {
-            float wide = max(cb.psSoft.w * major, s);
-            vec4 search = vec4(
-                PointShadowAtlasTap(tile, dir + wide * vec3( 1.0,  1.0,  1.0)),
-                PointShadowAtlasTap(tile, dir + wide * vec3(-1.0, -1.0,  1.0)),
-                PointShadowAtlasTap(tile, dir + wide * vec3( 1.0, -1.0, -1.0)),
-                PointShadowAtlasTap(tile, dir + wide * vec3(-1.0,  1.0, -1.0)));
+            float wide = max(cb.psSoft.w * major * tileScale, s);
+            float searchR = wide * 1.41421356;
+            float blockers = 0.0;
+            float blockerSum = 0.0;
             float centre = PointShadowAtlasTap(tile, dir);
-            vec4 isBlocker = vec4(lessThanEqual(search, vec4(threshold))) * vec4(greaterThan(search, vec4(0.0)));
-            float centreBlocker = (centre <= threshold && centre > 0.0) ? 1.0 : 0.0;
-            float blockers = dot(isBlocker, vec4(1.0)) + centreBlocker;
+            if (centre <= threshold && centre > 0.0) {
+                blockers += 1.0;
+                blockerSum += centre;
+            }
+            for (int i = 0; i < 8; i++) {
+                float r = sqrt((float(i) + 0.5) / 8.0) * searchR;
+                float ang = float(i) * kGoldenAngle + baseAngle;
+                vec3 tapDir = dir + (cos(ang) * tanU + sin(ang) * tanV) * r;
+                float b = PointShadowAtlasTap(tile, tapDir);
+                if (b <= threshold && b > 0.0) {
+                    blockers += 1.0;
+                    blockerSum += b;
+                }
+            }
             if (!(blockers > 0.0)) return PointShadowDone(1.0, rayLit, fade);
-            float blocker = (dot(search * isBlocker, vec4(1.0)) + centre * centreBlocker) / blockers;
+            float blocker = blockerSum / blockers;
             float t = 1.0 / max(blocker, 0.0001) - 1.0 / d;
             float sz = fade < 0.0 ? cb.psDebug.z : cb.psSoft.z;
             s = clamp(t * (sz * light.w * major + cb.psSoft.x * s * d), cb.psSoft.y * s, wide);
         }
 
-        vec4 blocked;
-        if (cb.psFocus.w > 0.0) {
-            blocked = vec4(
-                PointShadowAtlasBlocked(tile, dir + s * vec3( 1.0,  1.0,  1.0), threshold, nearK, light.w),
-                PointShadowAtlasBlocked(tile, dir + s * vec3(-1.0, -1.0,  1.0), threshold, nearK, light.w),
-                PointShadowAtlasBlocked(tile, dir + s * vec3( 1.0, -1.0, -1.0), threshold, nearK, light.w),
-                PointShadowAtlasBlocked(tile, dir + s * vec3(-1.0,  1.0, -1.0), threshold, nearK, light.w));
-        } else {
-            vec4 stored = vec4(
-                PointShadowAtlasTap(tile, dir + s * vec3( 1.0,  1.0,  1.0)),
-                PointShadowAtlasTap(tile, dir + s * vec3(-1.0, -1.0,  1.0)),
-                PointShadowAtlasTap(tile, dir + s * vec3( 1.0, -1.0, -1.0)),
-                PointShadowAtlasTap(tile, dir + s * vec3(-1.0,  1.0, -1.0)));
-            if (HasFlag(kFlagPsSmooth)) {
-                float invRamp = 1.0 / max(threshold - min(min(stored.x, stored.y), min(stored.z, stored.w)), 0.0001);
-                blocked = clamp((threshold - stored) * invRamp, 0.0, 1.0) * PointShadowKeep(stored, nearK, light.w);
+        int tapCount = (cb.psDebug.w > 2.5) ? 16 : ((cb.psDebug.w > 1.5) ? 12 : 8);
+        float filterR = s * 1.41421356;
+        float blockedSum = 0.0;
+        bool truePcf = cb.psFocus.w > 0.0;
+        for (int i = 0; i < tapCount; i++) {
+            float r = sqrt((float(i) + 0.5) / float(tapCount)) * filterR;
+            float ang = float(i) * kGoldenAngle + baseAngle + 0.5;
+            vec3 tapDir = dir + (cos(ang) * tanU + sin(ang) * tanV) * r;
+            if (truePcf) {
+                blockedSum += PointShadowAtlasBlocked(tile, tapDir, threshold, nearK, light.w);
             } else {
-                blocked = vec4(lessThanEqual(stored, vec4(threshold))) * PointShadowKeep(stored, nearK, light.w);
+                float stored = PointShadowAtlasTap(tile, tapDir);
+                float blk = (stored <= threshold) ? 1.0 : 0.0;
+                blockedSum += blk * PointShadowKeep(vec4(stored), nearK, light.w).x;
             }
         }
-
-        if (cb.psDebug.w > 1.5) {
-            if (HasFlag(kFlagPsEven)) {
-                float sum = dot(blocked, vec4(1.0)) + PointShadowEven4(tile, dir, s, threshold, nearK, light.w, 0);
-                float taps = 8.0;
-                if (cb.psDebug.w > 2.5) {
-                    sum += PointShadowEven4(tile, dir, s, threshold, nearK, light.w, 4) +
-                           PointShadowEven4(tile, dir, s, threshold, nearK, light.w, 8);
-                    taps = 16.0;
-                }
-                lit = 1.0 - sum / taps;
-            } else {
-                float sum = dot(blocked, vec4(1.0)) + PointShadowRing(tile, dir, s, threshold, nearK, light.w);
-                float taps = 10.0;
-                if (cb.psDebug.w > 2.5) {
-                    float h = 0.5 * s;
-                    vec4 inner = vec4(
-                        PointShadowAtlasTap(tile, dir + h * vec3( 1.0,  1.0,  1.0)),
-                        PointShadowAtlasTap(tile, dir + h * vec3(-1.0, -1.0,  1.0)),
-                        PointShadowAtlasTap(tile, dir + h * vec3( 1.0, -1.0, -1.0)),
-                        PointShadowAtlasTap(tile, dir + h * vec3(-1.0,  1.0, -1.0)));
-                    sum += dot(vec4(lessThanEqual(inner, vec4(threshold))) * PointShadowKeep(inner, nearK, light.w), vec4(1.0)) +
-                           PointShadowRing(tile, dir, h, threshold, nearK, light.w);
-                    taps = 20.0;
-                }
-                lit = 1.0 - sum / taps;
-            }
-        } else {
-            lit = 1.0 - 0.25 * dot(blocked, vec4(1.0));
-        }
+        lit = 1.0 - (blockedSum / float(tapCount));
     } else {
         float stored = PointShadowAtlasTap(tile, dir);
         float blk = (stored <= threshold && stored > 0.0) ? PointShadowNear(vec4(stored), light.w).x : 0.0;
@@ -678,7 +642,7 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
     return PointShadowDone(lit, rayLit, fade);
 }
 
-float DLShadow(int lampIdx, vec3 shadowPos, vec3 smoothFacingN, float att) {
+float DLShadow(int lampIdx, vec3 shadowPos, vec3 smoothFacingN, float att, ivec2 px) {
     const int tileRow = int(cb.dlTable.y + 0.5);
     const vec4 sTile = texelFetch(t_lampTable, ivec2(lampIdx * 2, tileRow), 0);
     float rtId = -1.0;
@@ -692,7 +656,7 @@ float DLShadow(int lampIdx, vec3 shadowPos, vec3 smoothFacingN, float att) {
     }
     if (sTile.z > 0.0 || (HasFlag(kFlagRtCompiled) && rtId >= 0.0)) {
         const vec4 sLight = texelFetch(t_lampTable, ivec2(lampIdx * 2 + 1, tileRow), 0);
-        return PointShadowCube(sTile, sLight, sTile.w, shadowPos, smoothFacingN, att, rtId);
+        return PointShadowCube(sTile, sLight, sTile.w, shadowPos, smoothFacingN, att, rtId, px);
     }
     return cb.dlGrid.w;
 }
@@ -866,7 +830,7 @@ void main() {
             const vec4 lp = texelFetch(t_lampTable, ivec2(lampIdx * 2, 0), 0);
             const vec3 lampCam = vec3(dot(vec4(lp.xyz, 1.0), cb.dlRows[0]), dot(vec4(lp.xyz, 1.0), cb.dlRows[1]), dot(vec4(lp.xyz, 1.0), cb.dlRows[2]));
             const float att = lp.w > 0.0 ? vanillaAtt(lampCam - shadowPos, lp.w) : 0.0;
-            const float sh = att > 0.0 ? DLShadow(lampIdx, shadowPos, smoothFacingN, att) : 0.0;
+            const float sh = att > 0.0 ? DLShadow(lampIdx, shadowPos, smoothFacingN, att, px) : 0.0;
             if (k == 0) dbg8.r = sh; else if (k == 1) dbg8.g = sh; else dbg8.b = sh;
         }
         const vec4 dst = imageLoad(i_scene, px);
@@ -905,7 +869,7 @@ void main() {
             if ((isLand || !canBacklight) && !(dot(N, L) > 0.0)) continue;
         }
 
-        const float sh = cb.dlDebug.y > 0.5 ? DLShadow(lampIdx, shadowPos, smoothFacingN, att) : 1.0;
+        const float sh = cb.dlDebug.y > 0.5 ? DLShadow(lampIdx, shadowPos, smoothFacingN, att, px) : 1.0;
         if (!(sh > 0.0)) continue;
 
         const vec3 color = texelFetch(t_lampTable, ivec2(lampIdx * 2 + 1, 0), 0).rgb;

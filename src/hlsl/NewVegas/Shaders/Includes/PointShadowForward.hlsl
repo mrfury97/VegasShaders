@@ -224,7 +224,8 @@ float2 PointShadowOct(float3 v) {
 }
 // One tap: what the light's cube map would hold in direction v, from its atlas tile.
 float PointShadowAtlasTap(float4 tile, float3 v) {
-    return tex2Dlod(NVR_PointShadowAtlas, float4(tile.xy + PointShadowOct(v) * tile.z, 0.0f, 0.0f)).r;
+    float2 uv = tile.xy + saturate(PointShadowOct(v)) * tile.z;
+    return tex2Dlod(NVR_PointShadowAtlas, float4(uv, 0.0f, 0.0f)).r;
 }
 #define PS_CUBE_T float4
 #define PS_TAP(cube, v) PointShadowAtlasTap(cube, v)
@@ -316,9 +317,11 @@ float PointShadowAtlasBlocked(float4 tile, float3 v, float threshold, float near
     float2 f = frac(p);
     float2 b = (p - f + 0.5f) / size;
     float t = 1.0f / size;
+    float2 b0 = clamp(b, tile.xy, tile.xy + tile.z);
+    float2 b1 = clamp(b + t, tile.xy, tile.xy + tile.z);
     // texel centres: the linear sampler returns each texel's own value there
-    float4 s = float4(tex2Dlod(NVR_PointShadowAtlas, float4(b, 0.0f, 0.0f)).r, tex2Dlod(NVR_PointShadowAtlas, float4(b + float2(t, 0.0f), 0.0f, 0.0f)).r,
-                      tex2Dlod(NVR_PointShadowAtlas, float4(b + float2(0.0f, t), 0.0f, 0.0f)).r, tex2Dlod(NVR_PointShadowAtlas, float4(b + t, 0.0f, 0.0f)).r);
+    float4 s = float4(tex2Dlod(NVR_PointShadowAtlas, float4(b0, 0.0f, 0.0f)).r, tex2Dlod(NVR_PointShadowAtlas, float4(b1.x, b0.y, 0.0f, 0.0f)).r,
+                      tex2Dlod(NVR_PointShadowAtlas, float4(b0.x, b1.y, 0.0f, 0.0f)).r, tex2Dlod(NVR_PointShadowAtlas, float4(b1, 0.0f, 0.0f)).r);
 #if POINT_SHADOW_MAG
     float4 blocked = (float4)(s <= threshold) * PointShadowKeep(s, nearK, lightW);
 #else

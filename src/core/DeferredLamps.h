@@ -667,6 +667,11 @@ namespace DeferredLamps {
 
 		memcpy(cb.psParams, PointShadowForward::Params, 16);
 		if (!Shadows) cb.psParams[0] = 0.0f;
+		{
+			const float nearCube = (float)TheShaderManager->Effects.ShadowsExteriors->NearCubeSize;
+			const float baseCube = (float)(std::max)(TheShaderManager->Effects.ShadowsExteriors->Settings.Interiors.ShadowCubeMapSize, 1);
+			cb.psDebug[0] = (nearCube > baseCube) ? (nearCube / baseCube) : 1.0f;
+		}
 		cb.psDebug[1] = PointShadowForward::NearFade;
 		cb.psDebug[2] = PointShadowForward::InvisibleSize;
 		cb.psDebug[3] = PointShadowForward::Quality;

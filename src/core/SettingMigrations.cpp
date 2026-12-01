@@ -925,6 +925,13 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 		toTrue("Shaders.Reflections.Main", "WaterReflect");
 		toTrue("Shaders.Reflections.Main", "WaterSkipPlanar");
 	}
+	// 116 (2026-12-02 interior shadow quality upgrades): higher-res near lamp cubes, crisp contact floor + physical lamp penumbra.
+	if (version < 116) {
+		replace("Shaders.ShadowsInteriors.Atlas", "NearCubeSize", 0, 1024, true);
+		replace("Shaders.ShadowsInteriors.Forward", "Softness", 0.4, 0.35, false);
+		replace("Shaders.ShadowsInteriors.Forward", "LampSize", 0.0, 3.5, false);
+		replace("Shaders.ShadowsInteriors.Forward", "MaxSoftness", 8.0, 6.0, false);
+	}
 	if (!changed.empty())
 		Logger::Log("UNOFFICIAL settings: old defaults saved by an earlier build moved to the new defaults: %s. "
 			"Change them in the menu and press Save if you want the old values back.", changed.c_str());
