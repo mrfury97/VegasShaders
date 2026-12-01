@@ -477,7 +477,7 @@ static const char* InactiveReason(const char* section, const char* key) {
 		return "Only used with MaterialAware 1.";
 	if (sec == "Shaders.Reflections.Main" && is({ "WaterSkipPlanar" }) && NumericSetting(section, "WaterReflect") == 0.0f)
 		return "Only used with Unified water reflections (WaterReflect) on.";
-	if (sec == "Shaders.Reflections.RT" && is({ "WaterPlanarRefresh", "WaterRoughness" }) &&
+	if (sec == "Shaders.Reflections.RT" && is({ "WaterRoughness" }) &&
 		NumericSetting("Shaders.Reflections.Main", "WaterReflect") == 0.0f && NumericSetting(section, "Water") == 0.0f)
 		return "Only used with Unified water reflections on.";
 	// UNOFFICIAL 2026-10-21 cloth indoors (core/ClothWind.h BeginFrame): the indoor set is read only while its switch is on; indoors
@@ -612,7 +612,7 @@ static bool RainWetnessLinked(const std::string& shader) {
 static bool UnifiedReflectionsHides(const std::string& section, const std::string& key) {
 	const bool listed = (section == "Main.Main.Quality" && (key == "DeferredReflections" || key == "DeferredBumpedNormals")) ||
 		(section == "Shaders.Reflections.Main" && (key == "MaterialAware" || key == "MaterialBufferRoughness" || key == "DampTrace" || key == "ForwardWetFilm")) ||
-		(section == "Shaders.Reflections.RT" && (key == "Water" || key == "WaterSkipPlanar")) ||
+		(section == "Shaders.Reflections.RT" && (key == "Water" || key == "WaterSkipPlanar" || key == "WaterPlanarRefresh")) ||
 		(section == "Shaders.WetnessEffects.Reflections");
 	return listed && TheSettingManager->GetSettingI("Main.Main.Quality", "UnifiedReflections") != 0;
 }
@@ -1452,7 +1452,7 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.Reflections.Main", "ProbeStrength", "Ambient reflection probes", nullptr, "Cheap probe-only reflections (live 3D cube + light grid + sky, zero ray marching) on metals and rough-to-satin surfaces, replacing duplicate forward IBL." },
 	{ "Shaders.Reflections.Main", "BumpStrength", "Surface bump in reflections", nullptr, "How strongly normal maps bend reflections (above the DXT flat-normal tilt floor). 0 keeps reflections smooth." },
 	{ "Shaders.Reflections.Main", "WaterReflect", "Unified water reflections", nullptr, "Lakes and rivers reflect through the unified SSR + 3D world cubemap pass (with RT when enabled), bent by water waves." },
-	{ "Shaders.Reflections.Main", "WaterSkipPlanar", "Skip game planar water pass", nullptr, "Skips the game's extra planar water reflection camera (~0.7 ms CPU) while unified water reflections are active, refreshing only for water depth maps." },
+	{ "Shaders.Reflections.Main", "WaterSkipPlanar", "Skip game planar water pass", nullptr, "Skips only the game's planar water reflection camera passes (~0.7 ms CPU) while keeping water depth & shorelines updated every frame." },
 	{ "Shaders.Reflections.Main", "DrawDistance", "Reflection distance", nullptr, "How far away surfaces still reflect." },
 	{ "Shaders.Reflections.Main", nullptr, "Quality",
 		"Probes: Steps=0 TraceAllSurfaces=false | Low: Steps=12 TraceAllSurfaces=false | Medium: Steps=24 TraceAllSurfaces=true | High: Steps=40 TraceAllSurfaces=true",

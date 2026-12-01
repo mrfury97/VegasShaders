@@ -4883,9 +4883,16 @@ Fixed the opaque mercury-puddle look, zenith starburst streaks, 90-degree 3D cub
     `UnifiedReflections`; hid duplicate `Shaders.Reflections.RT` `Water` / `WaterSkipPlanar` switches; added grey-out guards for `WaterSkipPlanar`
     and `RT.WaterPlanarRefresh` / `WaterRoughness` when `WaterReflect` is off; added plain label/tooltip for `Shaders.Puddles.Main` `Mirror` and
     clarified the `Look` / `Mirror` tooltips.
+  - **Surgical planar reflection skip (`Base.h`, `Hooks.cpp`, `Render.cpp`):** `Hooks::RenderReflections` (`0x004E1BC0`) is
+    `TESWaterSystem::UpdateWaterSystem`, which also updates `EyePos`, wading ripples, and the screen-space water `DepthMap`
+    (`MTSetupSelectiveDepthTexture` + `SetupDepth`/`FinishDepth`). Skipping `0x004E1BC0` every 7/8 frames via `WaterPlanarRefresh` froze `DepthMap`
+    so the shoreline fade (`getShoreFade`) slid across the screen with the camera. Letting `0x004E1BC0` run every frame while surgically skipping
+    only the 6 planar reflection sub-functions inside `TESWaterSystem::UpdatePlaceableWater` (`0x004EAA00`/`0x004EB540`, `0x004EAF80`/`0x004EBBE0`,
+    `0x004E9D40`/`0x004EB220`, decrementing `TESWaterSystem::iAccumulationCount` in the 3 `MTSetup*` hooks to keep MT thread stage indices contiguous)
+    keeps `DepthMap` live every frame while still skipping all planar reflection camera renders. `RT.WaterPlanarRefresh` is hidden in the unified menu.
 - **Bench proof (2026-12-01, Slot A, `log_gate.py` GATE: PASS):** `v-puddle1` grazing + 78-deg top-down (`20261201-095513-slotA`),
-  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` Lake Mead + Hoover Dam (`20261201-104645-slotA`, 13 vs 16), `v-water2`
-  flooded houses (`20261201-104750-slotA`, 13 vs 16), and `v-water3` Camp Golf pond with default `WaterReflect`/`WaterSkipPlanar` ON + weather
+  `v-strip-night` rain (`20261201-100349-slotA`, 16 vs 16), `v-water1` Lake Mead + Hoover Dam (`20261201-104645-slotA`, 13 vs 16; + camera-pan test),
+  `v-water2` flooded houses (`20261201-104750-slotA`, 13 vs 16), and `v-water3` Camp Golf pond with default `WaterReflect`/`WaterSkipPlanar` ON + weather
   transition (`20261201-113602-slotA`, 14 vs 16, zero `y=0.78` cutoff).
 
 ### Leaning, narrower mirror images: the normal maps' DXT offset (2026-11-27, refl-projection-fix)

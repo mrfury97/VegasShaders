@@ -6067,6 +6067,53 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 
 using RenderReflectionsMethod = void(__thiscall*)(WaterManager*, NiCamera*, ShadowSceneNode*);
 RenderReflectionsMethod RenderReflections = reinterpret_cast<RenderReflectionsMethod>(Hooks::RenderReflections);
+
+bool gWaterPlanarSkipHooksOk = false;
+static bool gSkipWaterPlanarThisFrame = false;
+
+WaterMTSetupWorldReflFn WaterMTSetupWorldRefl = reinterpret_cast<WaterMTSetupWorldReflFn>(Hooks::WaterMTSetupWorldRefl);
+WaterMTRenderWorldReflFn WaterMTRenderWorldRefl = reinterpret_cast<WaterMTRenderWorldReflFn>(Hooks::WaterMTRenderWorldRefl);
+WaterMTSetupSkyReflFn WaterMTSetupSkyRefl = reinterpret_cast<WaterMTSetupSkyReflFn>(Hooks::WaterMTSetupSkyRefl);
+WaterMTRenderSkyReflFn WaterMTRenderSkyRefl = reinterpret_cast<WaterMTRenderSkyReflFn>(Hooks::WaterMTRenderSkyRefl);
+WaterMTSetupSelectiveReflFn WaterMTSetupSelectiveRefl = reinterpret_cast<WaterMTSetupSelectiveReflFn>(Hooks::WaterMTSetupSelectiveRefl);
+WaterMTRenderSelectiveReflFn WaterMTRenderSelectiveRefl = reinterpret_cast<WaterMTRenderSelectiveReflFn>(Hooks::WaterMTRenderSelectiveRefl);
+
+static void SkipWaterAccumSlot(WaterManager* This) {
+	// UpdatePlaceableWater increments TESWaterSystem::iAccumulationCount (+0x00) just before calling each MTSetup*ReflectionTexture,
+	// and WaitOnThreadStage spins until every stage up to that count completes. Decrementing keeps MT stage numbers contiguous.
+	if (This && *reinterpret_cast<int*>(This) > 0) --(*reinterpret_cast<int*>(This));
+	static bool logged = false;
+	if (!logged) {
+		logged = true;
+		Logger::Log("UNOFFICIAL Reflections: unified/RT water: skipping planar water reflection camera sub-passes (DepthMap & wading stay live every frame).");
+	}
+}
+
+void __fastcall WaterMTSetupWorldReflHook(WaterManager* This, UInt32 edx, NiCamera* apCamera) {
+	if (gSkipWaterPlanarThisFrame) { SkipWaterAccumSlot(This); return; }
+	WaterMTSetupWorldRefl(This, apCamera);
+}
+void __fastcall WaterMTRenderWorldReflHook(WaterManager* This, UInt32 edx) {
+	if (gSkipWaterPlanarThisFrame) return;
+	WaterMTRenderWorldRefl(This);
+}
+void __fastcall WaterMTSetupSkyReflHook(WaterManager* This, UInt32 edx, NiCamera* apCamera) {
+	if (gSkipWaterPlanarThisFrame) { SkipWaterAccumSlot(This); return; }
+	WaterMTSetupSkyRefl(This, apCamera);
+}
+void __fastcall WaterMTRenderSkyReflHook(WaterManager* This, UInt32 edx) {
+	if (gSkipWaterPlanarThisFrame) return;
+	WaterMTRenderSkyRefl(This);
+}
+void __fastcall WaterMTSetupSelectiveReflHook(WaterManager* This, UInt32 edx, NiCamera* apCamera, void* apWaterGroup, bool abLOD) {
+	if (gSkipWaterPlanarThisFrame) { SkipWaterAccumSlot(This); return; }
+	WaterMTSetupSelectiveRefl(This, apCamera, apWaterGroup, abLOD);
+}
+void __fastcall WaterMTRenderSelectiveReflHook(WaterManager* This, UInt32 edx, void* apWaterGroup) {
+	if (gSkipWaterPlanarThisFrame) return;
+	WaterMTRenderSelectiveRefl(This, apWaterGroup);
+}
+
 void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* Camera, ShadowSceneNode* SceneNode) {
 	SessionLog::StageScope stage("the water reflection");
 	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] Water: the game's reflection renders in a frame a scope's picture was drawn for, and
@@ -6076,27 +6123,19 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		if ((const void*)Camera == ScopeCamera::LastCamera) ScopeCamera::ReflectionCallsExtra++;
 	}
 	ReflectionProbe::HookCamera = Camera;
-	// UNOFFICIAL 2026-10-31 RT water ([Shaders.Reflections.RT] WaterSkipPlanar): the water shaders read the RT reflection this frame,
-	// not the planar map, so the planar pass is not drawn (ReflectionsEffect::UpdateWaterConstants decides, once a frame).
-	// (2026-11-05 rtfull-lake3) but not on every frame: the pass also draws maps the water shaders read besides the reflection (the
-	// water's depth: its see-through depth and shore), and skipped from the first frame after a load they were never drawn: streaky,
-	// see-through water with the lake floor showing (og-lake). Drawn on every WaterPlanarRefresh-th frame (and the first), else skipped.
-	if (ReflectionsEffect* reflections = TheShaderManager->Effects.Reflections) {
-		if (reflections->WaterSkipsPlanar()) {
-			static UInt32 lastDrawn = 0, refreshFrame = 0xFFFFFFFFu;
-			static int refresh = 8;
-			const UInt32 frame = TheFrameRateManager->FrameNumber;
-			if (refreshFrame != frame) { refreshFrame = frame; refresh = TheSettingManager->GetSettingI("Shaders.Reflections.RT", "WaterPlanarRefresh"); }
-			if (refresh <= 0 || frame - lastDrawn < (UInt32)refresh) {
-				static bool logged = false;
-				if (!logged) { logged = true; Logger::Log("UNOFFICIAL Reflections: unified/RT water: the planar water reflection pass is skipped while Reflections holds the water (drawn every %d frames for the water's other maps).", refresh); }
-				return;
-			}
-			lastDrawn = frame;
-		}
-	}
+	// UNOFFICIAL 2026-12-01 surgical planar skip: TESWaterSystem::UpdateWaterSystem (0x004E1BC0) updates EyePos, wading ripples,
+	// and the screen-space DepthMap every frame. Skipping 0x004E1BC0 froze DepthMap and made the shoreline slide with the camera.
+	// When WaterSkipsPlanar() is true and our 6 planar sub-pass hooks attached, let 0x004E1BC0 run every frame and skip only the
+	// planar reflection camera setup/render sub-passes inside UpdatePlaceableWater.
+	ReflectionsEffect* reflections = TheShaderManager->Effects.Reflections;
+	const bool skipPlanar = gWaterPlanarSkipHooksOk && reflections && reflections->WaterSkipsPlanar();
+	struct PlanarSkipGuard {
+		explicit PlanarSkipGuard(bool on) { gSkipWaterPlanarThisFrame = on; }
+		~PlanarSkipGuard() { gSkipWaterPlanarThisFrame = false; }
+	} planarSkipGuard(skipPlanar);
+
 	if (!TheSettingManager->SettingsMain.Main.ForceReflections) {
-		// Hooked for profiling in this mode: the game's reflection pass, unchanged unless CheapReflections is on.
+		// Hooked for profiling in this mode: the game's water update pass, unchanged unless CheapReflections is on.
 		static GpuTimer reflectionsTimer("Water reflections (game)");
 		static CpuTimer reflectionsCpuTimer("Water reflections (CPU)");
 		CpuProfileScope cpu(reflectionsCpuTimer);
@@ -6106,7 +6145,9 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		ShaderSplit::BeginContext(ShaderSplit::Reflections);
 		RenderReflections(This, Camera, SceneNode);
 		ShaderSplit::EndContext();
-		if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds) clouds->EndReflectionPass(TheRenderManager->device);	// UNOFFICIAL
+		if (!skipPlanar) {
+			if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds) clouds->EndReflectionPass(TheRenderManager->device);	// UNOFFICIAL
+		}
 		return;
 	}
 	
@@ -6130,7 +6171,9 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		ShaderSplit::BeginContext(ShaderSplit::Reflections);
 		RenderReflections(This, Camera, SceneNode);
 		ShaderSplit::EndContext();
-		if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds) clouds->EndReflectionPass(TheRenderManager->device);	// UNOFFICIAL
+		if (!skipPlanar) {
+			if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds) clouds->EndReflectionPass(TheRenderManager->device);	// UNOFFICIAL
+		}
 	}
 	shadowParams->x = savedShadow;
 	parallaxParams->x = savedParallax;

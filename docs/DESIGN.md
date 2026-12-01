@@ -984,8 +984,10 @@ Built on branch `unified-reflections` and merged to `main` (details in `docs/EFF
   default `Puddles.Main.Mirror = 0.0` with grazing-angle boost, Beer-Lambert depth absorption, feathered `FilmStandingShare`, ambient wind micro-ripples).
   Completed unified water reflections (self-water SSR rejection inside march & refinement loops, 32,000-unit/36-step march, `Water.hlsl` shoreline/edge
   fixes, interior autowater `WATER008`/`WATER025`, single `WaterReflect` + `WaterSkipPlanar` switches driving both SSR+cube and RT water, duplicate
-  `RT.Water`/`RT.WaterSkipPlanar` hidden in ImGui, `MaterialReflect`/`MaterialMaxRoughness` no longer greyed out without `_rmaos`). Shipped ON by
-  default (`WaterReflect = true`, `WaterSkipPlanar = true`, migration step 115, skipping the ~0.66-0.84 ms CPU planar pass).
+  `RT.Water`/`RT.WaterSkipPlanar`/`RT.WaterPlanarRefresh` hidden in ImGui, `MaterialReflect`/`MaterialMaxRoughness` no longer greyed out without `_rmaos`).
+  Fixed the moving-shoreline bug in `Render.cpp`/`Hooks.cpp`: `Hooks::RenderReflections` (`0x004E1BC0`, `TESWaterSystem::UpdateWaterSystem`) runs every
+  frame so `DepthMap` stays live, while 6 surgical hooks skip only the planar reflection camera setup/render passes inside `UpdatePlaceableWater`.
+  Shipped ON by default (`WaterReflect = true`, `WaterSkipPlanar = true`, migration step 115, skipping the ~0.66-0.84 ms CPU planar pass).
   Bench-verified across `v-puddle1`, `v-strip-night`, `v-water1`, `v-water2`, and `v-water3` (`log_gate.py` GATE: PASS on every run).
 - **Still open (Step 5, optional):** moving Reflections before blended transparents.
 
