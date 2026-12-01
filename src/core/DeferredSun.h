@@ -63,9 +63,10 @@ namespace DeferredSun {
 	// smooth pixels. (2026-11-27 upstream 1.1.5 merge: that gate was z; it moved to D3D9 c21 DS_SheenGate.x / compute flag bit 23, so z / w
 	// carry upstream's coat.)
 	inline void FillSheenConst(bool isVm, bool filmLive, float out[4], bool& puddleGate) {
+		(void)isVm;	// (2026-12-01 pbr-sunsheen) 1st-person gear also gets EON rough diffuse + cloth/dust Charlie sheen
 		const ShaderManager* const sm = TheShaderManager;
-		float on = (!isVm && sm && sm->GameState.isExterior && sm->GameState.dayLight > 0.35f && SunSheen > 0.0f)
-			? SunSheen * SmoothStep01(0.35f, 0.65f, sm->GameState.dayLight) : 0.0f;
+		float on = (sm && sm->GameState.isExterior && sm->GameState.dayLight > 0.02f && SunSheen > 0.0f)
+			? SunSheen * SmoothStep01(0.02f, 0.15f, sm->GameState.dayLight) : 0.0f;
 		if (on > 0.0f) on *= 1.0f - RainState::Factor();
 		puddleGate = false;
 		if (on > 0.0f && !filmLive) {

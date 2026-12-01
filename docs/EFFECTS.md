@@ -5756,6 +5756,22 @@ Ported by hand from upstream 1.1.5-test4 (only this term; its MaterialSSS, RealS
   (`SUN_CROSSFADE_PASS`, on by default) ran out of temp registers (X4505).
 - Cost (offline, `template_compile`, ps_3_0 slots): the sun record 2206 -> 2358, with the film 2270 -> 2453, the sun-fade record 3364 ->
   3512 (with the film 3434 -> 3613); all flow 0 (no X4505). Frame time not measured.
+- **Physically based rework (2026-12-01, `pbr-sunsheen`):** Replaced `EvalSunSheen`'s additive GGX-without-visibility glaze, uncompensated
+  `orenLift` (+34-79% diffuse), and `+0.12` chalky black-level floor with `ApplySunSheen` in both `Compute/DeferredSun.comp` and
+  `Shaders/DeferredSun.hlsl`:
+  1. **EON (Energy-Preserving Oren-Nayar, 2024):** Single-scatter + Kulla-Conty multi-scatter (`albedo^2`) rough diffuse delta scaled continuously
+     by real G-buffer roughness `r` (`rEon = clamp(r * min(strength, 1.0), 0, 1)`), strictly passing the white furnace test (`<= 1.0`) with zero
+     chalky washout on dark surfaces.
+  2. **Charlie NDF + Ashikhmin/Neubelt Visibility grazing sheen (`KHR_materials_sheen` / UE5 Fuzz):** Material-classed to `model == 3` cloth fibers
+     (`0.42 * smoothstep(0.20, 0.55, r)`) and dry rough terrain/matte world mineral dust (`0.20 * r^2 * smoothstep(0.35, 0.75, r)`), tinted
+     proportionally to albedo, with energy-conserving base attenuation (`1 - max3(sheenColor) * max(E_V, E_L)`), gated off on metal, rain, wet
+     film, and puddles.
+  3. **MaterialSSS dedup & golden-hour / 1st-person support:** Scales out overlapping legacy `MaterialSSS` rough-diffuse (`0.20 * r^2`) and cloth
+     rim terms proportionally while `SunSheen` is active (`1 - clamp(SunSheen, 0, 1) * filmSheenKeep`); `DeferredSun.h FillSheenConst` removes
+     the `!isVm` skip and lowers `dayLight` gate to `0.02..0.15` so sunrise/sunset raking light and 1st-person gear receive EON + Charlie sheen.
+  4. **Offline & bench verified (`2026-12-01`):** `template_compile` on `DeferredSun.hlsl` across base (`1631`), `DS_WET_FILM+FD_FOLIAGE` (`1821`),
+     and `SUN_CROSSFADE` (`2274`) — zero `X4505`; `DeferredSun.spv` passed `spirv-val`; Slot A `v-sunsheen` (`20261201-214441-slotA`, `GATE: PASS`
+     vs `20261201-200903-slotA` 14 vs 14) + `v-puddle1` (`20261201-214554-slotA`, `wet-off` `94.11` vs `wet-on09` `94.12` luma, zero wet/puddle bleed).
 
 ### 12. Screen-Space Shadows (Bottled Shaders port, deferred sun, 2026-11-26)
 

@@ -2540,8 +2540,8 @@ static void RenderUnderDevelopmentPage() {
 		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "RealSunPath", false, "Physical sun arc");
 		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunNoonElevation", false, "Solar noon elevation (deg)");
 		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunAzimuthOffset", false, "Compass azimuth offset (deg)");
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunSheen", false, "Sunlight micro-rough sheen");
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunSheenRoughness", false, "Sun sheen lobe width");
+		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunSheen", false, "Rough diffuse & sheen (EON + Charlie)");
+		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunSheenRoughness", false, "Sheen micro-fiber width");
 	}
 }
 

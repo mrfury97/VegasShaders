@@ -212,30 +212,66 @@ vec3 GetSunLightingModel(float specular, vec3 toSun, vec3 radiance, vec3 toEye, 
     return (1.0 - metal) * graded * (shades(normalize(N), normalize(toSun)) * scaled);
 }
 
-// UNOFFICIAL 2026-11-26 SunSheen (ported by hand from upstream 1.1.5-test4): Shaders/DeferredSun.hlsl EvalSunSheen, keep in step.
-vec3 EvalSunSheen(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 sunColor, float r, float metal, float isSpecular, float strength, float rSheen) {
+// UNOFFICIAL 2026-12-01 pbr-sunsheen: EON (Energy-Preserving Oren-Nayar, 2024) rough diffuse + Charlie/Neubelt grazing sheen
+// (Shaders/DeferredSun.hlsl ApplySunSheen, keep in step). Strictly energy-conserving, preserves black levels, scales with real roughness.
+float EonG(float mu) {
+    return (1.0 - mu) * (0.286945 + (-0.018752 - 0.198366 * mu) * mu);
+}
+vec3 EvalEONDiffuse(vec3 albedo, float NdotV, float NdotL, float LdotV, float r) {
+    if (r <= 1.0e-4) return albedo;
+    const float AF = 1.0 / (1.0 + 0.2877934 * r);
+    const float s = LdotV - NdotL * NdotV;
+    const float t = s > 0.0 ? max(max(NdotL, NdotV), 1.0e-4) : 1.0;
+    const vec3 f_ss = albedo * (AF * (1.0 + r * (s / t)));
+    const float Eo = AF * (1.0 + r * EonG(NdotV));
+    const float Ei = AF * (1.0 + r * EonG(NdotL));
+    const float Eavg = AF * (1.0 + 0.072488 * r);
+    const vec3 rho_ms = (albedo * albedo * Eavg) / max(vec3(1.0) - albedo * (1.0 - Eavg), vec3(1.0e-4));
+    const vec3 f_ms = rho_ms * (max(1.0 - Eo, 0.0) * max(1.0 - Ei, 0.0) / max(1.0 - Eavg, 1.0e-4));
+    return f_ss + f_ms;
+}
+float CharlieAlbedo(float NdotV, float alpha) {
+    return clamp(mix(0.65, 0.54, alpha) * pow(max(1.0 - NdotV, 1.0e-5), mix(2.2, 1.15, alpha)) + mix(0.02, 0.14, alpha), 0.0, 0.95);
+}
+void ApplySunSheen(inout vec3 light, vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 sunColor, float r, float metal, float model, float strength, float rSheen, float dryKeep) {
     const float dry = clamp(1.0 - metal, 0.0, 1.0);
     const float NdotL = clamp(dot(N, L), 0.0, 1.0);
-    if (strength <= 0.0001 || dry <= 0.001 || NdotL <= 1.0e-4) return vec3(0.0);
+    if (strength <= 0.0001 || dry <= 0.001 || NdotL <= 1.0e-4) return;
     const float NdotV = clamp(dot(N, V), 0.0, 1.0);
-    const vec3 H = normalize(V + L);
+    const float LdotV = clamp(dot(L, V), -1.0, 1.0);
+    const vec3 hSum = V + L;
+    const float hLen2 = dot(hSum, hSum);
+    const vec3 H = hLen2 > 1.0e-6 ? hSum * inversesqrt(hLen2) : N;
     const float NdotH = clamp(dot(N, H), 0.0, 1.0);
-    const float roughW = isSpecular > 0.5 ? smoothstep(0.18, 0.50, r) : 1.0;
-    const float a = rSheen * rSheen;
-    const float a2 = a * a;
-    const float dDenom = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    const float broadD = a2 / max(3.14159265 * dDenom * dDenom, 1.0e-4);
-    const float fGraz = pow(1.0 - NdotV, 3.0);
-    const float fSheen = 0.04 + 0.14 * fGraz;
-    const vec3 glaze = sunColor * (broadD * fSheen * NdotL * 0.65);
-    const float litGate = smoothstep(0.0, 0.22, NdotL);
-    const float graze = pow(1.0 - NdotV, 2.5);
-    const float retro = 0.5 + 0.5 * clamp(dot(V, L), 0.0, 1.0);
-    const float orenLift = (0.28 * NdotL + 0.38 * graze * litGate) * (0.75 + 0.45 * retro);
+    const float LdotH = clamp(dot(L, H), 0.0, 1.0);
+
+    // 1. EON rough diffuse delta over Lambertian (clamped at rEon <= r so white furnace <= 1.0 at all strengths)
+    const float rEon = clamp(r * min(strength, 1.0), 0.0, 1.0);
+    const vec3 eonDiff = EvalEONDiffuse(albedo, NdotV, NdotL, LdotV, rEon);
+    const float f0Approx = 0.04 + 0.96 * pow(max(1.0 - LdotH, 1.0e-5), 5.0) * (1.0 - r * dry);
+    light = max(light + (eonDiff - albedo) * ((1.0 - f0Approx) * dry * NdotL) * sunColor, vec3(0.0));
+
+    // 2. Charlie NDF + Neubelt visibility grazing sheen (material-classed, energy-conserving base scale, wet-gated)
+    if (dryKeep <= 0.001) return;
+    const bool isCloth = abs(model - 3.0) < 0.5;
+    const float clothMask = isCloth ? smoothstep(0.20, 0.55, r) : 0.0;
+    const float dustMask = !isCloth ? (r * r * smoothstep(0.35, 0.75, r)) : 0.0;
+    const float sheenWeight = dry * strength * dryKeep * (isCloth ? 0.42 * clothMask : 0.20 * dustMask);
+    if (sheenWeight <= 1.0e-4) return;
+
     const float albLuma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-    const vec3 sheenTint = mix(albedo, vec3(albLuma * 0.70 + 0.30), 0.40);
-    const vec3 dustSheen = sunColor * sheenTint * orenLift;
-    return (glaze + dustSheen) * (strength * dry * roughW);
+    const vec3 sheenTint = mix(albedo, vec3(albLuma), 0.35);
+    const vec3 sheenColor = clamp(sheenTint * sheenWeight, vec3(0.0), vec3(0.85));
+
+    const float alpha = clamp(rSheen * rSheen, 0.08, 1.0);
+    const float invA = 1.0 / alpha;
+    const float sin2H = clamp(1.0 - NdotH * NdotH, 1.0e-4, 1.0);
+    const float D = (2.0 + invA) * pow(sin2H, 0.5 * invA) * 0.5;
+    const float Vis = 0.25 / max(NdotL + NdotV - NdotL * NdotV, 1.0e-4);
+    const float eSheen = max(CharlieAlbedo(NdotV, alpha), CharlieAlbedo(NdotL, alpha));
+    const float maxSheen = max(sheenColor.r, max(sheenColor.g, sheenColor.b));
+    const float baseScale = 1.0 - clamp(maxSheen * eSheen, 0.0, 0.65);
+    light = max(light * baseScale + sheenColor * (D * Vis * NdotL) * sunColor, vec3(0.0));
 }
 
 // UNOFFICIAL 2026-11-27 sunsheen-fade (DS_WET_FILM): Includes/Wetness.hlsl WetSpecular, the water film's highlight from one light (GGX, F0
@@ -993,17 +1029,15 @@ void main() {
             light = albedo.rgb * hueF * FoliageSunWeightOf(m.b) + (grassF ? hueF * FoliageHighlightOf(FDFoliageHighlightEnc(m.g)) : vec3(0.0));
         } else if (land) {
             light = LandSun(Lland, sunLand, V, N, albedo.rgb, r);
-            // (2026-11-26 SunSheen) as DeferredSun.hlsl: the weather's wetness in dsSheen.x, the standing-water gate (kFlagSheenPuddleGate: the
-            // land's smooth pixels, only without a live film) and (2026-11-27 sunsheen-fade) the film's gloss are the wet gates here
             if (cb.dsSheen.x > 0.0001) {
                 const float sheenKeep = (HasFlag(kFlagSheenPuddleGate) ? smoothstep(0.08, 0.25, r) : 1.0) * filmSheenKeep;
-                light += sheenKeep * EvalSunSheen(N, V, Lland, albedo.rgb, sunLand * (cb.terrainExtraData.x != 0.0 ? LinScale(cb.terrainData.z) : 1.0), r, clamp(cb.terrainData.x, 0.0, 1.0), 0.0, cb.dsSheen.x, cb.dsSheen.y);
+                ApplySunSheen(light, N, V, Lland, albedo.rgb, sunLand * (cb.terrainExtraData.x != 0.0 ? LinScale(cb.terrainData.z) : 1.0), r, clamp(cb.terrainData.x, 0.0, 1.0), 4.0, cb.dsSheen.x, cb.dsSheen.y, sheenKeep);
             }
         } else {
             const float isSpec = FDSunSpecular(albedo.a, m.r);
             light = GetSunLightingModel(isSpec, L, sunLin, V, N, albedo.rgb, r, metal, dsSpecF0, dsSpecFade);
             if (cb.dsSheen.x > 0.0001) {
-                light += filmSheenKeep * EvalSunSheen(N, V, L, albedo.rgb, sunLin * LinScale(cb.pbrData.z), r, metal, isSpec, cb.dsSheen.x, cb.dsSheen.y);
+                ApplySunSheen(light, N, V, L, albedo.rgb, sunLin * LinScale(cb.pbrData.z), r, metal, model, cb.dsSheen.x, cb.dsSheen.y, filmSheenKeep);
             }
         }
         // (2026-11-27 sunsheen-fade, DeferredSun.hlsl DS_WET_FILM) the wet film's sun highlight where DeferredWetness wrote a film this frame (the
@@ -1018,8 +1052,9 @@ void main() {
             const bool isExt = HasFlag(kFlagIsExterior);
             const vec3 effSun = land ? sunLand : sunLin;
             const vec3 effL = land ? Lland : L;
-            if (!foliage && !grassF && metal < 0.25 && r > 0.42) {
-                const float nmr = (1.0 - metal) * smoothstep(0.42, 0.88, r);
+            const float sssSheenKeep = 1.0 - clamp(cb.dsSheen.x, 0.0, 1.0) * filmSheenKeep;
+            if (!foliage && !grassF && metal < 0.25 && r > 0.42 && sssSheenKeep > 0.001) {
+                const float nmr = (1.0 - metal) * smoothstep(0.42, 0.88, r) * sssSheenKeep;
                 light += albedo.rgb * effSun * (r * r * 0.20 * (0.35 + 0.65 * (1.0 - clamp(dot(N, V), 0.0, 1.0))) * max(dot(N, effL), 0.0) * nmr);
             }
             if (isExt && L.z > 0.02 && metal < 0.35) {
@@ -1028,8 +1063,8 @@ void main() {
                 light += albedo.rgb * vec3(0.36, 0.25, 0.14) * (bs * 0.70);
                 sssAmbScalar = bs * 0.30 * (foliage ? 1.0 : sunVis);
             }
-            if (abs(model - 3.0) < 0.5) {
-                light += mix(vec3(1.0), albedo.rgb, 0.55) * sunLin * (0.12 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.2) * clamp(dot(Nw, L) * 0.65 + 0.35, 0.0, 1.0));
+            if (abs(model - 3.0) < 0.5 && sssSheenKeep > 0.001) {
+                light += mix(vec3(1.0), albedo.rgb, 0.55) * sunLin * (0.12 * sssSheenKeep * pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 1.0e-5), 3.2) * clamp(dot(Nw, L) * 0.65 + 0.35, 0.0, 1.0));
             }
             const bool isPlant = (foliage && !grassF) || abs(model - 5.0) < 0.5;
             const bool isGrass = grassF || abs(model - 7.0) < 0.5;
