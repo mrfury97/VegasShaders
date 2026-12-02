@@ -413,7 +413,7 @@ static void LogReflShaderFiles() {
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
 		{ "ReflectionsComposite", 0xA3AF6439u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0xC429228Fu }, { "ReflectionsTemporal", 0x066142FFu },
-		{ "ReflectionsCapture", 0x8D26430Fu }, { "ReflectionsFilter", 0x68CAFCD5u },
+		{ "ReflectionsCapture", 0x8D26430Fu }, { "ReflectionsFilter", 0xAA13AFC6u },
 		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -1391,7 +1391,7 @@ void ReflectionsEffect::RenderSkyPano(IDirect3DDevice9* Device) {
 // surroundings).
 bool ReflectionsEffect::PbrWantsCube() const {
 	const PBRShaders* pbr = TheShaderManager->Shaders.PBR;
-	return pbr && pbr->Enabled && (pbr->MetalSettings.CubeReflections > 0.0f || pbr->MetalSettings.EnvCubeReflections > 0.0f);
+	return pbr && pbr->Enabled && (pbr->MetalSettings.CubeReflections > 0.0f || pbr->MetalSettings.EnvCubeReflections > 0.0f || pbr->PbrV2);
 }
 
 // (2026-11-24 review) With the Reflections effect off the cube runs for PBR only from CubeMode 1 up: CubeMode 0 (the default) is the

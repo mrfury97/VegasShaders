@@ -46,7 +46,7 @@ verifies it). An effect without a "yes" in the Doc column has no section yet.
 | [LowHF](#lowhf) | false | yes | 3 | 2 | LowHF.cpp, LowHF.h | A low-health and low-stamina warning picture. When the player's health falls below a set fraction of its maximum, the whole screen loses colour (fades toward gr |
 | [MotionBlur](#motionblur) | false | yes | 3 | 3 | MotionBlur.cpp, MotionBlur.h | When the player turns the view quickly, the whole picture smears along the direction of the turn, the way a camera with an open shutter smears a pan. A still ca |
 | [Normals](#normals) | - | yes | 6 | 0 | Normals.cpp, Normals.h | Normals builds a per-pixel surface normal for the whole picture, in view space, from the CombineDepth buffer, and stores it in a full-frame texture that most Ve |
-| [PBR](#pbr) | true | yes | 0 | 14 | PBR.cpp, PBR.h |  |
+| [PBR](#pbr) | true | yes | 0 | 15 | PBR.cpp, PBR.h |  |
 | [POM](../src/effects/POM/) | true | - | 0 | 3 | POM.cpp, POM.h |  |
 | [Particles](#particles) | false | yes | 23 | 2 | Particles.cpp, Particles.h | The game draws smoke, dust, blood and debris particle systems unlit: they keep full brightness in shade, at night and indoors. This collection replaces their sh |
 | [PipboyFit](#pipboyfit) | - | yes | 0 | 0 | (no folder) | After GPU skinning, pulls the left-forearm vertices of armor sleeves in under the Pip-Boy casing, using a soft clamp inside an ellipse in the frame of the "Bip0 |
@@ -54,7 +54,7 @@ verifies it). An effect without a "yes" in the Doc column has no section yet.
 | [PointShadows2](#pointshadows2) | - | yes | 3 | 0 | PointShadows2.cpp, PointShadows2.h | PointShadows2 darkens or lights the scene for point lamps that PointShadows does not handle. It is a screen-space pass over the point-shadow buffer: for every p |
 | [Precipitations](#precipitations) | true | yes | 3 | 2 | Rain.cpp, Rain.h | While it rains outdoors, the picture gets falling rain streaks laid over the view. Drops are drawn in layers at increasing distance from the camera, so near str |
 | [Puddles](#puddles) | true | yes | 6 | 3 | PuddleMap.h, Puddles.cpp, Puddles.h | Puddles that behave like a modern engine's: they sit where water would gather (dips in the noise field, the land's crevices, flat open ground), grow while it ra |
-| [Reflections](#reflections) | false | yes | 35 | 3 | Reflections.cpp, Reflections.h, RtReflLamps.h |  |
+| [Reflections](#reflections) | true | yes | 35 | 3 | Reflections.cpp, Reflections.h, RtReflLamps.h |  |
 | [SMAA](../src/effects/SMAA/) | false | - | 12 | 2 | SMAA.cpp, SMAA.h |  |
 | [Sandstorm](../src/effects/Sandstorm/) | false | - | 16 | 2 | Sandstorm.cpp, Sandstorm.h |  |
 | [ShadowsExteriors](#shadowsexteriors) | true | yes | 5 | 12 | ShadowsExterior.cpp, ShadowsExterior.h | Outdoors, the sun's shadow term is stored in a screen-sized shadow buffer, one value per pixel. This pass reads the finished frame and darkens each pixel by tha |
@@ -3751,6 +3751,13 @@ Bench pictures and the full write-up: `docs/next/EYES-ENVFLAG-2026-11-09.md` (no
 - (2026-11-27, branch `cube-visible`) The live cube on metal and env maps (`Includes/LiveCube.hlsl`, `getMetalAmbient`) follows `[Shaders.Reflections.Main] CubeStrength`: `TESR_EnvCube` x / y times min(k, 1), w = 1 / max(k, 1) (sharper lod on smooth metal, the metal's cap on the cube's light eased). Why and the numbers: the Reflections section, "The surroundings cube made visible".
 - Look: with both keys at 0 nothing changes from before. Wrong: a lacquer glint on metal at 0, or forward records dropping to dry after
   turning either on (the define makes the records bigger; the dry fallback catches it).
+
+### PBR v2 port (upstream 1.1.6-test10, 2026-12-02)
+- `[Shaders.PBR.Main] PbrV2` (default `true`, live): Chan 2018 rough diffuse + height-correlated Smith-GGX + 32x32 split-sum DFG LUT (`src/core/PbrDfgLut.h`, `src/hlsl/NewVegas/Compute/PbrCore.glsl`, CPU MIS white-furnace verified `[0.9988, 1.0018]`) + split-sum IBL across `DeferredSun.comp`, `DeferredLamps.comp`, and `FlashlightDeferred.comp`, plus Karis GGX `ReflectionsFilter.frag`. When off (`false`), deferred passes fall back to the legacy PBR v1 model.
+- `[_Shaders.PBR.ShadowDetail]` (`Enabled = true`, `BumpedSkylight = 1.0`, `WarmBounce = 0.65`, `SkySheen = 0.45`, `MicroCavity = 0.65`): adds shaded bumped skylight, warm ground bounce, grazing sky sheen, and micro-cavity shading in `DeferredSun.comp` and interior `DeferredLamps.comp` (`PbrV2` / `ShadowDetail` keep `DeferredLamps::Apply()` active indoors even at zero lamps).
+- Universal `RoughnessScale` / `MetalnessScale` / `AOScale` (`[0.0-2.0]` / `[0.25-2.0]`) now scale deferred surfaces uniformly in the compute passes while keeping the deferred G-buffer unscaled (`Includes/Object.hlsl` `!defined(NVR_LIGHT_DEFERRED)`). `Shaders.PBR.Main.RoughnessScale` migrated `1.0 -> 1.07` at settings version 117 (`SettingMigrations.cpp`).
+- Constant packing & forward D3D9 budget: `GlowScale` moved back to `TESR_LinearScales.w` (`c168.w`) in forward object shaders while deferred UBOs keep `DeferredLandRoughF90` in `linearScales[3]`, and `TESR_SharpSky.w` now carries live `pbrV2Live` (skipping redundant forward dielectric/metal IBL when deferred PBR v2 runs). `DeferredLamps.hlsl` defines `NVR_PBR_LEAN_F0 1` so D3D9 `Fit3` stays under 32 `ps_3_0` temp registers. `PbrV2Helper.h` drives `t_envCube` and `pbrReflHandoff` (handing smooth specular smoothly to `UnifiedReflections`).
+- Preserved fork features: Vogel-disc `PointShadowCube` interior shadows, shiny-rock `MATERIAL_RULES`, `ApplySunSheen` grazing sheen (skipping redundant EON diffuse when `PbrV2` is active), `UnifiedReflections` handoff, deferred wetness (`t_wetFilm`), terrain shadow bridge (`t_terrainShadow` / `t_terrainGround`), and sun cross-fade.
 
 ## Particles
 

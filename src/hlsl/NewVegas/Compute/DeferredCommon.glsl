@@ -60,9 +60,17 @@ float LinScale(float s) {
 
 vec3 ReflectivityF0(vec3 f0) { return clamp(f0 + f0 * cb.pbrMath.y, 0.0, 1.0); }
 
+vec3 ReflectivityF0Rough(vec3 f0, float r) {
+    const float s = 1.0 - clamp(r, 0.0, 1.0);
+    const float yEff = cb.pbrMath.y > 0.0 ? cb.pbrMath.y * (s * s) : cb.pbrMath.y;
+    return clamp(f0 + f0 * yEff, 0.0, 1.0);
+}
+
 vec3 RoughReflectivityF90(vec3 f0, float r, float metal) {
-    const vec3 f90 = vec3(clamp(1.0 + cb.pbrMath.y, 0.0, 1.0));
-    return max(f90 * (1.0 - clamp(r, 0.0, 1.0) * clamp(1.0 - metal, 0.0, 1.0)), f0);
+    const float s = 1.0 - clamp(r, 0.0, 1.0);
+    const float yEff = cb.pbrMath.y > 0.0 ? cb.pbrMath.y * (s * s) : cb.pbrMath.y;
+    const vec3 f90 = vec3(clamp(1.0 + yEff, 0.0, 1.0));
+    return max(f90 * s, f0);
 }
 
 vec3 Fresnel(vec3 f0, vec3 f90, float cosT) {
@@ -181,7 +189,121 @@ float DiffuseEnergyKeep(float NdotV, float roughness) {
     const float lowRough = clamp((roughness - 0.02) * (1.0 / 0.05), 0.0, 1.0);
     const float inv = 1.0 - tv;
     const float bump = rx * lowRough * tv * inv * inv * ((0.10380582 + 0.69366243 * rx) + tv * (0.27762281 - 0.88561283 * rx));
-    return cb.pbrMath.x > 0.5 ? 1.0 - bump * (1.0 / 0.95) : 1.0;
+    const float diff = cb.pbrMath.x > 0.5 ? 1.0 - bump * (1.0 / 0.95) : 1.0;
+    return diff;
+}
+
+// ---- PBR v2 (PbrCore.glsl; [Shaders.PBR.Main] PbrV2, each pass's kFlagPbrV2) ----------------------------------------------
+#define PBR_DFG(i) cb.pbrDfg[i].xyz
+#include "PbrCore.glsl"
+
+struct PbrV2Pixel {
+    PbrSurf s;
+    vec3  metalCol;
+    float metal;
+    float clearcoat;
+};
+
+PbrV2Pixel PbrV2Setup(vec3 graded, float metal, float r, float dielF0, vec3 N, vec3 V, float clearcoat, float pearl) {
+    PbrV2Pixel p;
+    const float NdotV = dot(N, V);
+    p.metalCol = ApplyPearlescence(graded, max(NdotV, 0.00001), pearl, metal);
+    p.metal = metal;
+    p.clearcoat = (clearcoat > 0.001 && metal > 0.05) ? clearcoat : 0.0;
+    p.s = PbrSetup(graded, ReflectivityF0Rough(mix(vec3(dielF0), p.metalCol, metal), r), metal, r, NdotV);
+    if (metal < 0.999) {
+        const float reflScale = clamp(1.0 + cb.pbrMath.y, 0.0, 2.0);
+        const float s1 = 1.0 - clamp(r, 0.0, 1.0);
+        const float f0Max = max(p.s.f0.x, max(p.s.f0.y, p.s.f0.z));
+        const float dielF90 = max(clamp(s1 * s1 * reflScale, 0.0, 1.0), f0Max);
+        p.s.f90 = mix(dielF90, p.s.f90, metal);
+        const vec3 dfg = PbrDfg(p.s.NdotV, r);
+        p.s.envSpec = (p.s.f0 * dfg.x + vec3(p.s.f90 * dfg.y)) * p.s.specScale;
+        const vec3 kD = max(vec3(1.0) - p.s.envSpec, vec3(0.0)) * (1.0 - metal);
+        p.s.diffuse = graded * kD * dfg.z;
+    }
+    return p;
+}
+
+const float kPbrV2MatteF0 = 0.025;
+float PbrV2MatteRough(float r) { return r < 0.08 ? 0.78 : clamp(r, 0.55, 0.92); }
+
+vec3 PbrV2DominantDir(vec3 N, vec3 V, float rough) {
+    const float f = rough * (sqrt(max(1.0 - rough, 0.0)) + rough);
+    return PbrNormalize(mix(reflect(-V, N), N, f));
+}
+float PbrV2CubeLod(float rough, float maxMip, float invCubeStrength) {
+    return rough * maxMip * mix(invCubeStrength, 1.0, clamp((rough - 0.2) / 0.3, 0.0, 1.0));
+}
+vec3 PbrV2MatchEnvCube(vec3 localEnv, vec4 sharp, vec4 coarse, float cubeWeight, float localLum, float invCubeStrength, float metal) {
+    vec4 m = sharp + coarse * (1.0 - clamp(sharp.a, 0.0, 1.0));
+    vec3 liveLin = max(m.rgb / max(m.a, 1.0e-4), vec3(0.0));
+    liveLin /= 1.0 + max(liveLin.r, max(liveLin.g, liveLin.b)) * 0.25;
+    const float liveLum = dot(liveLin, vec3(0.2126, 0.7152, 0.0722));
+    const float ratio = clamp((localLum * mix(2.0, 2.5, metal)) / max(liveLum * invCubeStrength, 1.0e-4), 0.0, 1.0);
+    const float occ = mix(1.0, ratio, mix(1.0, 0.85, metal));
+    return mix(localEnv, liveLin * occ, cubeWeight * clamp(m.a, 0.0, 1.0));
+}
+vec3 PbrV2IblEnvSpec(PbrV2Pixel p, float rough) {
+    const vec2 dfg = PbrDfg(p.s.NdotV, rough).xy;
+    const float s = clamp(1.0 - rough, 0.0, 1.0);
+    const float f0Avg = dot(p.s.f0, vec3(0.3333333));
+    const float f90 = clamp(50.0 * f0Avg, 0.0, 1.0) * mix(s * s, s, p.metal);
+    const vec3 F90 = max(vec3(f90), p.s.f0);
+    const float roughDamp = mix(smoothstep(0.95, 0.25, rough), 1.0, p.metal);
+    return (p.s.f0 * dfg.x + F90 * dfg.y) * p.s.specScale * roughDamp;
+}
+vec3 PbrV2EvalIblSpec(PbrV2Pixel p, vec3 N, vec3 Nw, vec3 V, float rough, float metal, float ao, vec3 envRad, float reflScale,
+                      float dielReflScale, vec3 coatEnvRad, float coatHorizon) {
+    const float horizon = PbrHorizonOcc(reflect(-V, N), Nw);
+    const float specOcc = PbrSpecularOcc(p.s.NdotV, ao, rough);
+    const vec3 envSpecIbl = PbrV2IblEnvSpec(p, rough);
+    vec3 spec = envSpecIbl * envRad * (horizon * specOcc * mix(dielReflScale, reflScale, metal));
+    if (p.clearcoat > 0.0) {
+        spec *= CandyCoatAbsorption(p.metalCol, p.s.NdotV, p.clearcoat, p.metal);
+        const float coatW = p.clearcoat * p.metal;
+        const float coatFc = 0.04 + 0.96 * PbrPow5(1.0 - p.s.NdotV);
+        const float coatOcc = PbrSpecularOcc(p.s.NdotV, ao, 0.06);
+        spec = spec * (1.0 - coatW * coatFc) + coatEnvRad * (coatFc * coatOcc * coatHorizon * coatW * 1.15);
+    }
+    return spec;
+}
+
+vec3 PbrV2Light(PbrV2Pixel p, vec3 N, vec3 V, vec3 L, vec3 Lspec, float areaNorm) {
+    PbrLobes o = PbrDirectLobes(p.s, N, V, L, Lspec, areaNorm);
+    if (p.clearcoat <= 0.0) return o.diffuse + o.specular;
+    vec3 total = o.diffuse + o.specular * CandyCoatAbsorption(p.metalCol, p.s.NdotV, p.clearcoat, p.metal);
+    const float NdotLs = dot(N, Lspec);
+    if (NdotLs > 0.0) {
+        const vec3 H = PbrNormalize(V + Lspec);
+        const vec3 NxH = cross(N, H);
+        const float VdotH = clamp(dot(V, H), 0.0, 1.0);
+        PbrSurf coat;
+        coat.diffuse = vec3(0.0);
+        coat.f0 = vec3(0.04);
+        coat.specScale = vec3(1.0);
+        coat.envSpec = vec3(0.0);
+        coat.alpha = PbrAlpha(0.06);
+        coat.a2 = coat.alpha * coat.alpha;
+        coat.NdotV = p.s.NdotV;
+        coat.visVBase = sqrt(coat.NdotV * coat.NdotV * (1.0 - coat.a2) + coat.a2);
+        coat.f90 = 1.0;
+        coat.chanFdV = 1.0;
+        coat.chanFdMix = 0.0;
+        coat.chanFbScale = 0.0;
+        coat.chanFbExp = -8.9;
+        const float coatW = p.clearcoat * p.metal;
+        const float Fc = 0.04 + 0.96 * PbrPow5(1.0 - VdotH);
+        const float widen = areaNorm >= 1.0 ? 0.0 : p.s.alpha * (inversesqrt(max(areaNorm, 1.0e-8)) - 1.0);
+        const float coatRatio = coat.alpha / clamp(coat.alpha + widen, 1.0e-4, 1.0);
+        const float coatSpec = PbrSpecularLobe(coat, min(NdotLs, 1.0), clamp(dot(N, H), 0.0, 1.0), dot(NxH, NxH), VdotH, coatRatio * coatRatio).x * NdotLs;
+        total = total * (1.0 - coatW * Fc) + vec3(coatSpec * coatW);
+    }
+    return total;
+}
+
+vec3 PbrV2Lamp(PbrV2Pixel p, vec3 N, vec3 V, vec3 toLamp, float dist, float bulbRadius) {
+    return PbrV2Light(p, N, V, toLamp * (1.0 / dist), PbrSphereSpecDir(N, V, toLamp, bulbRadius), PbrAreaNorm(p.s.alpha, bulbRadius / dist));
 }
 
 #ifdef DEFERRED_HAS_SUN_AND_FOLIAGE
@@ -285,5 +407,15 @@ vec3 PBRSun(float metal, float r, vec3 baseColor, vec3 N, vec3 V, vec3 L, vec3 r
 
 vec3 PBRSun(float metal, float r, vec3 baseColor, vec3 N, vec3 V, vec3 L, vec3 radiance, float specF0Diel, bool allowSmith, float clearcoat, float pearl) {
     return PBRSun(metal, r, baseColor, N, V, L, radiance, specF0Diel, allowSmith, clearcoat, pearl, false, true);
+}
+
+// PBR v2 sun: diffuse from the disc's centre, highlight from the disc's point nearest the mirror ray, energy kept by
+// (alpha / alpha')^2. Returns the light already times radiance.
+vec3 PbrV2Sun(float metal, float r, vec3 graded, vec3 N, vec3 V, vec3 L, vec3 radiance, float dielF0, float clearcoat, float pearl) {
+    const vec3 nrm = normalize(N);
+    const vec3 viewV = normalize(V);
+    const vec3 toLight = normalize(L);
+    const PbrV2Pixel p = PbrV2Setup(graded, metal, r, dielF0, nrm, viewV, clearcoat, pearl);
+    return PbrV2Light(p, nrm, viewV, toLight, PbrSphereSpecDir(nrm, viewV, toLight, kSunRadius), PbrAreaNorm(p.s.alpha, kSunRadius)) * radiance;
 }
 #endif

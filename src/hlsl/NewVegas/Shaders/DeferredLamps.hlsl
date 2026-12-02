@@ -19,6 +19,7 @@
 #endif
 #define SPECULAR
 #define PBR_ROUGH_F90 1	// UNOFFICIAL 2026-11-19 (Finding 4.2): roughness-damped grazing F90 parity with RtPathTrace.comp
+#define NVR_PBR_LEAN_F0 1	// UNOFFICIAL 2026-12-02: keep Fit3 ps_3_0 under 32 temp registers (Vogel-disc PCF + PBR_ROUGH_F90)
 #if defined(DL_LAND_ONLY) && !(defined(DL_LAND_FILM_ONLY) && DL_LAND_FILM_ONLY)
 // UNOFFICIAL 2026-11-26 DeferredLandRoughF90 ([Shaders.PBR.Main], live; TESR_LinearScales.w = 1 - the key, PBR.cpp): false (default) = the land
 // pass's lamps take the forward land's F90 (saturate(Reflectivity), Includes/Terrain.hlsl getPointLightLighting), not the damped one (set in

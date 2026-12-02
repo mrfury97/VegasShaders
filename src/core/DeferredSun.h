@@ -532,7 +532,7 @@ namespace DeferredSun {
 			UINT linearSampler;
 			UINT pointSampler;
 			UINT flags;
-			UINT pad;
+			UINT mipSampler;
 		};
 		struct ComputeConstants {
 			int   viewport[4];               // 0
@@ -591,12 +591,19 @@ namespace DeferredSun {
 			float shadowOldLodCenter[4];     // 92
 			float shadowCrossFade[4];        // 93 TESR_ShadowCrossFade (x the old share, yzw the kept maps' sun)
 			float shadowDynamicData[4];      // 94 TESR_ShadowDynamicData (x 1 / the movers' atlas size, 0 = not drawn)
-			float linearScales[4];           // 95 TESR_LinearScales (2026-11-27: w 1 = DeferredLandRoughF90 false, the land's own F90)
+			float linearScales[4];           // 95 TESR_LinearScales (w 1 = DeferredLandRoughF90 false, the land's own F90)
 			float terrainRel[4];             // 96 (2026-11-28) TESR_TerrainShadowData, edges camera-relative (xy), z 1 / width, w strength
 			float terrainRange[4];           // 97 TESR_TerrainShadowRange
 			float terrainParams[4];          // 98 x 1 / height, y camera z, z unused, w Contrast
+			float skyIrradianceTerrain[9][4];// 99..107 TESR_SkyIrradianceTerrain[0..8]
+			float terrainSkyData[4];         // 108 TESR_TerrainSkyData
+			float dsShadowDetail[4];         // 109 (BumpedSkylight, WarmBounce, SkySheen, MicroCavity)
+			float pbrIbl[4];                 // 110 PBR v2 IBL (cubeWeight, maxMip, metalReflScale, invCubeStrength)
+			float pbrAmb[4];                 // 111 PBR v2 linear cell ambient.rgb + dielReflScale
+			float pbrReflHandoff[4];         // 112 (worldReflWeight, maxRough, 0, 0)
+			float pbrDfg[1024][4];           // 113..1136 PBR v2 table (PbrDfgLut.h)
 		};
-		static_assert(sizeof(ComputeConstants) == 99 * 16, "DeferredSun ComputeConstants layout mismatch");
+		static_assert(sizeof(ComputeConstants) == (113 + 1024) * 16, "DeferredSun ComputeConstants layout mismatch");
 
 		auto copyBytes = [](void* dst, const char* name, size_t bytes) {
 			auto found = TheShaderManager->ConstantsTable.find(name);
@@ -628,9 +635,11 @@ namespace DeferredSun {
 				{ 1, 14, NVR_EXT_BIND_SAMPLED_IMAGE, 14, NVR_EXT_VIEW_2D, FALSE, 0 }, // t_terrainShadow (2026-11-28)
 				{ 1, 15, NVR_EXT_BIND_SAMPLED_IMAGE, 15, NVR_EXT_VIEW_2D, FALSE, 0 }, // t_terrainGround
 				{ 1, 16, NVR_EXT_BIND_STORAGE_IMAGE, 16, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_terrainMark (review 2026-11-28)
+				{ 1, 17, NVR_EXT_BIND_SAMPLED_IMAGE, 17, NVR_EXT_VIEW_CUBE, FALSE, 0 }, // t_envCube (PBR v2 IBL)
 				{ 2, 0, NVR_EXT_BIND_UNIFORM_BUFFER, 0, NVR_EXT_VIEW_2D, FALSE, 0 }, // Constants
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        0, NVR_EXT_VIEW_2D, FALSE, 0 }, // linearSampler
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        1, NVR_EXT_VIEW_2D, FALSE, 4 }, // pointSampler
+				{ 0, 0, NVR_EXT_BIND_SAMPLER,        2, NVR_EXT_VIEW_2D, FALSE, 12 }, // mipSampler
 			};
 			ComputePipeline = DxvkCompute::CreatePipeline("DeferredSun", kBindings, _countof(kBindings), sizeof(ComputePush), true);
 			if (ComputePipeline) ComputeUbo = DxvkCompute::CreateBuffer(sizeof(ComputeConstants), NVR_EXT_BUFFER_UNIFORM | NVR_EXT_BUFFER_TRANSFER_DST, "DeferredSun UBO");
@@ -662,7 +671,13 @@ namespace DeferredSun {
 		d->GetViewport(&vp);
 		if (vp.Width == 0 || vp.Height == 0) return false;
 
-		ComputeConstants cb = {};
+		static ComputeConstants cb = {};
+		static bool dfgInit = false;
+		if (!dfgInit) {
+			memcpy(cb.pbrDfg, PbrDfgLut::kData, sizeof(cb.pbrDfg));
+			dfgInit = true;
+		}
+		memset(&cb, 0, offsetof(ComputeConstants, pbrDfg));
 		cb.viewport[0] = (int)vp.X; cb.viewport[1] = (int)vp.Y; cb.viewport[2] = (int)vp.Width; cb.viewport[3] = (int)vp.Height;
 		if (Vm.on) memcpy(cb.dd, Vm.frame, sizeof(cb.dd));
 		else memcpy(cb.dd, DeferredDepth::Frame, sizeof(cb.dd));
@@ -674,13 +689,15 @@ namespace DeferredSun {
 		copyBytes(cb.pbrExtraData, "TESR_PBRExtraData", 16);
 		copyBytes(cb.linearLighting, "TESR_LinearLighting", 16);
 		copyBytes(cb.pbrMath, "TESR_PBRMath", 16);
-		copyBytes(cb.linearScales, "TESR_LinearScales", 16);	// (2026-11-27 sunsheen-fade: DeferredLandRoughF90 in w, as DeferredSun.hlsl LandSun)
+		copyBytes(cb.linearScales, "TESR_LinearScales", 16);
+		copyBytes(cb.skyIrradiance, "TESR_SkyIrradianceObjects", sizeof(cb.skyIrradiance));
+		copyBytes(cb.skyIrradianceTerrain, "TESR_SkyIrradianceTerrain", sizeof(cb.skyIrradianceTerrain));
+		copyBytes(cb.terrainSkyData, "TESR_TerrainSkyData", 16);
 		if (DeferredLamps::SkinCompiledIn()) {
 			copyBytes(cb.skinMaterial, "TESR_SkinMaterial", 16);
 			copyBytes(cb.skinLook, "TESR_SkinLook", 16);
 			copyBytes(cb.skinDebug, "TESR_SkinDebug", 16);
 			copyBytes(cb.skinSSS, "TESR_SkinSSS", 16);
-			copyBytes(cb.skyIrradiance, "TESR_SkyIrradianceObjects", sizeof(cb.skyIrradiance));
 		}
 		copyBytes(cb.shadowNear, "TESR_ShadowCameraToLightTransformNear", 64);
 		copyBytes(cb.shadowMiddle, "TESR_ShadowCameraToLightTransformMiddle", 64);
@@ -867,12 +884,27 @@ namespace DeferredSun {
 			cb.terrainParams[3] = TerrainShadowBridge::Params[3];
 			flags |= 1u << 28u;	// kFlagTerrainShadow
 		}
+		const PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
+		if (pbr) {
+			cb.pbrData[0] = pbr->AOScaleNow;
+			cb.linearScales[3] = pbr->ReflectivitySettings.DeferredLandRoughF90 ? 0.0f : 1.0f;
+			if (pbr->ShadowDetail.Enabled) {
+				cb.dsShadowDetail[0] = pbr->ShadowDetail.BumpedSkylight;
+				cb.dsShadowDetail[1] = pbr->ShadowDetail.WarmBounce;
+				cb.dsShadowDetail[2] = pbr->ShadowDetail.SkySheen;
+				cb.dsShadowDetail[3] = pbr->ShadowDetail.MicroCavity;
+			}
+			if (pbr->PbrV2) flags |= 1u << 29u;
+		}
+		IDirect3DBaseTexture9* envCubeTex = PbrV2Helper::FillIblConstants(d, Vm.on, cb.pbrIbl, cb.pbrAmb, cb.pbrReflHandoff);
+		if (!envCubeTex) return false;
 
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) return false;
 
 		IDirect3DSurface9* skinSpecTarget = (DeferredLamps::SkinCompiledIn() && DeferredLamps::SkinSpecSurface)
 			? DeferredLamps::SkinSpecSurface : ComputeSpecDummySurf;
+		ID3D9NvrExtSampler* mipSampler = DxvkCompute::MipSampler(false, NVR_EXT_ADDRESS_CLAMP);
 		NVR_EXT_RESOURCE_BINDING bindings[] = {
 			{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  CapturedNormals::AlbedoTexture,   0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLED_IMAGE,  CapturedNormals::MaterialTexture, 0, 0, 0, FALSE },
@@ -891,9 +923,11 @@ namespace DeferredSun {
 			{ 14, NVR_EXT_BIND_SAMPLED_IMAGE, terrainOn ? static_cast<IDirect3DBaseTexture9*>(TerrainShadowBridge::Heights) : depthTex, 0, 0, 0, FALSE },
 			{ 15, NVR_EXT_BIND_SAMPLED_IMAGE, terrainOn ? static_cast<IDirect3DBaseTexture9*>(TerrainShadowBridge::Ground) : depthTex, 0, 0, 0, FALSE },
 			{ 16, NVR_EXT_BIND_STORAGE_IMAGE, terrainOn ? TerrainMarkSurf : ComputeSpecDummySurf, 0, 0, 0, FALSE },
+			{ 17, NVR_EXT_BIND_SAMPLED_IMAGE, envCubeTex,                       0, 0, 0, FALSE },
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                       0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        DxvkCompute::LinearClamp(),       0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        DxvkCompute::PointClamp(),        0, 0, 0, FALSE },
+			{ 2, NVR_EXT_BIND_SAMPLER,        mipSampler ? mipSampler : DxvkCompute::LinearClamp(), 0, 0, 0, FALSE },
 		};
 		ComputePush push = { 0, 0, flags, 0 };
 		NVR_EXT_DISPATCH_DESC dispatch = {};

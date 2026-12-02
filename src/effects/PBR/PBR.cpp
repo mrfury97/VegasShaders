@@ -1,6 +1,7 @@
 #include "PBR.h"
 #include "../../core/PassSums.h"
 #include "../../core/CapturedNormals.h"	// UNOFFICIAL 2026-10-29 ShadowContrast (the game's lamp passes)
+#include "../../core/DeferredSun.h"	// UNOFFICIAL 2026-12-02 PBR v2 live state
 #include "../../core/LinearPreDecode.h"
 #include "../../core/RainState.h"	// UNOFFICIAL 2026-11-21 the one rain clock
 
@@ -169,9 +170,21 @@ void PBRShaders::UpdateSettings() {
 		MetalSettings.Pearlescence = (metalOn && TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Metal", "Pearlescence"))
 			? std::clamp(node.FloatValue, 0.0f, 1.0f) : 0.0f;
 	}
+	{
+		SettingManager::Configuration::ConfigNode node;
+		PbrV2 = !TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "PbrV2") || node.BoolValue;
+		ShadowDetail.Enabled = !TheSettingManager->Config.FillNode(&node, "Shaders.PBR.ShadowDetail", "Enabled") || node.BoolValue;
+		ShadowDetail.BumpedSkylight = std::clamp(RmaosScaleOr1("Shaders.PBR.ShadowDetail", "BumpedSkylight"), 0.0f, 2.0f);
+		ShadowDetail.WarmBounce = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.ShadowDetail", "WarmBounce")
+			? std::clamp(node.FloatValue, 0.0f, 2.0f) : 0.65f;
+		ShadowDetail.SkySheen = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.ShadowDetail", "SkySheen")
+			? std::clamp(node.FloatValue, 0.0f, 2.0f) : 0.45f;
+		ShadowDetail.MicroCavity = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.ShadowDetail", "MicroCavity")
+			? std::clamp(node.FloatValue, 0.0f, 2.0f) : 0.65f;
+	}
 	Constants.SharpSky.y = MetalSettings.Clearcoat;
 	Constants.SharpSky.z = MetalSettings.Pearlescence;
-	Constants.SharpSky.w = 0.0f;	// GlowScale, filled each frame in UpdateConstants (it needs the frame's gamma)
+	Constants.SharpSky.w = 0.0f;	// PBR v2 deferred active flag, filled each frame in UpdateConstants
 
 	// UNOFFICIAL linear lighting (Includes/LinearLight.hlsl: ObjectTemplate, TerrainTemplate). Always compiled in for DeferredRenderer = 2;
 	// Gamma is live, and 1.0 or below floors to 2.2 in SettingManager::GetSettingF.
@@ -263,8 +276,8 @@ void PBRShaders::UpdateSettings() {
 		out.SkylightingScale = cfg->GetSettingF(g.section, "SkylightingScale");
 		out.SkylightingDirectionality = cfg->GetSettingF(g.section, "SkylightingDirectionality");
 		out.SkylightingSaturation = cfg->GetSettingF(g.section, "SkylightingSaturation");
-		out.RmaosMetalnessScale = std::clamp(RmaosScaleOr1(g.section, "MetalnessScale"), 0.0f, 1.0f);	// UNOFFICIAL 2026-10-18 (_rmaos maps)
-		out.RmaosAOScale = std::clamp(RmaosScaleOr1(g.section, "AOScale"), 0.0f, 1.0f);
+		out.RmaosMetalnessScale = std::clamp(RmaosScaleOr1(g.section, "MetalnessScale"), 0.0f, 2.0f);	// UNOFFICIAL 2026-12-01 universal scales
+		out.RmaosAOScale = std::clamp(RmaosScaleOr1(g.section, "AOScale"), 0.0f, 2.0f);
 		out.RmaosRoughnessScale = std::clamp(RmaosScaleOr1(g.section, "RoughnessScale"), 0.25f, 2.0f);
 	}
 }
@@ -412,22 +425,19 @@ void PBRShaders::UpdateConstants() {
 	// (LinScale: pow(max(s, 0), gamma) when gamma > 1).
 	const float gamma = Constants.Linear.x;
 	auto linScale = [gamma](float s) { return gamma > 1.0f ? powf(s > 0.0f ? s : 0.0f, gamma) : s; };
-	// w (UNOFFICIAL 2026-11-26 DeferredLandRoughF90): 1 (key false, default) = the deferred land takes the forward land's F90 (DeferredSun.hlsl
-	// LandSun, DeferredLamps.hlsl's land pass, Compute/DeferredLamps.comp); 0 (key true) = upstream's roughness-damped F90.
+	// GlowScale returns to TESR_LinearScales.w (deferred passes read DeferredLandRoughF90 in their own CB);
+	// TESR_SharpSky.w carries PBR v2 deferred-active flag so forward shaders skip duplicate forward IBL & apply indoor ambient softness.
 	Constants.LinearScales = D3DXVECTOR4(linScale(Constants.Data.z), linScale(Constants.Data.w), linScale(Constants.ExtraData.y),
-		ReflectivitySettings.DeferredLandRoughF90 ? 0.0f : 1.0f);
-	// DecoupleGlowMaps / GlowScale (Object.hlsl GlowDecoupleMask, GlowScaleFactor): linear GlowScale + 1e-4 when on, 0 = the old additive glow.
-	// (2026-11-27 upstream 1.1.5 merge: upstream sends it in TESR_LinearScales.w, which the deferred passes already read as
-	// DeferredLandRoughF90; moved to the free TESR_SharpSky.w, c136, declared in every forward object shader through SkyAmbient.hlsl.)
-	Constants.SharpSky.w = DecoupleGlowMaps ? (linScale(GlowScale) + 1e-4f) : 0.0f;
+		DecoupleGlowMaps ? (linScale(GlowScale) + 1e-4f) : 0.0f);
+	const bool pbrV2Live = PbrV2 && DeferredSun::Live && !DeferredSun::ComputeFailed && !DeferredLamps::ComputeFailed &&
+		DxvkCompute::PassesOnRect() && !DxvkCompute::KeptOnD3D9("DeferredSun") && !DxvkCompute::KeptOnD3D9("DeferredLamps");
+	Constants.SharpSky.w = pbrV2Live ? 1.0f : 0.0f;
 
-	// UNOFFICIAL 2026-10-18 per-weather scales for materials with an _rmaos map (idea from Physically-Based-Reloaded (Balebandro), GPL-3.0,
-	// commit c1415cb8; Object.hlsl RmaosRead): blended over day / night / interiors and rain like the values above. TESR_PBRMath z and w
-	// carry MetalnessScale - 1 and RoughnessScale - 1 (0 = the map as it is, also for a register never written); AOScale scales the
-	// Occlusion that RmaosDraw sends per object (c220.y). All 1.0 by default: the picture exactly as without them.
-	Constants.Math.z = std::clamp(weather(&PBRSettings::RmaosMetalnessScale), 0.0f, 1.0f) - 1.0f;
+	// UNOFFICIAL 2026-10-18 / 2026-12-01 universal scales (forwarded in TESR_PBRMath.zw & AOScaleNow).
+	Constants.Math.z = std::clamp(weather(&PBRSettings::RmaosMetalnessScale), 0.0f, 2.0f) - 1.0f;
 	Constants.Math.w = std::clamp(weather(&PBRSettings::RmaosRoughnessScale), 0.25f, 2.0f) - 1.0f;
-	RmaosSettings.OcclusionNow = RmaosSettings.Occlusion * std::clamp(weather(&PBRSettings::RmaosAOScale), 0.0f, 1.0f);
+	AOScaleNow = std::clamp(weather(&PBRSettings::RmaosAOScale), 0.0f, 2.0f);
+	RmaosSettings.OcclusionNow = std::clamp(RmaosSettings.Occlusion * AOScaleNow, 0.0f, 1.0f);
 
 	// UNOFFICIAL 2026-10-25 Reflectivity ([Shaders.PBR.Main] ReflectivityExterior / ReflectivityInterior): the highlights (TESR_PBRMath.y,
 	// Includes/PBR.hlsl ReflectivityF0), metal's reflections of its surroundings and the env-map pass (TESR_PBREnv.w). 1 = as before.

@@ -13,6 +13,7 @@
 #include "LightFreeRecords.h"
 #include "DeferredDepth.h"
 #include "DxvkCompute.h"
+#include "PbrDfgLut.h"
 namespace FlashlightDeferred {
 	inline ShaderRecordPixel* Pass = nullptr;
 	inline bool PassFailed = false;
@@ -226,7 +227,9 @@ namespace FlashlightDeferred {
 		float flLightViewProj[4][4];
 		float flModel[4];
 		float pbrData[4], pbrExtraData[4], linearScales[4], linearLighting[4], lampFalloff[4], pbrMath[4];
+		float pbrDfg[1024][4];
 	};
+	static_assert(sizeof(ComputeConstants) == (23 + 1024) * 16, "FlashlightDeferred ComputeConstants layout mismatch");
 	struct ComputePush { UInt32 linearSampler, pointSampler, flags, pad; };
 
 	inline bool TryApplyCompute(IDirect3DDevice9* d, IDirect3DSurface9* target, const D3DSURFACE_DESC& t, const D3DXVECTOR4 params[3]) {
@@ -292,7 +295,13 @@ namespace FlashlightDeferred {
 		DxvkCompute::DisplaceRtSlack(dispSlack);
 		const float depthPull = 2.0f + (dispSlack[0] > 0.0f ? dispSlack[0] : 0.0f);
 
-		ComputeConstants cb = {};
+		static ComputeConstants cb = {};
+		static bool dfgInit = false;
+		if (!dfgInit) {
+			memcpy(cb.pbrDfg, PbrDfgLut::kData, sizeof(cb.pbrDfg));
+			dfgInit = true;
+		}
+		memset(&cb, 0, offsetof(ComputeConstants, pbrDfg));
 		cb.viewport[0] = (int)vp.X; cb.viewport[1] = (int)vp.Y; cb.viewport[2] = (int)vp.Width; cb.viewport[3] = (int)vp.Height;
 		cb.flDepth[0] = proj._33; cb.flDepth[1] = proj._43; cb.flDepth[2] = 0.01f; cb.flDepth[3] = depthPull;
 		cb.flView[0] = 1.0f / (float)vp.Width; cb.flView[1] = 1.0f / (float)vp.Height; cb.flView[2] = (float)vp.X; cb.flView[3] = (float)vp.Y;
@@ -354,6 +363,7 @@ namespace FlashlightDeferred {
 		else if (smith == 2) flags |= 1u << 7u;
 		else flags |= 1u << 8u;
 		if (Vm.on) flags |= 1u << 9u;
+		if (TheShaderManager && TheShaderManager->Shaders.PBR && TheShaderManager->Shaders.PBR->PbrV2) flags |= 1u << 11u;
 
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) return false;

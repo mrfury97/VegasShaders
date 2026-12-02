@@ -234,7 +234,7 @@ public:
 		static void		StorageKeys(const char* section, StringList* steps);
 		void			UpdateOldDefaults();	// one-time moves of saved old defaults ([_Unofficial] SettingsVersion)
 		void			ApplyRainWetnessSwitch();	// UNOFFICIAL 2026-11-20: Puddles' switch follows Wetness Effects' while DeferredWetness is on (RainWetnessOneSwitch)
-		static constexpr int UnofficialSettingsVersion = 116;	// user config [_Unofficial] SettingsVersion this build brings it up to	// (116, 2026-12-02 interior shadow quality upgrades; 115 unified water reflections; 114 PBR puddles)
+		static constexpr int UnofficialSettingsVersion = 117;	// user config [_Unofficial] SettingsVersion this build brings it up to	// (117, 2026-12-02 PBR v2 port; 116 interior shadow quality upgrades; 115 unified water reflections)
 
 		tomlValue		TomlConfig;		// the user's settings
 		tomlValue		DefaultConfig;	// the defaults (with their comments)

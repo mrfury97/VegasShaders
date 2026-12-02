@@ -140,10 +140,10 @@ public:
 		D3DXVECTOR4		MetalLook;	// UNOFFICIAL TESR_PBRMetalLook: x bare metal roughness, y polished, z sky reflections, w debug view
 		D3DXVECTOR4		Env;		// UNOFFICIAL TESR_PBREnv (EnvTemplate.hlsl): x Lighting, y Strength, z WithMetal
 		D3DXVECTOR4		Math = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// UNOFFICIAL TESR_PBRMath (Includes/PBR.hlsl, c223): x EnergySplit on
-		D3DXVECTOR4		LinearScales = D3DXVECTOR4(1.0f, 1.0f, 1.0f, 0.0f);	// UNOFFICIAL TESR_LinearScales (Object.hlsl, c168): LinearPreDecode
+		D3DXVECTOR4		LinearScales = D3DXVECTOR4(1.0f, 1.0f, 1.0f, 0.0f);	// UNOFFICIAL TESR_LinearScales (Object.hlsl, c168): LinearPreDecode, w GlowScale
 		D3DXVECTOR4		LampPassTrim;	// UNOFFICIAL TESR_LampPassTrim (ObjectTemplate.hlsl lamp passes): x TrimLampPasses on
 		D3DXVECTOR4		Translucency = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// UNOFFICIAL TESR_Translucency (Grass23x00*.vso, STLEAF00*.vso): x Translucency, y Power, z SunGate; zero is off
-		D3DXVECTOR4		SharpSky = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// UNOFFICIAL TESR_SharpSky (SkyAmbient.hlsl, c136): x SharpSky, y Clearcoat, z Pearlescence (forward Object.hlsl getMetalAmbient), w GlowScale (Object.hlsl GlowScaleFactor)
+		D3DXVECTOR4		SharpSky = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// UNOFFICIAL TESR_SharpSky (SkyAmbient.hlsl, c136): x SharpSky, y Clearcoat, z Pearlescence, w PBR v2 active in deferred pass
 		D3DXVECTOR4		EnvCube = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// UNOFFICIAL TESR_EnvCube (Includes/LiveCube.hlsl): x metal's, y the env-map pass's share of the live cube (0 while it is not kept up; times min(CubeStrength, 1)), z its last mip, w 1 / max([Shaders.Reflections.Main] CubeStrength, 1) (2026-11-27)
 		D3DXVECTOR4		Linear = D3DXVECTOR4(1.0f, 1.0f, 0.0f, 0.0f);	// UNOFFICIAL TESR_LinearLighting (Includes/LinearLight.hlsl): x gamma (1 = off), y 1 / x
 		D3DXVECTOR4		ShadowContrast = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// UNOFFICIAL 2026-10-29 TESR_ShadowContrast (ObjectTemplate.hlsl, c93): x strength indoors
@@ -237,8 +237,18 @@ public:
 		float Gamma = 1.0f, NightGamma = 0.0f, FalloffMatch = 1.0f;
 	};
 	LinearSettingsStruct	LinearSettings;
-	bool		DecoupleGlowMaps = true;	// UNOFFICIAL 2026-11-23 [Shaders.PBR.Main] DecoupleGlowMaps (TESR_SharpSky.w; 2026-11-27 merge: c168.w is DeferredLandRoughF90)
+	bool		DecoupleGlowMaps = true;	// UNOFFICIAL 2026-11-23 [Shaders.PBR.Main] DecoupleGlowMaps (TESR_LinearScales.w)
 	float		GlowScale = 1.0f;			// UNOFFICIAL 2026-11-23 [Shaders.PBR.Main] GlowScale
+	bool		PbrV2 = true;				// UNOFFICIAL 2026-12-01 [Shaders.PBR.Main] PbrV2 (Compute/PbrCore.glsl)
+	float		AOScaleNow = 1.0f;			// UNOFFICIAL 2026-12-01 blended universal AOScale [0..2] for deferred passes & Rmaos
+	struct ShadowDetailStruct {
+		bool  Enabled = true;
+		float BumpedSkylight = 1.0f;
+		float WarmBounce = 0.65f;
+		float SkySheen = 0.45f;
+		float MicroCavity = 0.65f;
+	};
+	ShadowDetailStruct ShadowDetail;
 	void	ApplyLinearGamma();
 
 	// UNOFFICIAL 2026-10-21 [Shaders.PBR.LampFalloff] (Includes/LampFalloff.hlsl): the lamps' physically shaped falloff (Exterior outdoors,
