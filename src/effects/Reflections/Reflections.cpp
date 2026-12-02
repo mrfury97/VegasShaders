@@ -412,8 +412,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0xA3AF6439u }, { "ReflectionsRTResolve", 0x14EBEFEFu }, { "ReflectionsRayGen", 0xC429228Fu }, { "ReflectionsTemporal", 0x066142FFu },
-		{ "ReflectionsCapture", 0x8D26430Fu }, { "ReflectionsFilter", 0xAA13AFC6u },
+		{ "ReflectionsComposite", 0xA3AF6439u }, { "ReflectionsRTResolve", 0x3F0D3DA0u }, { "ReflectionsRayGen", 0xC429228Fu }, { "ReflectionsTemporal", 0x066142FFu },
+		{ "ReflectionsCapture", 0x28822221u }, { "ReflectionsFilter", 0xAA13AFC6u },
 		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -838,7 +838,7 @@ void ReflectionsEffect::UpdateConstants() {
 	Constants.Data3.z = (float)Settings.DebugView;
 	// UNOFFICIAL 2026-10-28: RT DebugView 1, 2, 4 are trace colours, shown as the composite shows DebugView 6's (as they are).
 	if (Settings.RtDebugView > 0 && Settings.RtDebugView != 3 && RtWanted()) Constants.Data3.z = 6.0f;
-	Constants.Data3.w = exterior && Settings.SkyFallback ? 1.0f : 0.0f;
+	Constants.Data3.w = exterior ? (Settings.SkyFallback ? 1.0f : -1.0f) : 0.0f;	// (2026-12-03) 1 outdoors on, -1 outdoors off, 0 indoors
 	Constants.Data4.x = Settings.DrawDistance;
 	Constants.Data4.z = Settings.ReflectAdd;
 	Constants.Data4.w = Settings.SpecularOcclusion;
@@ -980,7 +980,7 @@ float ReflectionsEffect::WetReach() {
 	const bool on = Enabled && Effect && normals && normals->Enabled && FdIndirect::UnifiedReflectionsOn() && (vulkan || FdIndirect::UnifiedCompiledIn()) &&
 		!TAAEffect::UpscaledBeforeEffects() &&
 		TheShaderManager->GameState.isExterior && !TheShaderManager->GameState.isUnderwater && Settings.RainWetness > 0.0f &&
-		DeferredWetness::FallbackMayDraw() && Settings.SkyFallback &&
+		DeferredWetness::FallbackMayDraw() &&
 		Textures.TraceSurface && Textures.BufferSurface && Textures.TempSurface && Textures.HistorySurface &&
 		!(RtPathTrace::Replacing() && TheSettingManager->GetSettingI("Main.Main.RayTracing", "PTReflectionsOff") != 0);
 	const float reach = on ? Settings.DrawDistance : 0.0f;
@@ -1348,7 +1348,7 @@ void ReflectionsEffect::UpdateWaterConstants() {
 static const UINT kSkyPanoSize = 512;
 void ReflectionsEffect::RenderSkyPano(IDirect3DDevice9* Device) {
 	panoReady = false;
-	if (!Settings.RtSkyPanorama || panoFailed || !TheShaderManager->GameState.isExterior || ExtFailed || !RtPassesWanted()) return;
+	if (!Settings.RtSkyPanorama || !Settings.SkyFallback || panoFailed || !TheShaderManager->GameState.isExterior || ExtFailed || !RtPassesWanted()) return;
 	if (!pano[0]) {
 		for (int i = 0; i < 2; i++)
 			if (FAILED(Device->CreateTexture(kSkyPanoSize, kSkyPanoSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &pano[i], NULL)) ||
@@ -1507,7 +1507,7 @@ void ReflectionsEffect::RenderCubeOnly(IDirect3DDevice9* Device) {
 // what it held belongs somewhere else.
 void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
 	GridStep();
-	Constants.Data3.w = TheShaderManager->GameState.isExterior && Settings.SkyFallback ? 1.0f : 0.0f;
+	Constants.Data3.w = TheShaderManager->GameState.isExterior ? (Settings.SkyFallback ? 1.0f : -1.0f) : 0.0f;
 	const bool cubeOn = CubeWanted();
 	const float cubeModeFlag = !cubeOn ? 0.0f : Settings.CubeMode == 0 ? 1.0f : (Settings.CubeMode >= 2 && WorldCubeReady()) ? 3.0f : 2.0f;
 	Constants.Cube2 = D3DXVECTOR4(Settings.CubeCapture, Settings.CubeFade, (float)(cubeLevels - 1), cubeModeFlag);
@@ -1534,7 +1534,10 @@ void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
 	const float moved = empty ? 0.0f : (float)sqrt(dx * dx + dy * dy + dz * dz);
 	const float moveScale = 2.0f * (std::max)(Settings.CubeMoveThreshold, 16.0f);
 	float movedDecay = (std::min)(moved / moveScale, 1.0f);
-	const bool skyFlush = panoSkyJumped;
+	const int skyFallbackNow = Settings.SkyFallback ? 1 : 0;
+	const bool skyFallbackChanged = cubeLastSkyFallback >= 0 && cubeLastSkyFallback != skyFallbackNow;
+	cubeLastSkyFallback = skyFallbackNow;
+	const bool skyFlush = panoSkyJumped || skyFallbackChanged;
 	panoSkyJumped = false;
 	// (2026-11-28, interiors on the bench) a restart (entering a cell, a load, a jump) also starts the world cube over at the new place, and
 	// it takes a few frames (two faces a frame) to draw its six faces: the capture restarted from the backdrop alone, and with the camera standing the world

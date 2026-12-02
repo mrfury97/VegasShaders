@@ -882,7 +882,7 @@ float4 TracePS(VSOUT IN, float2 vpos : VPOS) : COLOR0 {
 	[branch] if (confidence < 1.0 && SkyFallback > 0.0) {
 		skyShare = (1.0 - confidence) * smoothstep(0.0, 0.15, worldR.z);
 		skyShare *= lerp(1.0, lerp(NVR_ReflectionsSky.y, 1.0, tex2Dlod(NVR_ReflectionsSkyVis, float4(uv, 0, 0)).b), NVR_ReflectionsSky.x);	// UNOFFICIAL 2026-10-19 (no branch on the flag)
-		sum += SkyAlong(worldR) * skyShare;
+		sum += lerp(linearize(TESR_HorizonColor.rgb), linearize(TESR_SkyColor.rgb), sqrt(saturate(worldR.z))) * skyShare;
 		confidence += skyShare;
 	}
 	colour = sum / max(confidence, 1.0e-4);

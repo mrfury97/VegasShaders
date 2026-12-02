@@ -49,7 +49,9 @@ vec3 RtBounceColour(vec3 hitW, vec4 hitData, vec4 shade, vec4 bounce, float roug
     vec3 d2 = OctDecode(hitData.zw);
     source = vec2(0.0, 0.0);
     if ((hitFlags & 512u) != 0u || bounce.a <= 0.0) {   // the bounce met nothing within the reach: the sky (or what lies that way)
-        vec3 sky = SkyPanoOn ? PanoAlong(d2) : CubeOn > 0.0 ? EnvAlong(d2, roughness).rgb : SkyAlong(d2);
+        vec3 sky = (SkyPanoOn && SkyFallback > 0.0) ? PanoAlong(d2) :
+            CubeOn > 0.0 ? (EnvAlong(d2, roughness).rgb * EnvAlong(d2, roughness).a) :
+            SkyFallback > 0.0 ? SkyAlong(d2) : vec3(0.0);
         return bounce.rgb * sky;
     }
     vec3 p2 = hitW + d2 * bounce.a;
@@ -261,7 +263,7 @@ void main() {
     // UNOFFICIAL 2026-10-31 SkyPanorama: a ray that met nothing on its way out is the sky (or something past Distance in the haze):
     // the panorama as seen, all of the missing share, no horizon fade; not the cube (seen from the camera, it holds whatever lay
     // that way from there) and not the grid.
-    if (SkyPanoOn && rtOpen && confidence < 1.0 && !waterMiss) {
+    if (SkyPanoOn && SkyFallback > 0.0 && rtOpen && confidence < 1.0 && !waterMiss) {
         skyShare = 1.0 - confidence;
         sum += PanoAlong(worldR) * skyShare;
         confidence = 1.0;
@@ -283,7 +285,7 @@ void main() {
         skyShare = (1.0 - confidence) * smoothstep(0.0, 0.15, worldR.z);
         // (RT: a ray that met nothing within Distance needs no guess at how much of the sky is hidden.)
         if (!rtOpen) skyShare *= mix(1.0, mix(cb.sky.y, 1.0, textureLod(sampler2D(t_skyVis, LINEAR_S), uv, 0.0).b), cb.sky.x);
-        sum += SkyAlong(worldR) * skyShare;
+        sum += SkyGradientAlong(worldR) * skyShare;
         confidence += skyShare;
     }
     colour = sum / max(confidence, 1.0e-4);

@@ -126,7 +126,7 @@ void main() {
     if (confidence < 1.0 && SkyFallback > 0.0) {
         skyShare = (1.0 - confidence) * smoothstep(0.0, 0.15, worldR.z);
         skyShare *= mix(1.0, mix(cb.sky.y, 1.0, textureLod(sampler2D(t_skyVis, LINEAR_S), uv, 0.0).b), cb.sky.x);
-        sum += SkyAlong(worldR) * skyShare;
+        sum += SkyGradientAlong(worldR) * skyShare;
         confidence += skyShare;
     }
     colour = sum / max(confidence, 1.0e-4);
