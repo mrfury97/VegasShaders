@@ -7212,6 +7212,13 @@ Cost class: multi-pass (five passes), per-pixel loop. Pass 1 is a 49-step loop o
 The shader's own header (`src/hlsl/NewVegas/Effects/VolumetricClouds.fx.hlsl`) describes the passes. This file holds what the header does
 not: how the composite tells sky from surface, and the game's MSAA.
 
+### Pre-particle world sky composite (2026-12-02, 335b09f)
+
+FNV draws `Water -> Sky (Group 9) -> RenderBlended(0)` (above-water particles/smoke with `ZWRITEENABLE = FALSE`). Compositing clouds post-scene in `EffectChain` caused clouds to attenuate and overwrite smoke/mist plumes against the sky because particles leave sky depth untouched.
+- `RenderWorldSceneGraphHook` now calls `VolumetricCloudsEffect::RenderBuffersForWorld` before `TAA->BeginJitter` (unjittered frame camera) so cloud march, temporal history, and shadow map are ready mid-world.
+- `RenderBlendedHook` calls `VolumetricCloudsEffect::CompositeIntoWorldSky` right before `RenderBlended(This, 0)` (world scene, non-MSAA target), copying the active viewport to `RenderedSurface` and drawing technique `WorldSky` (index 15) at the far plane with hardware depth testing (`ZENABLE = TRUE`, `ZWRITEENABLE = FALSE`), so smoke and particles blend naturally in front of the clouds.
+- Post-scene `CompositePS` (`TESR_CloudsPhysical.z > 0.5`) and Vulkan `VolumetricCloudsComposite.frag` (`pc.skipSky != 0u`) skip the sky blend when in-world sky already ran, and `RenderClouds` skips the post-scene composite pass completely when ground shadows are already handled by `SunFar` / `RtSunShadows` / `ForwardCloudShadows` and `ShadowDebug` is off. Non-deferred MSAA, underwater, and `RtPathTrace::Replacing()` fall back cleanly to the post-scene composite. Bench-verified on Mesquite Mountains Crater (`cloud01`, `20261202-220944-slotA` D3D9 & `20261202-222926-slotA` Vulkan).
+
 ### Sky or surface: the composite
 
 The composite (technique 0, full resolution) puts the clouds over a pixel only where it is sky. Without the game's MSAA that is the depth
