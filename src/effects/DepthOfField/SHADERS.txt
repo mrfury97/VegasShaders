@@ -17,4 +17,17 @@ src/hlsl/NewVegas/Compute/DepthOfFieldFocus.frag
 src/hlsl/NewVegas/Compute/DepthOfFieldFocus.spv
 src/hlsl/NewVegas/Compute/DepthOfFieldMosaic.frag
 src/hlsl/NewVegas/Compute/DepthOfFieldMosaic.spv
+src/hlsl/NewVegas/Compute/DepthOfFieldPbr.glsl
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrCombine.frag
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrCombine.spv
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrFill.frag
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrFill.spv
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrFocus.frag
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrFocus.spv
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrGather.frag
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrGather.spv
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrPrefilter.frag
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrPrefilter.spv
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrTile.frag
+src/hlsl/NewVegas/Compute/DepthOfFieldPbrTile.spv
 src/hlsl/NewVegas/Effects/DepthOfField.fx.hlsl

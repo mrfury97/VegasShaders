@@ -7,6 +7,28 @@ BokehSize = 12.0                       # UNOFFICIAL, with Bokeh: radius in pixel
 BokehRotation = 0.0                    # UNOFFICIAL, with Bokeh: rotation of the polygon shape, in degrees.
 BokehMaxSprites = 4096                 # UNOFFICIAL, with Bokeh: most highlights scattered per frame (256-16384); the cost grows with the number of lights in view and their size.
 
+[_Shaders.DepthOfField.Modern]
+AdsApertureScale = 0.75                # [0.35-2.0] Aperture f-stop multiplier while aiming down sights (<1 = shallower cinematic focus on your target; 1 = unchanged).
+AdsClearRadius = 0.14                  # [0.05-0.35] Screen-height radius around screen center kept razor-sharp while aiming down sights so iron sights and reticles never blur.
+AdsWeaponBlur = 0.55                   # [0.0-1.0] Near-field optical blur on the close rear receiver and peripheral weapon housing while aiming down sights (0 = sharp weapon in ADS).
+Aperture = 2.8                         # [1.0-16.0] Physical lens aperture f-stop (f/1.4-2.0 cinematic shallow bokeh, f/2.8 balanced, f/5.6-8.0 subtle).
+BokehBlades = 6                        # [0-9] Aperture diaphragm shape: 0 = circular, 5-9 = polygonal bokeh blades (6 = hexagon).
+BokehHighlight = 0.85                  # [0.0-2.0] Linear HDR bokeh highlight energy boost so out-of-focus lamps and neon glow as crisp aperture discs.
+CatEye = 0.35                          # [0.0-1.0] Optical cat's-eye vignetting on off-axis bokeh discs near screen edges and corners.
+DebugView = 0                          # [0-1] 0 = off, 1 = signed Circle of Confusion (cyan = near foreground, green = in focus, orange = far background).
+DialogueAperture = 2.0                 # [1.0-16.0] Lens aperture f-stop used during NPC dialogue for cinematic shallow depth of field.
+Enabled = true                         # Modern physically based Depth of Field (thin-lens CoC, smooth diopter world autofocus, separated near/far bokeh, Pip-Boy DOF, and Weapon/ADS DOF). Off = legacy DoF.
+FarBlur = 1.0                          # [0.0-2.0] Far-field (background) blur multiplier.
+FocalLength = 50.0                     # [18.0-200.0] Virtual 35mm full-frame camera focal length in mm (35mm wider, 50mm standard prime, 85mm portrait bokeh).
+FocusSpeed = 0.35                      # [0.02-2.0] Smooth diopter autofocus rack time in seconds (lower = snappier, higher = cinematic pull).
+ManualFocus = 0.0                      # [0.0-500.0] 0 = automatic world-depth autofocus; >0 locks focus at this exact distance in metres.
+MaxBlur = 16.0                         # [4.0-40.0] Maximum bokeh disc radius in pixels at 1080p (scaled automatically with resolution).
+NearBlur = 0.65                        # [0.0-2.0] Near-field (foreground) blur multiplier.
+PipBoyBlur = 1.0                       # [0.0-2.0] World background bokeh strength while the Pip-Boy is open (the 3D Pip-Boy and arm stay razor-sharp; 0 = off).
+PipBoyFocus = 0.55                     # [0.25-2.0] Virtual arm's-length focus distance in metres when the Pip-Boy is open.
+Quality = 1                            # [0-2] Bokeh gather sample density: 0 = Low (19 taps), 1 = Medium (37 taps, default), 2 = High (61 taps).
+WeaponBlur = 0.0                       # [0.0-1.0] Hip-fire first-person weapon near-field blur (0 = weapon always razor-sharp while hip-firing; >0 softens close receiver when looking far).
+
 [_Shaders.DepthOfField.FirstPersonView]
 BaseBlurRadius = 1.0                   # Strength of the blurriness caused by depth of Field.
 BlurFallOff = 1.5                      # Hyperfocal distance (x1000). Before this distance, near and far field are blurred. After, only the near field is.
