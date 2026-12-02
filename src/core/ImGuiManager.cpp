@@ -369,6 +369,7 @@ void ImGuiManager::Initialize() {
 
 void ImGuiManager::Shutdown() {
 	Occlusion::ReleaseResources();
+	if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
 	CompileProgress::Finish();
 	if (!gOverlay.ready) return;
 	SetOverlayVisible(false);
@@ -602,6 +603,7 @@ static bool FollowDeviceState() {
 			DistantLandProto::ReleaseDefaultPool();
 			MaterialSSSProto::ReleaseDefaultPool();
 			Occlusion::ReleaseResources();
+			if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
 		}
 		gOverlay.deviceLost = true;
 		return false;

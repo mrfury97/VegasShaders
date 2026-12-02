@@ -5408,6 +5408,11 @@ void __fastcall RenderBlendedHook(void* This, UInt32 edx, UInt32 Arg) {
 	DeferredTransparents::ListScope forwardPlus;	// UNOFFICIAL 2026-11-15 DeferredTransparents: the table finished and checked for this list (off: nothing)
 	if (SandstormGlass::InWorldScene) ParticleShaders::CaptureWorldDepthBeforeBlended();	// UNOFFICIAL 2026-11-23: capture opaque depth before blended overlays/glass run
 	BlendedLayerFix::Scope layerFix(This, Arg, SandstormGlass::InWorldScene);	// UNOFFICIAL 2026-11-23: draw surface-hugging AO/decals before smoke/particles and keep their z-write off across RenderBlended
+	if (SandstormGlass::InWorldScene && ShaderSplit::CurrentContext == ShaderSplit::World && Arg == 0 &&
+		TheSettingManager->SettingsMain.Main.RenderEffects) {
+		if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds)
+			clouds->CompositeIntoWorldSky(TheRenderManager->device);
+	}
 	using namespace SandstormGlass;
 	bool hide = false, glass = false;
 	if (InWorldScene && (WorldDepth || GlassDepth)) {
@@ -5812,6 +5817,10 @@ void __fastcall RenderWorldSceneGraphHook(Main* This, UInt32 edx, Sun* SkySun, U
 	TAAEffect* TAA = TheShaderManager->Effects.TAA;
 	// UNOFFICIAL 2026-10-27 RenderScale ([Shaders.TAA.FSR], TAAUpscale.cpp): also sets the world camera's viewport to the lower internal
 	// resolution when that is on (the frame's first world scene only). A no-op otherwise.
+	if (FrameWorldCalls == 1 && TheSettingManager->SettingsMain.Main.RenderEffects) {
+		if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds)
+			clouds->RenderBuffersForWorld(TheRenderManager->device);
+	}
 	if (TAA) TAA->BeginJitter(FrameWorldCalls == 1);
 	// UNOFFICIAL terrain blending (off by default): the world's depth is copied as the first land shader of this scene binds.
 	TerrainShaders::BeginWorldScene();
