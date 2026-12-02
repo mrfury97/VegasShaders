@@ -1128,22 +1128,43 @@ BokehMaxSprites = 4096                 # UNOFFICIAL, with Bokeh: most highlights
 AdsApertureScale = 0.75                # [0.35-2.0] Aperture f-stop multiplier while aiming down sights (<1 = shallower cinematic focus on your target; 1 = unchanged).
 AdsClearRadius = 0.14                  # [0.05-0.35] Screen-height radius around screen center kept razor-sharp while aiming down sights so iron sights and reticles never blur.
 AdsWeaponBlur = 0.55                   # [0.0-1.0] Near-field optical blur on the close rear receiver and peripheral weapon housing while aiming down sights (0 = sharp weapon in ADS).
+AnamorphicSqueeze = 1.0                # [1.0-2.0] Anamorphic lens squeeze ratio (1.0 = spherical circular bokeh, 1.33-2.0 = cinematic vertical elliptical ovals).
 Aperture = 2.8                         # [1.0-16.0] Physical lens aperture f-stop (f/1.4-2.0 cinematic shallow bokeh, f/2.8 balanced, f/5.6-8.0 subtle).
-BokehBlades = 6                        # [0-9] Aperture diaphragm shape: 0 = circular, 5-9 = polygonal bokeh blades (6 = hexagon).
-BokehHighlight = 0.85                  # [0.0-2.0] Linear HDR bokeh highlight energy boost so out-of-focus lamps and neon glow as crisp aperture discs.
-CatEye = 0.35                          # [0.0-1.0] Optical cat's-eye vignetting on off-axis bokeh discs near screen edges and corners.
-DebugView = 0                          # [0-1] 0 = off, 1 = signed Circle of Confusion (cyan = near foreground, green = in focus, orange = far background).
+ApertureRotation = 0.0                 # [-180.0-180.0] Rotation of the polygonal aperture diaphragm and diffraction starburst spikes in degrees.
+BladeCurvature = 0.25                  # [0.0-1.0] Aperture blade curvature: 0 = sharp straight polygon blades, 1 = fully rounded circular diaphragm.
+BokehBlades = 6                        # [0-9] Aperture diaphragm shape: 0 = circular, 5-9 = custom polygonal blades (6 = hexagonal, 8 = octagonal).
+BokehDistortion = 0.0                  # [-0.5-0.5] Radial optical pincushion/barrel bokeh distortion toward screen edges and corners.
+BokehHighlight = 0.85                  # [0.0-2.0] Reversible HDR highlight energy expansion so bright lamps and neon render as luminous bokeh discs without shifting flat areas.
+CatEye = 0.35                          # [0.0-1.0] Optical cat's-eye radial compression on off-axis bokeh discs near screen edges and corners.
+ChromaticAberration = 0.25             # [0.0-1.0] Longitudinal (axial) chromatic aberration (LoCA): physical R/G/B focus shift tinting far vs near bokeh rims.
+CropFactor = 1.0                       # [0.5-3.0] Camera sensor crop factor (1.0 = Full Frame, 1.5 = APS-C, 2.0 = Micro Four Thirds).
+DebugView = 0                          # [0-12] Diagnostic overlay: 0=Off, 1=Signed CoC, 2=Near CoC, 3=Far CoC, 4=Focus Plane, 5=Depth, 6=Tile Class, 7=Blur Radius, 8=Aperture Shape, 9=Temporal History, 10=Disocclusion, 11=HDR Highlights, 12=4-Way Composite Split.
 DialogueAperture = 2.0                 # [1.0-16.0] Lens aperture f-stop used during NPC dialogue for cinematic shallow depth of field.
-Enabled = true                         # Modern physically based Depth of Field (thin-lens CoC, smooth diopter world autofocus, separated near/far bokeh, Pip-Boy DOF, and Weapon/ADS DOF). Off = legacy DoF.
+Diffraction = 0.20                     # [0.0-1.0] Fraunhofer aperture-blade diffraction starburst spikes on bright HDR highlights (scales with f-stop and blade count).
+DynamicScaling = true                  # Smoothly scales gather sample rings and scatter sprite budget when frame time exceeds DynamicTargetFps.
+DynamicTargetFps = 60.0                # [30.0-144.0] Frame-rate floor used by DynamicScaling to keep DoF responsive under heavy GPU load.
+Enabled = true                         # AAA physically based Vulkan Depth of Field (thin-lens CoC, hybrid compute gather + GPU-driven indirect HDR scatter, temporal stability, Pip-Boy DOF, and Weapon/ADS DOF). Off = legacy DoF.
 FarBlur = 1.0                          # [0.0-2.0] Far-field (background) blur multiplier.
-FocalLength = 50.0                     # [18.0-200.0] Virtual 35mm full-frame camera focal length in mm (35mm wider, 50mm standard prime, 85mm portrait bokeh).
+FocalLength = 50.0                     # [18.0-200.0] Virtual lens focal length in mm (35mm wide, 50mm standard prime, 85mm portrait bokeh).
+FocusDeadband = 0.015                  # [0.0-0.15] Diopter autofocus hysteresis deadband preventing micro-hunting on thin foliage or distant twigs.
 FocusSpeed = 0.35                      # [0.02-2.0] Smooth diopter autofocus rack time in seconds (lower = snappier, higher = cinematic pull).
-ManualFocus = 0.0                      # [0.0-500.0] 0 = automatic world-depth autofocus; >0 locks focus at this exact distance in metres.
+LensBreathing = 0.15                   # [0.0-1.0] Internal-focusing lens breathing (effective focal length shift at close focus distances).
+ManualFocus = 0.0                      # [0.0-500.0] 0 = automatic world-depth autofocus; >0 locks focus plane at this exact distance in metres.
 MaxBlur = 16.0                         # [4.0-40.0] Maximum bokeh disc radius in pixels at 1080p (scaled automatically with resolution).
 NearBlur = 0.65                        # [0.0-2.0] Near-field (foreground) blur multiplier.
+OnionRing = 0.20                       # [0.0-1.0] Subtle concentric aspheric lens element onion-ring modulation inside large bokeh discs.
+OpticalVignetting = 0.15               # [0.0-1.0] Physical aperture-coupled cos^4 optical vignetting (stronger wide open, fades stopped down).
 PipBoyBlur = 1.0                       # [0.0-2.0] World background bokeh strength while the Pip-Boy is open (the 3D Pip-Boy and arm stay razor-sharp; 0 = off).
 PipBoyFocus = 0.55                     # [0.25-2.0] Virtual arm's-length focus distance in metres when the Pip-Boy is open.
-Quality = 1                            # [0-2] Bokeh gather sample density: 0 = Low (19 taps), 1 = Medium (37 taps, default), 2 = High (61 taps).
+PupilClipping = 0.35                   # [0.0-1.0] Two-circle mechanical lens barrel exit-pupil clipping on off-axis corner bokeh discs.
+Quality = 1                            # [0-2] Quality preset: 0 = Performance (19 taps, gather-only), 1 = High (37 taps + GPU indirect HDR scatter + temporal), 2 = Cinematic (61-91 taps + full HDR scatter + full aberrations).
+ScatterEnabled = true                  # Hybrid GPU-driven indirect HDR highlight scattering (automatically disabled on Performance preset).
+ScatterIntensity = 1.0                 # [0.0-3.0] Brightness multiplier for scattered HDR bokeh discs (1.0 = exact energy conservation with gather subtraction).
+ScatterMaxSprites = 8192               # [256-16384] Maximum HDR highlight bokeh sprites scattered per frame (Cinematic preset raises floor to 12288).
+ScatterThreshold = 0.95                # [0.4-4.0] Linear HDR luminance threshold above which isolated out-of-focus highlights are extracted into bokeh sprites.
+SensorSize = 36.0                      # [8.0-70.0] Camera sensor width in mm (23.5 = APS-C, 36.0 = 35mm Full Frame, 44.0 = Medium Format).
+SphericalAberration = 0.20             # [-1.0-1.0] Energy-normalized bokeh disc profile: -1 = creamy Gaussian core, 0 = uniform flat disc, +1 = bright crisp rim.
+TemporalStability = 0.82               # [0.0-0.95] Motion-reprojected temporal DoF accumulation weight with depth/CoC disocclusion and YCoCg variance clamping (0 = off).
 WeaponBlur = 0.0                       # [0.0-1.0] Hip-fire first-person weapon near-field blur (0 = weapon always razor-sharp while hip-firing; >0 softens close receiver when looking far).
 
 [_Shaders.DepthOfField.FirstPersonView]
@@ -1188,7 +1209,6 @@ Enabled = false                        # Wether to activate the DOF effect in va
 Mode = 0                               # Chose when the DOF is activated: 0: always, 1: not during dialog, 2: only in dialog.
 NearBlurCutOff = 0                     # Close up range that doesn't get blurred to avoid blurry gun/player character.
 Radius = 1.5                           # Radius for the bokeh blur.
-
 [_Shaders.Exposure.Main]
 Mode = 0                               # UNOFFICIAL, live: 0 = the classic exposure (the settings above). 1 = eye adaptation (after Polyphony Digital's SIGGRAPH 2025 paper for Gran Turismo 7): two-stage auto-exposure (fast pupil and slow receptor adaptation, light faster than dark, limited so sunny days stay mildly glaring and nights stay dark) that meters the light reaching the eye from the whole field of view outdoors (sky dome, sky openness and sun shadow, not only the screen), plus auto white balance. Calibrate the Tonemapping Exposure once in full midday sun: its limits follow it. Uses the D3D9 pass (AvgLumaCompute and Histogram stand aside); the Adapt values below set it, MinBrightness / MaxBrightness / the adapt speeds do not.
 AdaptExposure = 1.0                 # [0.0-1.0] UNOFFICIAL, with Mode 1 (eye adaptation): strength of the eye adaptation's auto-exposure by day. 1 = full, 0 = off (the white balance can stay on).

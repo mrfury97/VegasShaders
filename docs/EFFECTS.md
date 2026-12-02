@@ -27,7 +27,7 @@ verifies it). An effect without a "yes" in the Doc column has no section yet.
 | [CombineDepth](#combinedepth) | - | yes | 3 | 0 | CombineDepth.cpp, CombineDepth.h | CombineDepth makes the picture's depth buffer that almost every Vegas Shaders effect reads. The game's own depth (the world, and the first-person weapon and han |
 | [CoverMap](../src/effects/CoverMap/) | - | - | 1 | 0 | CoverMap.cpp, CoverMap.h |  |
 | [Debug](#debug) | false | yes | 1 | 2 | Debug.cpp, Debug.h | Debug is a developer and fault-finding tool. With the overlay on, the player (or tester) sees a row of small panels across the top and a column of colour swatch |
-| [DepthOfField](#depthoffield) | true | yes | 31 | 6 | DepthOfField.cpp, DepthOfField.h | The effect blurs parts of the picture that are out of focus, the way a camera lens does. Near objects that are closer than the focus range blur into the foregro |
+| [DepthOfField](#depthoffield) | true | yes | 35 | 6 | DepthOfField.cpp, DepthOfField.h | The effect blurs parts of the picture that are out of focus, the way a camera lens does. Near objects that are closer than the focus range blur into the foregro |
 | [DitherBuster](#ditherbuster) | false | yes | 5 | 2 | DitherBuster.cpp, DitherBuster.h | DitherBuster removes the "dither" artefact that alpha-tested geometry (grass, foliage, fences and similar) produces under DXVK: single pixels that flicker betwe |
 | [Dream](#dream) | false | yes | 1 | 2 | Dream.cpp, Dream.h | The picture drifts into a trip. One dream level (0-1) drives everything: the middle of the picture twists slowly and the whole image wobbles, red and blue split |
 | [DustMotes](#dustmotes) | false | yes | 1 | 2 | DustMotes.cpp, DustMotes.h | Sparse, tiny specks of dust drifting in the air, visible only where light falls on them: round lamps, and (optionally) in the sun's shafts. A speck between you  |
@@ -1649,6 +1649,51 @@ The D3D9 chain also copies the source image each frame while the effect declares
    too, although that pass does not read it. Removing it needs a separate effect file or a C++ change.
 7. **Slider ranges.** Not checked; the C++ does not clamp the view values.
 8. **Sprite drop order.** Atomic counter, so which sprites are dropped at the budget is not deterministic (accepted by design).
+
+### 10. Modern AAA Physically Based Vulkan DoF (`[Shaders.DepthOfField.Modern]`, 2026-12-03)
+
+Active on technique 0 whenever `Modern.Enabled = true` and either the current view's `Enabled = true` or `PipBoyDofActive()` is true (leaving `DistantBlur`-only players untouched). Runs natively on the Vegas Shaders DXVK Vulkan extension (`ID3D9NvrExt`, `ID3D9NvrExtGeometry`, `ID3D9NvrExtGeometryScene`) with a 480-byte `std140` UBO (`set = 2, binding = 0`), a 32-byte push constant block, SSBOs (`FocusState`, `IndirectArgs`, `BokehSprites`), and FP16 intermediate targets (`A16B16G16R16F` / `R16F`).
+
+#### 10.1 Physically based camera model
+- **Effective sensor width:** $W_{\text{eff}} = \text{SensorSize} / \text{CropFactor}$ (default $36.0\,\text{mm} / 1.0$).
+- **Internal-focusing lens breathing:** $f_{\text{eff}} = \frac{f}{1 + b \cdot \frac{f}{S_1 - f}}$, where $b = \text{LensBreathing}$ and $S_1$ is the focus plane distance in metres ($1\,\text{m} = 70\,\text{game units}$).
+- **Thin-lens magnification & entrance pupil:** $A = f_{\text{eff}} / N$, $m = f_{\text{eff}} / (S_1 - f_{\text{eff}})$.
+- **Signed optical Circle of Confusion (full-resolution pixels):**
+  $$c_{\text{sensor}} = A \cdot m \cdot \frac{S_2 - S_1}{S_2}, \qquad r_{\text{px}} = \frac{c_{\text{sensor}}}{W_{\text{eff}}} \cdot W_{\text{screen}}$$
+  Negative values denote foreground (near-field), positive denote background (far-field), clamped to $\pm\text{MaxBlur} \cdot (H / 1080)$.
+- **Reversible HDR highlight knee:** To give bright post-tonemap lights realistic HDR bokeh energy without altering flat walls or sky, Prefilter expands linear radiance via $L_{\text{hdr}} = L / (1 - k \cdot \min(L, 0.98))$ ($k = \text{saturate}(\text{BokehHighlight} \cdot 0.44)$), and Combine applies the exact analytical inverse $L_{\text{ldr}} = L_{\text{hdr}} / (1 + k \cdot L_{\text{hdr}})$.
+
+#### 10.2 Optical aperture & aberrations
+- **Aperture diaphragm SDF (`PbrApertureSDF`):** Supports circular (`BokehBlades = 0`) and 5–9-blade custom polygons, `BladeCurvature` ($0$ straight polygon $\to$ $1$ circular), `ApertureRotation`, `AnamorphicSqueeze` ($1.0\text{–}2.0$ horizontal compression for vertical oval bokeh), `BokehDistortion` (off-axis radial pincushion/barrel warp), `CatEye` radial compression, and `PupilClipping` (two-circle entrance/exit barrel intersection scaling up at wide apertures).
+- **Spherical aberration (`SphericalAberration` $\in [-1, 1]$):** Energy-normalized radial kernel profile ($\int_0^1 2r f(r)\,dr = 1$): overcorrected ($>0$) emphasizes a crisp bright outer rim, undercorrected ($<0$) emphasizes a creamy Gaussian core, with subtle opposing sign in the near field.
+- **Onion rings (`OnionRing`):** Concentric aspheric element interference ripples inside large out-of-focus bokeh discs ($> 3\,\text{px}$).
+- **Longitudinal chromatic aberration (`ChromaticAberration`):** Axial R/G/B focus shift (LoCA) evaluating distinct per-channel aperture scales in scatter and radial channel weighting in gather (cyan/green rim far, warm/magenta rim near).
+- **Fraunhofer diffraction (`Diffraction`):** Aperture-blade starburst spikes ($N$ spikes for even blade count, $2N$ for odd) rotated with `ApertureRotation` and strengthening as f-stop increases.
+- **Optical vignetting (`OpticalVignetting`):** Aperture-coupled $\cos^4$ radial falloff applied in linear space in Combine.
+
+#### 10.3 Pip-Boy, Weapon & ADS integration
+- **Pip-Boy DOF:** Autofocus reads raw world depth (`DepthTexture`, never overwritten by 1st-person viewmodels). When the Pip-Boy opens, viewmodel pixels (`DepthTextureViewModel`) are locked to $\text{CoC} = 0$ and `vmProtect = 0` so the 3D Pip-Boy and arm stay razor-sharp while world focus snaps to `PipBoyFocus` ($0.55\,\text{m}$) on frame 0 (capturing blurred background even when the vanilla Pip-Boy pauses rendering).
+- **Weapon & ADS DOF:** Hip-fire uses `WeaponBlur` ($0$ = tack-sharp). Aiming down sights (`Player->IsAiming()` + $0.18\,\text{s}$ recoil hold) narrows the autofocus spot (`0.038 -> 0.011`), multiplies aperture by `AdsApertureScale`, applies `AdsWeaponBlur` to the close receiver/peripheral housing, and protects center sights/reticles inside `AdsClearRadius`. NPC dialogue uses `DialogueAperture`.
+
+#### 10.4 Native Vulkan hybrid gather/scatter pipeline (`src/hlsl/NewVegas/Compute/DepthOfFieldPbr*`)
+| Pass | Shader | Stage & Vulkan Features |
+|---|---|---|
+| 0. Focus | `DepthOfFieldPbrFocus.comp` | `[8,8,1]` compute, `shared` memory + Vulkan 1.1 `GL_KHR_shader_subgroup_arithmetic` 64-tap Vogel Gaussian world-depth autofocus + diopter deadband hysteresis + `VkDrawIndirectCommand` reset |
+| 1. Prefilter + HL Extract | `DepthOfFieldPbrPrefilter.comp` | `[8,8,1]` compute, 2×2 full-res CoC + Karis HDR prefilter + `shared`-memory 2×2 quad local-maxima highlight merging emitting `PbrBokehSprite` via `atomicAdd(indirect.instanceCount, 1)` and subtracting extracted energy from gather (exact energy conservation) |
+| 2. Tile Classify & Dilate | `DepthOfFieldPbrTile.comp` | `[8,8,1]` compute, Vulkan 1.1 subgroup + `shared`-memory 16×16 full-res tile min/max depth & CoC reduction classifying tiles (`0` sharp skip, `1` uniform far, `2` complex far edge, `3` near+far overlap) + separable H/V dilation (`±2..3` tiles) |
+| 3. HDR Bokeh Scatter | `DepthOfFieldPbrScatter.vert` (`VS.spv`) + `DepthOfFieldPbrScatterFS.frag` | GPU-driven indirect instanced quad draw (`ID3D9NvrExtGeometryScene::DrawGeometryScene`, `pIndirectArgs`, `NVR_EXT_BLEND_ADD` into half-res `A16B16G16R16F`), full analytical multi-channel LoCA SDF, diffraction & foreground depth occlusion |
+| 4. Adaptive Gather | `DepthOfFieldPbrGather.comp` | `[8,8,1]` compute, tile-classified fast paths, adaptive 2–5 concentric rings (19–91 taps) rotated with frame-animated IGN, full aperture optics, strict near/far occlusion |
+| 5. Flood-Fill + Temporal | `DepthOfFieldPbrTemporal.comp` | `[8,8,1]` compute, 3×3 CoC-aware tent flood-fill + camera & `ObjectMotion` world reprojection + depth/CoC/focus-velocity disocclusion rejection + 3×3 YCoCg variance clamping |
+| 6. Composite + Debug | `DepthOfFieldPbrCombine.frag` | Full-res graphics pass combining sharp, stabilized far/near gather, energy-conserved HDR scatter, Pip-Boy/ADS protection, optical vignetting, and all 12 debug visualization modes (`DebugView = 0..12`) |
+
+#### 10.5 Presets, dynamic scaling & measured GPU cost (1080p, RTX 4070 Ti SUPER, Slot A `v-strip-night`, 120 samples)
+| Preset (`Quality`) | Gather Rings | GPU Indirect Scatter | Temporal Cap | Measured Total (p50 / avg) | Sub-Pass Breakdown (p50) |
+|---|---|---|---|---|---|
+| `0` Performance | 2 (19 taps) | Off | 0.55 | **0.20 ms / 0.23 ms** | Focus 0.004, Prefilter 0.032, Tile 0.014, Gather 0.075, Temporal 0.037, Combine 0.038 ms |
+| `1` High (default) | 3 (37 taps, adaptive) | On (up to 8192 sprites) | 0.85 | **0.30 ms / 0.30 ms** | Focus 0.003, Prefilter 0.032, Tile 0.013, Scatter ~0.050, Gather 0.129, Temporal 0.038, Combine 0.038 ms |
+| `2` Cinematic | 4–5 (61–91 taps) | On (12288–16384 sprites) | 0.92 | **0.57 ms / 0.52 ms** | Focus 0.003, Prefilter 0.032, Tile 0.013, Scatter 0.155, Gather 0.302, Temporal 0.036, Combine 0.035 ms |
+
+`DynamicScaling` smoothly scales gather ring count and scatter sprite budget (`0.50..1.0`) when smoothed frame time exceeds `DynamicTargetFps`. Debug views `DebugView = 1..12`: `1` Signed CoC, `2` Near CoC, `3` Far CoC, `4` Focus Plane, `5` Depth Reconstruction, `6` Tile Classification, `7` Blur Radius, `8` Live Analytical Aperture Shape (center + corner cat-eye + diffraction), `9` Temporal History Weight, `10` Disocclusion Mask, `11` HDR Highlight Extraction, `12` 4-Way Composite Split.
 
 ## DitherBuster
 
