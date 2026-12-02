@@ -2574,3 +2574,21 @@ enabled) changes when grass is **built**; culling changes what is **drawn**. No 
 - **Handed on (room 05):** ENGINE.md lacks `BSFadeNode::OnVisible` 0xB4E490 (vtable slot 0x10A9064), `BSTreeNode::OnVisible` 0x66BF50
   (0x10669B8), `BSMultiBoundNode::OnVisible` 0xC46F60 (0x10C1DE8), `Animation::UpdateQueuedScenegraph` 0x493930, `UpdateParticlesOnly`
   0x5526F0; `hookscan.py` misses VS's `CpuSplit` patches at 0x87415B / 0x874180.
+
+### Upgrade (2026-12-02, Packages A–D)
+Native occlusion culling (`src/core/Occlusion.h`) was upgraded across Packages A–D while retaining `Occlusion = 0` as the default:
+- **Package A (Correctness, Speed & Safety):** Per-pixel actor masking (`kind > 1.5`) in `OcclusionGrid.hlsl` & `OcclusionGrid.comp`; tightened hole fill (`<= 0.5%` / `<= 6u`); conservative slow-move `Prev` max merge; `APP_CULLED` sub-mesh guard (`hasCulledChild` -> animated); `+8u` Z padding on flat ground props (`height < 16u`); conflict guard disabling native hooks when `FNV-Occlusion-Culling.dll` or `OcclusionCulling.dll` is loaded; lazy resource allocation + `ReleaseResources()` on device lost/resize/shutdown (`ImGuiManager.cpp`); SSE2 4-wide projection (`CoveredPure`) with coarse-first `2x2` accept and 4-corner reject; SoA open-addressing `Table`/`Records` split; and deferred `SunOcclusionMask` ordering (`ShadowSunCascades.cpp`: after `IsRefracting` on refs and after `SunCastMask` on land).
+- **Package B (Vulkan Compute Hi-Z + Async Readback):** `OcclusionGrid.comp` + `OcclusionHizMip.comp` compute the 6-level `(far, near)` Hi-Z pyramid on DXVK (~`0.050–0.076 ms` GPU) and copy via `ID3D9NvrExtReadback` ring of 4 (`0.090–0.120 ms` CPU lock+copy, `1.0` frames old, `0.00` late copies a frame), keeping `OcclusionGrid.hlsl` D3D9 fallback intact.
+- **Package C (Dedicated Worker Thread):** Lock-free `Occlusion::Worker` (`[Main.Main.Performance] OcclusionWorker = true`) runs Phase 1 (reprojection + mips -> `GridReady`) and Phase 2 (static `Records` coverage -> `BatchDone`) alongside shadow maps (`worker wait 0.001–0.051 ms` still, `0.155 ms` moving).
+- **Package D (Interior Lamps/Cubes, GPU Grass Hi-Z & Debug Overlay):**
+  - `Occlusion::IsLampHidden()` skips occluded interior lamps from `ManyLamps.h` froxel binning, demotes them (`+2e6f`) and skips `LampVisibility::Request` queries in `ShaderManager.cpp`, and skips occluded interior point-shadow cube redraws (`NoteCubeSkipped`) in `ShadowManager.cpp`.
+  - `GpuGrassCull.comp` (`GpuGrassCull.spv` + `GpuGrassCount.spv`) binds the previous-frame GPU Hi-Z buffer (`SlotHiz = 8`, `Occlusion::GetPrevGpuHiz`) and 176-byte `HizPush` constants to conservatively cull occluded grass clumps.
+  - `[Main.Main.Performance] OcclusionDebug = 0/1` draws ImGui foreground bounding rects (`RenderOcclusionDebug` in `ImGuiManager.cpp`).
+
+Measured Slot A A/B (`Occlusion = 0` vs `Occlusion = 1`, `occl-ab` / `occl-move`, `1920x1080`, DXVK, 2026-12-02, `log_gate` `GATE: PASS` on all scenes):
+- `oc-freeside`: Game frame total ~`10.94 -> 8.08 ms` (`-2.86 ms`), Hi-Z compute `0.050 ms`, `512/542` objs culled, `0 / 179,700` false culls.
+- `oc-vault21`: Game frame total ~`13.08 -> 11.33 ms` (`-1.75 ms`), Hi-Z compute `0.052 ms`, `184/591` lamps culled, `18–38 / 40,222` (`0.04–0.09%`) false-cull checks, `abcmp` luma diff `-0.0` (`|diff| 0.88`).
+- `oc-strip`: Game frame total ~`12.88 -> 11.99 ms` (`-0.89 ms`), Hi-Z compute `0.055–0.061 ms`, `312/379` objs culled, `215 / 104,653` (`0.21%`) silhouette false-cull checks, zero visible difference in `held.png`.
+- `v-strip-night`: Game frame total ~`12.28 -> 12.59 ms` (`+0.31 ms`, alongside `First person: deferred` variance `0.174 -> 0.441 ms`), Hi-Z compute `0.050–0.051 ms`, `53/132` objs culled, `abcmp` `B-A +0.1`. Kept `Occlusion = 0` default per `v-strip-night` regression gate.
+- `oc-goodsprings` (with `GPUGrass.Enabled = true`): Game frame total ~`10.94 -> 10.75 ms`, `GPU grass (cull + draw)` `0.075–0.086 -> 0.065–0.071 ms` (`40,230 -> 22,410` far strands), `0 / 91,500` false culls, identical visible grass in `held.png`.
+- `oc-strip` moving tour (`occl-move`, 38 pan+walk shots): `99%` usable frames, `reproject 0.370 ms`, `worker wait 0.155 ms`, `38 / 15,191` (`0.25%`) false-cull checks, zero visible popping across pan/walk frames.

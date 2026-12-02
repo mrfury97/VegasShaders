@@ -131,8 +131,9 @@ void ShadowManager::WalkSunCell(TESObjectCELL* Cell, unsigned mask) {
 			if (node->WithinFrustum(SunPlanes[c])) inMask |= 1u << c;
 		}
 		if (inMask && refNode) inMask = SunCastMask(refNode->GetWorldBound(), inMask);	// UNOFFICIAL 2026-11-04 CasterCulling
-		if (inMask && refNode) inMask = SunOcclusionMask(refNode, refNode->GetWorldBound(), inMask);	// UNOFFICIAL 2026-11-29 Occlusion
 		if (!inMask || IsRefracting(entry->item)) continue;
+		if (refNode) inMask = SunOcclusionMask(refNode, refNode->GetWorldBound(), inMask);	// UNOFFICIAL 2026-11-29 Occlusion
+		if (!inMask) continue;
 #if NVR_TEST_TOOLS
 		OrthoProbe::CurrentRef = entry->item;
 #endif
@@ -206,7 +207,6 @@ void ShadowManager::WalkSunChildren(NiAVObject* Root, unsigned mask, bool isLand
 					unsigned in = 0;
 					for (unsigned t = cm, c; t; ) { t = ForEachSunCascade(t, c); if (mbNode->spMultiBound->spShape->WithinFrustum(*SunPlanes[c])) in |= 1u << c; }
 					cm = in;
-					if (cm && isLand && !isLOD) cm = SunOcclusionMask(child, child->GetWorldBound(), cm);	// UNOFFICIAL 2026-11-29 Occlusion: land squares
 				}
 			}
 			else {
@@ -216,6 +216,7 @@ void ShadowManager::WalkSunChildren(NiAVObject* Root, unsigned mask, bool isLand
 			}
 			if (!cm) continue;
 			if (!isLOD) cm = SunCastMask(child->GetWorldBound(), cm);	// UNOFFICIAL 2026-11-04 CasterCulling: skip LOD chunks (distant ridges taller than CasterDrop cast into Near/Middle at low sun)
+			if (cm && isLand && !isLOD) cm = SunOcclusionMask(child, child->GetWorldBound(), cm);	// UNOFFICIAL 2026-11-29 Occlusion: land squares
 			if (!cm) continue;
 
 			if (!WalkSunIsTree && child->IsFadeNode() && static_cast<BSFadeNode*>(child)->FadeAlpha < TheShaderManager->Effects.ShadowsExteriors->Settings.ShadowMaps.CasterFadeMin) { FrameJournal::FadeDrops++; continue; } // stop rendering fadenodes below a certain opacity (UNOFFICIAL 2026-10-28: CasterFadeMin)

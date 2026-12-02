@@ -41,6 +41,7 @@
 #include "DistantLandProto.h"	// UNOFFICIAL 2026-11-25 device reset release
 #include "DistantLandTerrain.h"	// UNOFFICIAL 2026-11-25 device reset release
 #include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 device reset release
+#include "Occlusion.h"
 #include "DxvkLoader.h"
 
 // The settings overlay (ImGui on the game's D3D9 device). Layout, top to bottom: a menu bar (File / View / Tools and the
@@ -367,6 +368,7 @@ void ImGuiManager::Initialize() {
 }
 
 void ImGuiManager::Shutdown() {
+	Occlusion::ReleaseResources();
 	CompileProgress::Finish();
 	if (!gOverlay.ready) return;
 	SetOverlayVisible(false);
@@ -599,6 +601,7 @@ static bool FollowDeviceState() {
 			DistantLandTerrain::OnDeviceLost();
 			DistantLandProto::ReleaseDefaultPool();
 			MaterialSSSProto::ReleaseDefaultPool();
+			Occlusion::ReleaseResources();
 		}
 		gOverlay.deviceLost = true;
 		return false;
@@ -1019,6 +1022,27 @@ static void DrawTwoPanels() {
 
 // ---- Every frame -------------------------------------------------------------------------------------------------------------
 
+static void RenderOcclusionDebug() {
+	if (!Occlusion::DebugOverlay) return;
+	ImDrawList* dl = ImGui::GetForegroundDrawList();
+	if (!dl) return;
+	const ImVec2 disp = ImGui::GetIO().DisplaySize;
+	const auto& boxes = Occlusion::DebugBoxes[Occlusion::DebugReadIdx];
+	int objCnt = 0, falseCnt = 0, lampCnt = 0;
+	for (const auto& b : boxes) {
+		const ImU32 col = b.kind == 1 ? IM_COL32(255, 50, 50, 230) : b.kind == 2 ? IM_COL32(255, 220, 60, 190) : IM_COL32(60, 230, 120, 180);
+		if (b.kind == 1) falseCnt++;
+		else if (b.kind == 2) lampCnt++;
+		else objCnt++;
+		dl->AddRect(ImVec2(b.x0 * disp.x, b.y0 * disp.y), ImVec2(b.x1 * disp.x, b.y1 * disp.y), col, 0.0f, 0, b.kind == 1 ? 2.5f : 1.5f);
+	}
+	char label[128];
+	sprintf_s(label, "Occlusion Debug (mode %d%s) | hidden obj: %d  lamps: %d  false: %d",
+		Occlusion::Mode, Occlusion::UseWorker ? " worker" : "", objCnt, lampCnt, falseCnt);
+	dl->AddRectFilled(ImVec2(14.0f, 44.0f), ImVec2(14.0f + ImGui::CalcTextSize(label).x + 14.0f, 66.0f), IM_COL32(12, 14, 18, 190), 3.0f);
+	dl->AddText(ImVec2(21.0f, 48.0f), falseCnt > 0 ? IM_COL32(255, 90, 90, 255) : IM_COL32(160, 240, 180, 255), label);
+}
+
 static void DrawMenuFrame() {
 	if (InterfaceManager->IsActive(Menu::MenuType::kMenuType_Main)) {	// the game's main menu: only the hint
 		RenderMainMenuToast();
@@ -1027,6 +1051,7 @@ static void DrawMenuFrame() {
 		return;
 	}
 	RenderProfilerIndicator();
+	RenderOcclusionDebug();
 	RenderTwinDllWarning(false);
 	RenderInstallNotice(false);
 	bool reopenProbe = false;

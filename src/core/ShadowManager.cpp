@@ -3028,6 +3028,10 @@ void ShadowManager::RenderShadowMaps() {
 				if (GpuTimer::Enabled && now.staticCasters) statStaticReused++;
 				continue;
 			}
+			if (!exteriorCell && Occlusion::Mode == 1 && Occlusion::IsLampHidden(shadowLight, &now.x, now.radius)) {
+				Occlusion::NoteCubeSkipped();
+				continue;
+			}
 			// UNOFFICIAL 2026-10-18 diagnostic (intshadow): lamps redrawn because they moved -- how far, and whether they wander or
 			// jitter round one place (a flickering light's movement) -- with the F10 profile on.
 			if (GpuTimer::Enabled && why == PointShadowRedraw::Moved) {

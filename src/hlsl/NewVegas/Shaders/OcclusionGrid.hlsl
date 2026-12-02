@@ -22,15 +22,16 @@ float4 main(float2 vpos : VPOS) : COLOR0 {
     const float2 first = floor(vpos) * 8.0f - 1.0f;
     const float2 last = OG_Size.xy - 1.0f;	// pixels past the rect's edge read its last row / column (CLAMP within the rect)
     float farthest = 0.0f, nearest = kNothing, farthestAll = 0.0f;
-    // two rows a step; the G-buffer's actor mark is read once per 2 x 2 pixels (actors are far wider than that; 100 + 25 reads a cell)
+    // Two rows at a time, sampling OG_Normals per pixel so actor edges never leak static occluder depth into neighbors.
     [loop] for (int j = 0; j < 10; j += 2) {
         [unroll] for (int i = 0; i < 10; i += 2) {
             const float2 block = first + float2(i, j);
-            const float kind = OG_Cell.z > 0.5f ? tex2Dlod(OG_Normals, float4((clamp(block, 0.0f, last) + 0.5f) * OG_Size.zw, 0.0f, 0.0f)).a : 0.0f;
-            const bool actor = kind > 1.5f;	// actors never hide anything
             [unroll] for (int k = 0; k < 4; k++) {
                 const float2 px = clamp(block + float2(k == 1 || k == 3 ? 1.0f : 0.0f, k >= 2 ? 1.0f : 0.0f), 0.0f, last);
-                float z = tex2Dlod(OG_Depth, float4((px + 0.5f) * OG_Size.zw, 0.0f, 0.0f)).x;
+                const float2 uv = (px + 0.5f) * OG_Size.zw;
+                const float kind = OG_Cell.z > 0.5f ? tex2Dlod(OG_Normals, float4(uv, 0.0f, 0.0f)).a : 0.0f;
+                const bool actor = kind > 1.5f;	// actors never hide anything
+                float z = tex2Dlod(OG_Depth, float4(uv, 0.0f, 0.0f)).x;
                 z = (z > 0.0f && z < 1.0e7f) ? z : kNothing;	// cleared depth (sky) or a bad value: nothing there
                 nearest = min(nearest, z);
                 farthestAll = max(farthestAll, z);

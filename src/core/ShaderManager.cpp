@@ -1893,6 +1893,9 @@ void ShaderManager::GetNearbyLights(ShadowSceneLight* ShadowLightsList[], NiPoin
 				if (tier == 1) key += 1.0e5f;
 				else if (tier >= 2) key += 1.0e6f;
 			}
+			if (!GameState.isExterior && Occlusion::Mode == 1 && Occlusion::IsLampHidden(node->data, &lampAt.x, lampReach)) {
+				key += 2.0e6f;
+			}
 			rankedLamps.insert({ key, node->data });
 			note(node->data, 0, lampDistance, key, lamp);
 		}
@@ -1914,7 +1917,10 @@ void ShaderManager::GetNearbyLights(ShadowSceneLight* ShadowLightsList[], NiPoin
 		wants.reserve(rankedLamps.size());
 		for (const auto& e : rankedLamps) {
 			NiPointLight* L = e.second->sourceLight;
-			if (L) wants.push_back({ e.second, D3DXVECTOR3(L->m_worldTransform.pos.x, L->m_worldTransform.pos.y, L->m_worldTransform.pos.z), L->Spec.r * lampCfg->LightRadiusMult });
+			if (!L) continue;
+			const float reach = L->Spec.r * lampCfg->LightRadiusMult;
+			if (!GameState.isExterior && Occlusion::Mode == 1 && Occlusion::IsLampHidden(e.second, &L->m_worldTransform.pos.x, reach)) continue;
+			wants.push_back({ e.second, D3DXVECTOR3(L->m_worldTransform.pos.x, L->m_worldTransform.pos.y, L->m_worldTransform.pos.z), reach });
 		}
 		LampVisibility::Request(wants);
 	}

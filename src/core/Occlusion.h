@@ -1,60 +1,57 @@
 #pragma once
 
-// UNOFFICIAL 2026-11-29 Occlusion ([Main.Main.Performance] Occlusion; docs/DESIGN.md "Occlusion culling"). The game culls only by the
-// view cone, fade distance and LOD: everything inside the view is drawn, even behind a wall. This hides, from the main view only, what
-// the world's own depth proves covered. Deferred renderer only (it needs the deferred depth and the G-buffer).
-//   1. The grid (GPU, once a frame, AtDepth): at the main opaque list's end (Render.cpp DeferredSpan, right after DeferredDepth::AtSpanEnd)
-//      a small D3D9 pass (Shaders/OcclusionGrid.hlsl) turns the world's linear view z and the G-buffer's COLOR3 into one cell per ~8 x 8
-//      pixels: the farthest view z that may hide things (actors and sky count as "nothing in front") and the nearest view z. It is copied
-//      into a ring of 4 system-memory surfaces (GetRenderTargetData) and locked a few frames later without waiting (the Diagnostics.cpp
-//      pattern), on native D3D9 and under DXVK alike.
-//   2. Now's view (CPU, BeginMain, at the start of the main view's gathering): the newest grid that has arrived (2-4 frames old) is moved
-//      to where the current camera sees it (each cell's point is reprojected; where several land in one cell the farthest wins; holes stay
-//      "nothing in front"), then reduced to a few coarser levels (max of 2 x 2).
-//   3. The test (CPU, in the engine's own OnVisible calls of the main view): the node's box (8 corners: oriented from its meshes' vertices,
-//      or its bound) is projected with the current camera; it is covered when its nearest point lies beyond the farthest occluder of every
-//      cell it touches. A node covered in 2 frames running is skipped (the engine then skips its walk, its draws and their lamp passes);
-//      it is drawn again the first frame it is not covered.
-// Object handling (which nodes, their boxes, land quadrants / grass groups / terrain LOD chunks under BSMultiBoundNode, trees) comes from
-// the owner's FNV-Occlusion-Culling 1.2.3 (GPL-3, github.com/mrfury97/FNV-Occlusion-Culling), without its occlusion queries, scheduler,
-// camera guard and two-answer rule. Never hidden: the player, anything within NearDistance, water, projectiles, a fade node that has not
-// faded in yet (VS's RT scene walk skips fade alpha 0: the old plugin's objects hidden from load never faded in and left RT).
-// Hooks (checked by fnvlookup / the .rdata; chained to whatever is there): the main gathering call 0x87415B (TESMain::DrawScene ->
-// BSShaderUtil::AccumulateScene 0xB6BEE0; CpuSplit wraps it too), and the OnVisible vtable slots of BSFadeNode (0x10A9064 -> 0xB4E490),
-// BSTreeNode (0x10669B8 -> 0x66BF50) and BSMultiBoundNode (0x10C1DE8 -> 0xC46F60, often lStewieAl's Tweaks first).
-// [Main.Main.Performance] Occlusion: 0 off (nothing drawn, nothing hidden), 1 on, 2 measure only (everything as 1, nothing hidden: the
-// log's counts and costs for an A/B). Live. Log: an OCCLUSION block every 300 world frames while F10 profiling is on, with a false-cull
-// check: when a frame's own grid arrives, every box that frame hid is tested again against it, in that frame's own view (a box not
-// covered there was hidden wrongly).
+// UNOFFICIAL 2026-11-29 / 2026-12-02 Occlusion ([Main.Main.Performance] Occlusion; docs/DESIGN.md "Occlusion culling").
+// Hides occluded objects, trees, land quadrants, grass groups, terrain LOD, interior lamps/cubes, sun shadow casters
+// (swept volume), and GPU grass tufts whose screen-space bounds lie strictly behind opaque static world depth.
+// Deferred renderer only (reads DeferredDepth::LinearTexture + CapturedNormals::Texture G-buffer).
+//
+// Pipeline:
+//   1. GPU Hi-Z grid (AtDepth):
+//      - DXVK compute path: OcclusionGrid.comp (shared-memory 10x10 with exact per-pixel actor mask) +
+//        OcclusionHizMip.comp (mips 1..5) + ID3D9NvrExtReadback zero-stall CopyToReadback/TryReadback.
+//      - Native D3D9 / fallback path: Shaders/OcclusionGrid.hlsl (per-pixel actor mask) + GetRenderTargetData ring.
+//   2. Worker thread (BeginMain -> WaitGridReady / WaitBatchDone):
+//      - Reprojects/merges newest finished readback (both Src & Prev during slow camera motion so animated signs /
+//        opening doors never occlude behind them), builds CPU Hi-Z mips, and tests active static boxes off-thread.
+//   3. Main-thread hooks & subsystems:
+//      - BSFadeNode / BSTreeNode / BSMultiBoundNode::OnVisible hooks read pre-tested worker flags (or SSE2 +
+//        coarse-first Covered() fallback), ShadowManager::SunOcclusionMask / indoor lamp & cube culling, GpuGrass Hi-Z.
 
 #include <vector>
 #include <unordered_map>
 #include <cmath>
 #include <cstring>
+#include <float.h>
+#include <emmintrin.h>
 #include "GpuProfiler.h"
 #include "DeferredDepth.h"
 #include "CapturedNormals.h"
 #include "ShaderRecord.h"
 #include "RenderRect.h"
+#include "DxvkCompute.h"
 
 namespace Occlusion {
 
 	inline const char* kSection = "Main.Main.Performance";
-	constexpr float kNothing = 1.0e30f;			// a cell with nothing in front (sky, actors, a hole)
+	constexpr float kNothing = 1.0e30f;			// cell with nothing in front (sky, actors, boundary hole)
 	constexpr float kNearDistance = 300.0f;		// boxes closer than this are never hidden
-	constexpr float kMinRadius = 40.0f;			// smaller objects are never tested (the old plugin's release INI)
-	constexpr float kTightBoxMargin = 4.0f;		// a box measured from the vertices is padded off its own surfaces
-	constexpr UInt32 kMaxAge = 6;				// a grid older than this (frames) is not used
-	constexpr float kMaxMove = 400.0f;			// nor one made more than this far from the camera's place now
+	constexpr float kMinRadius = 40.0f;			// smaller objects are never tested
+	constexpr float kTightBoxMargin = 4.0f;		// tight vertex box padding
+	constexpr float kFlatPropExtraZ = 8.0f;		// extra vertical margin for flat ground props (< 16u high)
+	constexpr UInt32 kMaxAge = 6;				// max frame age of readback grid
+	constexpr float kMaxMove = 400.0f;			// max camera displacement from readback grid
 	constexpr int kLevels = 6;
+	constexpr UINT kMaxCpuW = 320;
 
 	inline int Mode = 0;						// this frame: 0 off, 1 hide, 2 measure only
-	inline bool Faulted = false, Installed = false;
+	inline int DebugOverlay = 0;				// [Main.Main.Performance] OcclusionDebug (0/1)
+	inline bool UseWorker = true;				// [Main.Main.Performance] OcclusionWorker
+	inline bool Faulted = false, Installed = false, ExternalConflict = false;
 	inline DWORD MainThread = 0;
 
 	template <typename T> inline T& At(void* base, UInt32 offset) { return *(T*)((char*)base + offset); }
 
-	// ---- engine facts (the old plugin's, checked there against fnvlookup and the .rdata) ----
+	// ---- engine facts (FNV 1.4.0.525) ----
 	namespace Game {
 		constexpr UInt32 PlayerPtr = 0x011DEA3C;
 		constexpr UInt32 Form_Type = 0x04, Form_ID = 0x0C, Ref_Base = 0x20;
@@ -92,7 +89,6 @@ namespace Occlusion {
 	}
 	inline bool NameIs(void* node, const char* name) { const char* n = node ? At<const char*>(node, Game::Ni_Name) : nullptr; return n && strcmp(n, name) == 0; }
 
-	// ---- a camera (the main view's NiCamera: rotation columns forward, up, right; frustum at distance 1) ----
 	struct View {
 		float pos[3], fwd[3], up[3], side[3];
 		float l, r, t, b, n;
@@ -106,110 +102,270 @@ namespace Occlusion {
 		const NiPoint3& p = cam->m_worldTransform.pos;
 		v.pos[0] = p.x; v.pos[1] = p.y; v.pos[2] = p.z;
 		for (int i = 0; i < 3; i++) { v.fwd[i] = a.data[i][0]; v.up[i] = a.data[i][1]; v.side[i] = a.data[i][2]; }
-		// without TAA / DLSS jitter (it shifts the frustum's edges by a fraction of a pixel each frame, after the shadow maps): centred, same size
 		const float hw = (cam->Frustum.Right - cam->Frustum.Left) * 0.5f, hh = (cam->Frustum.Top - cam->Frustum.Bottom) * 0.5f;
 		v.l = -hw; v.r = hw; v.t = hh; v.b = -hh; v.n = cam->Frustum.Near;
 		v.valid = v.r > v.l && v.t > v.b && v.n > 0.0f && !cam->Frustum.Ortho;
 	}
 
-	// ---- the grid (GPU) and its copies ----
+	// ---- GPU Hi-Z + Readback ring ----
+	struct MipLayout { UINT off, w, h; };
+	inline void ComputeMipLayout(UINT w0, UINT h0, MipLayout out[kLevels], UINT* totalElems = nullptr) {
+		UINT off = 0, w = w0, h = h0;
+		for (int k = 0; k < kLevels; k++) {
+			out[k] = { off, w, h };
+			off += w * h;
+			w = (w + 1) / 2; h = (h + 1) / 2;
+		}
+		if (totalElems) *totalElems = off;
+	}
+
+	inline UINT ScreenW = 0, ScreenH = 0;
+	inline IDirect3DDevice9* Dev = nullptr;
+	inline bool ResourcesReady = false, ResourcesAttempted = false;
+
+	// D3D9 fallback resources
 	inline ShaderRecordPixel* GridPass = nullptr;
 	inline bool GridFailed = false;
 	inline IDirect3DTexture9* GridTexture[4] = {};
-	inline IDirect3DSurface9* GridSurface[4] = {};		// one target per frame of the ring
+	inline IDirect3DSurface9* GridSurface[4] = {};
 	inline IDirect3DSurface9* GridSys[4] = {};
-	// Native D3D9: GetRenderTargetData mostly blocks until the GPU has finished what it copies, so the copy is of the target drawn 2 frames
-	// before (finished by then). Under DXVK it is recorded in order and never blocks: copied the frame it is drawn.
 	inline bool DelayedCopy = true;
-	inline UInt32 GridFrame = 0;							// the frame the last grid was drawn in (once a frame, even with 2 world lists)
-	inline UINT GridW = 0, GridH = 0;				// the target: one cell per 8 x 8 screen pixels
-	constexpr UINT kMaxCpuW = 320;					// wider grids are halved (max / min of 2 x 2) as they are read back
-	struct Copy { bool drawn, waiting; UInt32 frame, copyFrame; UINT w, h; View view; void* place; IDirect3DQuery9* done; };
+
+	// Vulkan compute Hi-Z + async readback resources
+	inline ID3D9NvrExtReadback* ReadbackExt = nullptr;
+	inline ID3D9NvrExtPipeline* GridComputePipe = nullptr;
+	inline ID3D9NvrExtPipeline* MipComputePipe = nullptr;
+	inline ID3D9NvrExtBuffer* GpuHizBuf[2] = {};
+	inline ID3D9NvrExtBuffer* GpuAllBuf = nullptr;
+	inline ID3D9NvrExtBuffer* DummyHizBuf = nullptr;
+	inline ID3D9NvrExtBuffer* RbBuf[4] = {};
+	inline ID3D9NvrExtBuffer* RbAllBuf[4] = {};
+	inline bool ComputeFailed = false;
+	inline int GpuHizCur = 0;
+	inline struct GpuHizSnapshot {
+		bool valid = false;
+		int bufIdx = 0;
+		UInt32 frame = 0;
+		View view = {};
+		void* place = nullptr;
+		MipLayout lvl[kLevels] = {};
+	} GpuHizSnap[2] = {};
+	inline int GpuHizLatest = -1;
+
+	inline UInt32 GridFrame = 0;
+	inline UINT GridW = 0, GridH = 0;
+	struct Copy {
+		bool drawn, waiting, isCompute, hasAll;
+		UInt32 frame, copyFrame;
+		UINT w, h, cpuW, cpuH, cpuBytes;
+		View view; void* place;
+		IDirect3DQuery9* done;
+	};
 	inline Copy Ring[4] = {};
-	inline std::vector<float> Src;					// the newest grid read back: (farthest, nearest) per cell, SrcW x SrcH
+	inline std::vector<float> TmpRb, TmpRbAll;
+	inline std::vector<float> Src, Prev, SrcAll, Half, PrevHalf, PrevReproj;
+	inline std::vector<UInt8> PrevReprojSet;
 	inline UINT SrcW = 0, SrcH = 0;
 	inline View SrcView = {};
 	inline UInt32 SrcFrame = 0;
 	inline bool SrcValid = false;
 	inline void* SrcPlace = nullptr;
-	// The grid read back before the newest one: while the camera stands still, a cell hides things only if it did in both (the farther
-	// of the two), so what moves between frames (swaying grass and leaves, animated signs, a door opening) never hides anything.
-	inline std::vector<float> Prev;
-	inline std::vector<float> SrcAll;				// the newest grid's farthest view z with actors counted (the false-cull check only)
+
 	inline UINT PrevW = 0, PrevH = 0;
 	inline View PrevView = {};
 	inline UInt32 PrevFrame = 0;
 	inline bool PrevValid = false;
+	inline void* PrevPlace = nullptr;
+
 	inline int CamLogs = 0, FalseLogs = 0;
-	inline float SrcMinNear = 1.0f;					// the nearest view z in the grid (the still-camera rule's parallax)
-	inline std::vector<float> Level[kLevels];		// now's view: level 0 (SrcW x SrcH), then max of 2 x 2
+	inline float SrcMinNear = 1.0f;
+	inline std::vector<float> Level[kLevels];
 	inline UINT LevelW[kLevels] = {}, LevelH[kLevels] = {};
 	inline std::vector<UInt8> LevelSet;
-	inline std::vector<float> Half;				// the grid read back halved, while the camera moves
-	inline bool Valid = false;						// this frame's tests can hide
-	inline bool Checking = false;					// the false-cull check is testing (its looser, exact rule)
+	inline bool Valid = false, Checking = false;
 	inline int SlowLockLogs = 0;
-	// The view the tests project with: now's (the grid moved to it), or the grid's own when the camera has not moved (only turned: what
-	// can be seen from a point does not depend on where one looks, so no move is needed; a box reaching past that view's edge is drawn).
 	inline View TestView = {};
-	inline bool InGridView = false;
-	inline bool SameAim = false;	// in the grid's view, and the camera has not turned either: parts off its edges are off screen now too
-	// its projection, ready for the tests: u = x / z * Su + Ou, w = y / z * Sw + Ow (cells of level 0)
+	inline bool InGridView = false, SameAim = false;
 	inline float Su = 0, Ou = 0, Sw = 0, Ow = 0;
 
-	// ---- statistics (logged every 300 world frames while F10 profiling is on) ----
+	// ---- statistics ----
 	struct Stats {
 		double frames = 0, validFrames = 0, stillFrames = 0, lockMax = 0, lockSlow = 0, age = 0, lockMs = 0, reprojectMs = 0, testMs = 0, copyMs = 0, gridFrames = 0, late = 0, tests = 0;
+		double workerWaitMs = 0, workerJobs = 0, workerHits = 0;
 		double objects = 0, objTested = 0, objHidden = 0, objGeoms = 0, objHiddenGeoms = 0;
 		double moving = 0, movingHidden = 0, trees = 0, treesHidden = 0;
 		double land = 0, landHidden = 0, grass = 0, grassHidden = 0, lod = 0, lodHidden = 0;
 		double nearCam = 0, smallObj = 0, fading = 0, offView = 0, boxesBuilt = 0;
 		double sunCasters = 0, sunHidden = 0, sunTight = 0, sunMs = 0, sunSelfSeen = 0, sunNear = 0;
+		double lampsTested = 0, lampsHidden = 0, lampCubesSkipped = 0;
 		double stableFrames = 0, skippedTests = 0, camMismatch = 0, placeChanged = 0, checked = 0, falseCulls = 0, checkFrames = 0, rebuiltBound = 0, animated = 0;
 	};
 	inline Stats S = {};
 	inline LARGE_INTEGER QpcFreq = {};
 	inline double MsSince(const LARGE_INTEGER& t0) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)QpcFreq.QuadPart; }
 
+	// ---- debug overlay rects ----
+	struct DebugBox { float x0, y0, x1, y1; UInt8 kind; };	// 0 hidden object, 1 false cull, 2 hidden lamp
+	inline std::vector<DebugBox> DebugBoxes[2];
+	inline int DebugReadIdx = 0;
+	inline void PushDebugBox(float umin, float umax, float wmin, float wmax, UInt8 type) {
+		if (!DebugOverlay) return;
+		std::vector<DebugBox>& dst = DebugBoxes[DebugReadIdx ^ 1];
+		if (dst.size() >= 512 || LevelW[0] == 0 || LevelH[0] == 0) return;
+		const float sx = 1.0f / (float)LevelW[0], sy = 1.0f / (float)LevelH[0];
+		dst.push_back({ (std::max)(0.0f, umin * sx), (std::max)(0.0f, wmin * sy), (std::min)(1.0f, umax * sx), (std::min)(1.0f, wmax * sy), type });
+	}
+
+	inline void WorkerStop();
+
 	inline void OnFault(const char* where) {
 		Faulted = true;
+		WorkerStop();
 		Logger::Log("[ERROR] UNOFFICIAL Occlusion: an exception in %s; occlusion culling is off for this session", where);
 	}
 
-	// TextureManager::Initialize: the grid target and its copies.
+	inline void ReleaseResources() {
+		WorkerStop();
+		for (int i = 0; i < 4; i++) {
+			if (Ring[i].done) { Ring[i].done->Release(); Ring[i].done = nullptr; }
+			Ring[i].drawn = Ring[i].waiting = false;
+			if (GridSurface[i]) { GridSurface[i]->Release(); GridSurface[i] = nullptr; }
+			if (GridTexture[i]) { GridTexture[i]->Release(); GridTexture[i] = nullptr; }
+			if (GridSys[i]) { GridSys[i]->Release(); GridSys[i] = nullptr; }
+			DxvkCompute::Drop(RbBuf[i]);
+			DxvkCompute::Drop(RbAllBuf[i]);
+		}
+		for (int i = 0; i < 2; i++) { DxvkCompute::Drop(GpuHizBuf[i]); GpuHizSnap[i].valid = false; }
+		GpuHizLatest = -1;
+		DxvkCompute::Drop(GpuAllBuf);
+		DxvkCompute::Drop(DummyHizBuf);
+		DxvkCompute::Drop(GridComputePipe);
+		DxvkCompute::Drop(MipComputePipe);
+		if (ReadbackExt) { ReadbackExt->Release(); ReadbackExt = nullptr; }
+		ResourcesReady = false;
+		ResourcesAttempted = false;
+	}
+
+	// TextureManager::Initialize: only record screen geometry and clean stale buffers on size change; GPU alloc stays lazy until Mode != 0.
 	inline void MakeTextures(IDirect3DDevice9* d, UINT screenW, UINT screenH) {
 		QueryPerformanceFrequency(&QpcFreq);
-		GridW = (screenW + 7) / 8; GridH = (screenH + 7) / 8;
+		if (ResourcesReady && (ScreenW != screenW || ScreenH != screenH || Dev != d)) ReleaseResources();
+		Dev = d; ScreenW = screenW; ScreenH = screenH;
+		HMODULE m = GetModuleHandleA("d3d9.dll");
+		char path[MAX_PATH] = {};
+		DelayedCopy = !(m && GetModuleFileNameA(m, path, MAX_PATH) && DxvkLoader::IsDxvk(path, m));
+		ResourcesAttempted = false;
+	}
+
+	inline bool UseComputePath() {
+		return !ComputeFailed && DxvkCompute::Available() && ReadbackExt && GridComputePipe && MipComputePipe && !DxvkCompute::KeptOnD3D9("Occlusion");
+	}
+
+	// Lazy allocation on first frame Occlusion is active (saves all GPU/sysmem memory when Occlusion = 0).
+	inline bool EnsureResources(IDirect3DDevice9* d) {
+		if (ResourcesReady) return true;
+		if (ResourcesAttempted || !d || ScreenW == 0 || ScreenH == 0) return false;
+		ResourcesAttempted = true;
+		GridW = (ScreenW + 7) / 8; GridH = (ScreenH + 7) / 8;
+		UINT totalElems = 0;
+		MipLayout layout[kLevels] = {};
+		ComputeMipLayout(GridW, GridH, layout, &totalElems);
+		const UINT cpuWMax = GridW > kMaxCpuW ? (GridW + 1) / 2 : GridW;
+		const UINT cpuHMax = GridW > kMaxCpuW ? (GridH + 1) / 2 : GridH;
+
+		// Try DXVK compute + async readback first
+		if (DxvkCompute::Available() && DxvkCompute::HasSpirv("OcclusionGrid") && DxvkCompute::HasSpirv("OcclusionHizMip") && !DxvkCompute::KeptOnD3D9("Occlusion")) {
+			ID3D9NvrExt* ext = DxvkCompute::Extension();
+			if (ext && SUCCEEDED(ext->QueryInterface(__uuidof(ID3D9NvrExtReadback), (void**)&ReadbackExt)) && ReadbackExt) {
+				static const NVR_EXT_BINDING_DESC kGridBind[] = {
+					{ 1, 0, NVR_EXT_BIND_SAMPLED_IMAGE,  0, NVR_EXT_VIEW_2D, FALSE, 0 },
+					{ 1, 1, NVR_EXT_BIND_SAMPLED_IMAGE,  1, NVR_EXT_VIEW_2D, FALSE, 0 },
+					{ 2, 0, NVR_EXT_BIND_STORAGE_BUFFER, 0, NVR_EXT_VIEW_2D, TRUE,  0 },
+					{ 2, 1, NVR_EXT_BIND_STORAGE_BUFFER, 1, NVR_EXT_VIEW_2D, TRUE,  0 },
+				};
+				static const NVR_EXT_BINDING_DESC kMipBind[] = {
+					{ 2, 0, NVR_EXT_BIND_STORAGE_BUFFER, 0, NVR_EXT_VIEW_2D, TRUE, 0 },
+				};
+				GridComputePipe = DxvkCompute::CreatePipeline("OcclusionGrid", kGridBind, _countof(kGridBind), 32, false);
+				MipComputePipe = DxvkCompute::CreatePipeline("OcclusionHizMip", kMipBind, _countof(kMipBind), 32, false);
+				bool okCompute = GridComputePipe && MipComputePipe;
+				for (int i = 0; okCompute && i < 2; i++) {
+					GpuHizBuf[i] = DxvkCompute::CreateBufferNoFail(totalElems * 8u, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_SRC, "OcclusionHiZ");
+					okCompute = GpuHizBuf[i] != nullptr;
+				}
+				if (okCompute) {
+					GpuAllBuf = DxvkCompute::CreateBufferNoFail(GridW * GridH * 4u, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_SRC, "OcclusionAll");
+					okCompute = GpuAllBuf != nullptr;
+				}
+				for (int i = 0; okCompute && i < 4; i++) {
+					okCompute = SUCCEEDED(ReadbackExt->CreateReadbackBuffer(cpuWMax * cpuHMax * 8u, "OcclusionRB", &RbBuf[i])) && RbBuf[i] != nullptr &&
+						SUCCEEDED(ReadbackExt->CreateReadbackBuffer(GridW * GridH * 4u, "OcclusionAllRB", &RbAllBuf[i])) && RbAllBuf[i] != nullptr;
+				}
+				if (okCompute) {
+					Src.assign(cpuWMax * cpuHMax * 2, kNothing);
+					Prev.assign(cpuWMax * cpuHMax * 2, kNothing);
+					SrcAll.assign(cpuWMax * cpuHMax, kNothing);
+					Half.assign(cpuWMax * cpuHMax * 2, kNothing);
+					PrevHalf.assign(cpuWMax * cpuHMax * 2, kNothing);
+					PrevReproj.assign(cpuWMax * cpuHMax, kNothing);
+					PrevReprojSet.assign(cpuWMax * cpuHMax, 0);
+					TmpRb.assign(cpuWMax * cpuHMax * 2, kNothing);
+					TmpRbAll.assign(GridW * GridH, kNothing);
+					UINT w = GridW, h = GridH;
+					for (int k = 0; k < kLevels; k++) { Level[k].assign(w * h, kNothing); w = (w + 1) / 2; h = (h + 1) / 2; }
+					LevelSet.assign(GridW * GridH, 0);
+					ResourcesReady = true;
+					Logger::Log("UNOFFICIAL Occlusion: compute Hi-Z %ux%u (%u levels, async readback <= %u wide)", GridW, GridH, kLevels, kMaxCpuW);
+					return true;
+				}
+				ComputeFailed = true;
+				ReleaseResources();
+				ResourcesAttempted = true;
+			}
+		}
+
+		// D3D9 fallback resources (native D3D9 / stock DXVK)
+		if (!GridPass) { GridFailed = true; return false; }
 		bool ok = true;
 		for (int i = 0; ok && i < 4; i++)
 			ok = SUCCEEDED(d->CreateTexture(GridW, GridH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A32B32G32R32F, D3DPOOL_DEFAULT, &GridTexture[i], NULL)) &&
 				SUCCEEDED(GridTexture[i]->GetSurfaceLevel(0, &GridSurface[i])) &&
 				SUCCEEDED(d->CreateOffscreenPlainSurface(GridW, GridH, D3DFMT_A32B32G32R32F, D3DPOOL_SYSTEMMEM, &GridSys[i], NULL));
-		// an event after each copy: the copy is locked only once the GPU has passed it (a lock DXVK would otherwise wait on, up to 27 ms
-		// right after a load on the bench, 2026-11-30)
 		for (int i = 0; ok && i < 4; i++) if (FAILED(d->CreateQuery(D3DQUERYTYPE_EVENT, &Ring[i].done))) Ring[i].done = nullptr;
-		{
-			HMODULE m = GetModuleHandleA("d3d9.dll");
-			char path[MAX_PATH] = {};
-			DelayedCopy = !(m && GetModuleFileNameA(m, path, MAX_PATH) && DxvkLoader::IsDxvk(path, m));
-		}
 		if (!ok) {
 			GridFailed = true;
+			ReleaseResources();
 			Logger::Log("[ERROR] UNOFFICIAL Occlusion: could not make its %ux%u G32R32F grid and copies: occlusion culling off", GridW, GridH);
-			return;
+			return false;
 		}
 		Src.assign(GridW * GridH * 2, kNothing);
 		Prev.assign(GridW * GridH * 2, kNothing);
 		SrcAll.assign(GridW * GridH, kNothing);
 		Half.assign(GridW * GridH * 2, kNothing);
+		PrevHalf.assign(GridW * GridH * 2, kNothing);
+		PrevReproj.assign(GridW * GridH, kNothing);
+		PrevReprojSet.assign(GridW * GridH, 0);
 		UINT w = GridW, h = GridH;
 		for (int k = 0; k < kLevels; k++) { Level[k].assign(w * h, kNothing); w = (w + 1) / 2; h = (h + 1) / 2; }
 		LevelSet.assign(GridW * GridH, 0);
-		Logger::Log("UNOFFICIAL Occlusion: grid %ux%u (8 x 8 pixel cells at %ux%u; read back at most %u wide), a ring of 4; %s", GridW, GridH, screenW, screenH, kMaxCpuW,
+		ResourcesReady = true;
+		Logger::Log("UNOFFICIAL Occlusion: D3D9 grid %ux%u (8 x 8 pixel cells at %ux%u; read back at most %u wide), a ring of 4; %s", GridW, GridH, ScreenW, ScreenH, kMaxCpuW,
 			DelayedCopy ? "native D3D9: each grid is copied 2 frames after it is drawn" : "DXVK: each grid is copied the frame it is drawn");
+		return true;
 	}
 
-	// ShaderManager::Initialize: the grid pass.
+	inline ID3D9NvrExtBuffer* EnsureDummyHizBuf() {
+		if (DummyHizBuf) return DummyHizBuf;
+		if (!DxvkCompute::Available()) return nullptr;
+		DummyHizBuf = DxvkCompute::CreateBufferNoFail(64, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "OcclusionDummyHiZ");
+		if (DummyHizBuf) {
+			UInt32 zeros[16] = {};
+			DxvkCompute::Extension()->UpdateBuffer(DummyHizBuf, 0, sizeof(zeros), zeros);
+		}
+		return DummyHizBuf;
+	}
+
+	// ShaderManager::Initialize: load the D3D9 fallback grid shader cleanly.
 	inline void LoadShaders() {
 		if (GridFailed || GridPass) return;
 		static D3DXMACRO none[1] = { { NULL, NULL } };
@@ -219,29 +375,135 @@ namespace Occlusion {
 		if (!GridPass) { GridFailed = true; Logger::Log("[ERROR] UNOFFICIAL Occlusion: the grid pass (Shaders\\OcclusionGrid.hlsl) did not load: occlusion culling off"); }
 	}
 
-	// Where the player is: the interior cell, or the worldspace outdoors. A grid made elsewhere is never used (a door between rooms that
-	// sit at the same coordinates, a short load screen).
 	inline void* CurrentPlace() {
 		if (!Player || !Player->parentCell) return nullptr;
 		return Player->parentCell->IsInterior() ? (void*)Player->parentCell : (void*)Player->GetWorldSpace();
 	}
 
 	inline int ReadMode() {
-		if (Faulted || GridFailed || !GridPass) return 0;
-		const int m = TheSettingManager->GetSettingI(kSection, "Occlusion");
-		return m >= 0 && m <= 2 ? m : 0;
+		if (Faulted || ExternalConflict) return 0;
+		const int m = TheSettingManager ? TheSettingManager->GetSettingI(kSection, "Occlusion") : 0;
+		if (m < 1 || m > 2) return 0;
+		if (GridFailed && ComputeFailed) return 0;
+		return m;
 	}
 
-	// Render.cpp DeferredSpan, right after DeferredDepth::AtSpanEnd: this frame's grid, then its copy into the ring.
+	// Exposed to GpuGrass.cpp: returns previous frame's GPU Hi-Z buffer and camera basis.
+	struct GpuHizInfo {
+		bool active;
+		ID3D9NvrExtBuffer* buf;
+		View prevView;
+		float camDelta[3];	// curCam - prevCam (rel_prev = rel_cur + camDelta)
+		MipLayout lvl[kLevels];
+	};
+	inline bool GetPrevGpuHiz(const double curEye[3], GpuHizInfo& out) {
+		out = {};
+		out.buf = EnsureDummyHizBuf();
+		if (Mode != 1 || GpuHizLatest < 0) return false;
+		const GpuHizSnapshot& snap = GpuHizSnap[GpuHizLatest];
+		const UInt32 f = DeferredDepth::FrameNumber();
+		if (!snap.valid || !GpuHizBuf[snap.bufIdx] || f - snap.frame > 2 || snap.place != CurrentPlace()) return false;
+		const float dx = (float)curEye[0] - snap.view.pos[0], dy = (float)curEye[1] - snap.view.pos[1], dz = (float)curEye[2] - snap.view.pos[2];
+		if (dx * dx + dy * dy + dz * dz > 200.0f * 200.0f) return false;
+		out.active = true;
+		out.buf = GpuHizBuf[snap.bufIdx];
+		out.prevView = snap.view;
+		out.camDelta[0] = dx; out.camDelta[1] = dy; out.camDelta[2] = dz;
+		memcpy(out.lvl, snap.lvl, sizeof(out.lvl));
+		return true;
+	}
+
+	// Render.cpp DeferredSpan, right after DeferredDepth::AtSpanEnd.
 	inline void AtDepth(IDirect3DDevice9* d) {
 		const UInt32 f = DeferredDepth::FrameNumber();
-		if (Mode == 0 || !Now.valid || NowFrame != f || !GridSurface[0] || GridFrame == f) return;
+		if (Mode == 0 || !Now.valid || NowFrame != f || GridFrame == f) return;
 		if (!DeferredDepth::EnsureLinear(d)) return;
+		if (!EnsureResources(d)) return;
 		GridFrame = f;
 		Copy& slot = Ring[f & 3];
 		const UINT rectW = RenderRect::Active() ? (UINT)RenderRect::Width(DeferredDepth::Width) : DeferredDepth::Width;
 		const UINT rectH = RenderRect::Active() ? (UINT)RenderRect::Height(DeferredDepth::Height) : DeferredDepth::Height;
 		const UINT w = (std::min)((rectW + 7) / 8, GridW), h = (std::min)((rectH + 7) / 8, GridH);
+
+		if (UseComputePath()) {
+			ID3D9NvrExt* ext = DxvkCompute::Extension();
+			const int cur = GpuHizCur;
+			GpuHizCur ^= 1;
+			MipLayout lvl[kLevels] = {};
+			ComputeMipLayout(w, h, lvl);
+			IDirect3DTexture9* normals = CapturedNormals::Texture;
+			const bool wantAll = GpuTimer::Enabled != 0;
+
+			bool ok = true;
+			{
+				static GpuTimer timer("Occlusion Hi-Z compute");
+				GpuProfileScope gpu(timer, d);
+				struct { UInt32 size[4]; UInt32 params[4]; } push0 = {
+					{ rectW, rectH, w, h },
+					{ (normals ? 1u : 0u) | (wantAll ? 2u : 0u), 0, 0, 0 }
+				};
+				const NVR_EXT_RESOURCE_BINDING b0[] = {
+					{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  DeferredDepth::LinearTexture, 0, 0, 0, FALSE },
+					{ 1, NVR_EXT_BIND_SAMPLED_IMAGE,  normals ? normals : DeferredDepth::LinearTexture, 0, 0, 0, FALSE },
+					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, GpuHizBuf[cur], 0, 0, 0, FALSE },
+					{ 1, NVR_EXT_BIND_STORAGE_BUFFER, GpuAllBuf,      0, 0, 0, FALSE },
+				};
+				NVR_EXT_DISPATCH_DESC d0 = {};
+				d0.pPipeline = GridComputePipe;
+				d0.BindingCount = _countof(b0);
+				d0.pBindings = b0;
+				d0.GroupsX = w; d0.GroupsY = h; d0.GroupsZ = 1;
+				d0.pPushData = &push0; d0.PushDataSize = sizeof(push0);
+				ok = SUCCEEDED(ext->Dispatch(&d0));
+
+				const NVR_EXT_RESOURCE_BINDING bm[] = {
+					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, GpuHizBuf[cur], 0, 0, 0, FALSE },
+				};
+				for (int L = 1; ok && L < kLevels; L++) {
+					struct { UInt32 src[4]; UInt32 dst[4]; } pm = {
+						{ lvl[L - 1].off, lvl[L - 1].w, lvl[L - 1].h, 0 },
+						{ lvl[L].off,     lvl[L].w,     lvl[L].h,     0 }
+					};
+					NVR_EXT_DISPATCH_DESC dm = {};
+					dm.pPipeline = MipComputePipe;
+					dm.BindingCount = 1;
+					dm.pBindings = bm;
+					dm.GroupsX = (lvl[L].w + 7) / 8; dm.GroupsY = (lvl[L].h + 7) / 8; dm.GroupsZ = 1;
+					dm.pPushData = &pm; dm.PushDataSize = sizeof(pm);
+					ok = SUCCEEDED(ext->Dispatch(&dm));
+				}
+			}
+
+			if (!ok) {
+				ComputeFailed = true;
+				Logger::Log("[WARNING] UNOFFICIAL Occlusion: compute Hi-Z dispatch failed; falling back to D3D9 grid");
+				return;
+			}
+
+			GpuHizSnapshot& snap = GpuHizSnap[cur];
+			snap.valid = true; snap.bufIdx = cur; snap.frame = f; snap.view = Now; snap.place = CurrentPlace();
+			memcpy(snap.lvl, lvl, sizeof(lvl));
+			GpuHizLatest = cur;
+
+			const int cpuL = (w > kMaxCpuW) ? 1 : 0;
+			const UINT cpuW = lvl[cpuL].w, cpuH = lvl[cpuL].h;
+			const UINT cpuBytes = cpuW * cpuH * 8u;
+			const UINT rbSlot = f & 3;
+			LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
+			bool rbOk = SUCCEEDED(ReadbackExt->CopyToReadback(RbBuf[rbSlot], 0, GpuHizBuf[cur], lvl[cpuL].off * 8u, cpuBytes));
+			if (rbOk && wantAll) rbOk = SUCCEEDED(ReadbackExt->CopyToReadback(RbAllBuf[rbSlot], 0, GpuAllBuf, 0, w * h * 4u));
+			S.copyMs += MsSince(t0);
+			S.gridFrames += 1;
+
+			Copy& c = Ring[rbSlot];
+			c.drawn = false; c.isCompute = true; c.hasAll = wantAll;
+			c.waiting = rbOk; c.frame = f; c.copyFrame = f;
+			c.w = w; c.h = h; c.cpuW = cpuW; c.cpuH = cpuH; c.cpuBytes = cpuBytes;
+			c.view = Now; c.place = snap.place;
+			return;
+		}
+
+		if (!GridSurface[0] || !GridPass) return;
 		{
 			static GpuTimer timer("Occlusion grid");
 			GpuProfileScope gpu(timer, d);
@@ -262,9 +524,9 @@ namespace Occlusion {
 			d->SetPixelShaderConstantF(1, c1, 1);
 			DeferredDepth::Quad(d, (float)w, (float)h);
 		}
-		slot.drawn = true; slot.waiting = false; slot.frame = f; slot.w = w; slot.h = h; slot.view = Now; slot.place = CurrentPlace();
+		slot.drawn = true; slot.waiting = false; slot.isCompute = false; slot.hasAll = true;
+		slot.frame = f; slot.w = w; slot.h = h; slot.view = Now; slot.place = CurrentPlace();
 		S.gridFrames += 1;
-		// the copy into system memory: this grid (DXVK), or the one drawn 2 frames ago (native D3D9)
 		Copy& c = DelayedCopy ? Ring[(f - 2) & 3] : slot;
 		if (!c.drawn || (DelayedCopy && c.frame != f - 2)) return;
 		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
@@ -276,18 +538,58 @@ namespace Occlusion {
 		if (c.waiting && c.done) c.done->Issue(D3DISSUE_END);
 	}
 
-	// The newest finished copy into Src (never waits). Wider than kMaxCpuW: halved on the way (farthest of 2 x 2, nearest of 2 x 2).
 	inline void ReadBack(UInt32 f) {
 		int order[4] = { -1, -1, -1, -1 }, n = 0;
 		for (int i = 0; i < 4; i++) if (Ring[i].waiting && Ring[i].frame < f) order[n++] = i;
 		for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (Ring[order[b]].frame > Ring[order[a]].frame) { const int t = order[a]; order[a] = order[b]; order[b] = t; }
 		for (int k = 0; k < n; k++) {
-			Copy& c = Ring[order[k]];
-			if (f - c.copyFrame < (DelayedCopy ? 1u : 2u)) continue;	// the GPU is most likely still on it
-			if (c.done && c.done->GetData(NULL, 0, 0) != S_OK) { S.late += 1; continue; }	// it is: never wait (no flush asked)
+			const int slotIdx = order[k];
+			Copy& c = Ring[slotIdx];
+			if (c.isCompute) {
+				if (!ReadbackExt || !RbBuf[slotIdx]) { c.waiting = false; continue; }
+				if (f - c.copyFrame < 1u) continue;
+				const HRESULT hr = ReadbackExt->TryReadback(RbBuf[slotIdx], 0, c.cpuBytes, TmpRb.data());
+				if (hr == S_FALSE) { S.late += 1; continue; }
+				if (FAILED(hr)) { c.waiting = false; continue; }
+				bool allOk = false;
+				if (c.hasAll && GpuTimer::Enabled && RbAllBuf[slotIdx]) {
+					allOk = ReadbackExt->TryReadback(RbAllBuf[slotIdx], 0, c.w * c.h * 4u, TmpRbAll.data()) == S_OK;
+				}
+				if (SrcValid) {
+					Prev.swap(Src); PrevW = SrcW; PrevH = SrcH; PrevView = SrcView;
+					PrevFrame = SrcFrame; PrevPlace = SrcPlace; PrevValid = true;
+				}
+				SrcW = c.cpuW; SrcH = c.cpuH;
+				memcpy(Src.data(), TmpRb.data(), c.cpuBytes);
+				if (allOk) {
+					if (c.w <= kMaxCpuW) memcpy(SrcAll.data(), TmpRbAll.data(), c.w * c.h * 4u);
+					else {
+						for (UINT y = 0; y < SrcH; y++) {
+							const float* r0 = TmpRbAll.data() + (y * 2) * c.w;
+							const float* r1 = TmpRbAll.data() + (std::min)(y * 2 + 1, c.h - 1) * c.w;
+							float* all = &SrcAll[y * SrcW];
+							for (UINT x = 0; x < SrcW; x++) {
+								const UINT x0 = x * 2, x1 = (std::min)(x0 + 1, c.w - 1);
+								all[x] = (std::max)((std::max)(r0[x0], r0[x1]), (std::max)(r1[x0], r1[x1]));
+							}
+						}
+					}
+				} else {
+					for (UINT i = 0; i < SrcW * SrcH; i++) SrcAll[i] = Src[i * 2];
+				}
+				SrcView = c.view; SrcFrame = c.frame; SrcValid = true; SrcPlace = c.place;
+				SrcMinNear = 1.0e30f;
+				for (UINT q = 0; q < SrcW * SrcH; q++) SrcMinNear = (std::min)(SrcMinNear, Src[q * 2 + 1]);
+				for (int i = 0; i < 4; i++) if (Ring[i].waiting && Ring[i].frame <= c.frame) Ring[i].waiting = false;
+				return;
+			}
+
+			if (!GridSys[slotIdx]) { c.waiting = false; continue; }
+			if (f - c.copyFrame < (DelayedCopy ? 1u : 2u)) continue;
+			if (c.done && c.done->GetData(NULL, 0, 0) != S_OK) { S.late += 1; continue; }
 			D3DLOCKED_RECT lock = {};
 			LARGE_INTEGER tl; QueryPerformanceCounter(&tl);
-			const HRESULT hr = GridSys[order[k]]->LockRect(&lock, NULL, D3DLOCK_READONLY | D3DLOCK_DONOTWAIT);
+			const HRESULT hr = GridSys[slotIdx]->LockRect(&lock, NULL, D3DLOCK_READONLY | D3DLOCK_DONOTWAIT);
 			const double lockMs = MsSince(tl);
 			if (lockMs > 2.0 && SlowLockLogs < 20) {
 				SlowLockLogs++;
@@ -295,7 +597,10 @@ namespace Occlusion {
 			}
 			if (hr == D3DERR_WASSTILLDRAWING) { S.late += 1; continue; }
 			if (FAILED(hr)) { c.waiting = false; continue; }
-			if (SrcValid) { Prev.swap(Src); PrevW = SrcW; PrevH = SrcH; PrevView = SrcView; PrevFrame = SrcFrame; PrevValid = true; }
+			if (SrcValid) {
+				Prev.swap(Src); PrevW = SrcW; PrevH = SrcH; PrevView = SrcView;
+				PrevFrame = SrcFrame; PrevPlace = SrcPlace; PrevValid = true;
+			}
 			if (c.w <= kMaxCpuW) {
 				SrcW = c.w; SrcH = c.h;
 				for (UINT y = 0; y < SrcH; y++) {
@@ -320,11 +625,11 @@ namespace Occlusion {
 					}
 				}
 			}
-			GridSys[order[k]]->UnlockRect();
+			GridSys[slotIdx]->UnlockRect();
 			SrcView = c.view; SrcFrame = c.frame; SrcValid = true; SrcPlace = c.place;
 			SrcMinNear = 1.0e30f;
 			for (UINT q = 0; q < SrcW * SrcH; q++) SrcMinNear = (std::min)(SrcMinNear, Src[q * 2 + 1]);
-			for (int i = 0; i < 4; i++) if (Ring[i].waiting && Ring[i].frame <= c.frame) Ring[i].waiting = false;	// older ones are not needed
+			for (int i = 0; i < 4; i++) if (Ring[i].waiting && Ring[i].frame <= c.frame) Ring[i].waiting = false;
 			return;
 		}
 	}
@@ -354,21 +659,23 @@ namespace Occlusion {
 		Su = fu; Ou = -v.l * fu; Sw = -fv; Ow = v.t * fv;
 	}
 
-	// The camera has not moved: the grid as it is, in its own view.
-	inline bool SameView(const View& a, const View& b) {	// (a standing camera still wobbles by float noise)
+	inline bool SameView(const View& a, const View& b) {
 		const float dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2];
 		const float f = a.fwd[0] * b.fwd[0] + a.fwd[1] * b.fwd[1] + a.fwd[2] * b.fwd[2];
 		const float u = a.up[0] * b.up[0] + a.up[1] * b.up[1] + a.up[2] * b.up[2];
 		return dx * dx + dy * dy + dz * dz < 1.0e-4f && f > 0.9999995f && u > 0.9999995f && std::fabs(a.l - b.l) < 1.0e-5f && std::fabs(a.t - b.t) < 1.0e-5f;
 	}
-	inline void InPlace() {
+	inline void InPlace(bool* stableOut = nullptr) {
 		LevelSizes(SrcW, SrcH);
 		float* dst = Level[0].data();
-		if (PrevValid && SrcFrame - PrevFrame <= 2 && PrevW == SrcW && PrevH == SrcH && SameView(PrevView, SrcView)) {
+		if (PrevValid && SrcFrame - PrevFrame <= 2 && PrevPlace == SrcPlace && PrevW == SrcW && PrevH == SrcH && SameView(PrevView, SrcView)) {
 			for (UINT k = 0; k < SrcW * SrcH; k++) dst[k] = (std::max)(Src[k * 2], Prev[k * 2]);
-			S.stableFrames += 1;
+			if (stableOut) *stableOut = true;
 		}
-		else for (UINT k = 0; k < SrcW * SrcH; k++) dst[k] = Src[k * 2];
+		else {
+			for (UINT k = 0; k < SrcW * SrcH; k++) dst[k] = Src[k * 2];
+			if (stableOut) *stableOut = false;
+		}
 		BuildMips();
 		SetProjection(SrcView);
 		InGridView = true;
@@ -379,7 +686,6 @@ namespace Occlusion {
 		}
 	}
 
-	// (farthest, nearest) pairs halved: the farthest of 2 x 2, the nearest of 2 x 2.
 	inline void Halve(const float* in, UINT W, UINT H, float* out, UINT& w, UINT& h) {
 		w = (W + 1) / 2; h = (H + 1) / 2;
 		for (UINT y = 0; y < h; y++) {
@@ -393,14 +699,9 @@ namespace Occlusion {
 		}
 	}
 
-	// The camera moved: the grid (src, W x H pairs) moved to now's view, then the coarser levels.
-	inline void Reproject(const float* srcGrid, UINT W, UINT H) {
-		LevelSizes(W, H);
-		float* dst = Level[0].data();
-		UInt8* set = LevelSet.data();
+	inline void ReprojectOne(const float* srcGrid, const View& s, UINT W, UINT H, float* dst, UInt8* set) {
 		memset(set, 0, W * H);
-		const View& s = SrcView; const View& v = Now;
-		// the source's axes and place in now's view (x right, y up, z forward)
+		const View& v = Now;
 		float ax[3][3], o[3];
 		const float* src[3] = { s.side, s.up, s.fwd };
 		for (int k = 0; k < 3; k++) {
@@ -418,13 +719,11 @@ namespace Occlusion {
 		const float fu = (float)W / (v.r - v.l), fv = (float)H / (v.t - v.b);
 		for (UINT j = 0; j < H; j++) {
 			const float yr = s.t - ((float)j + 0.5f) * sv;
-			// the ray's direction in now's view, for x = 0, and its step per cell
 			const float rx0 = ax[0][0] * s.l + ax[1][0] * yr + ax[2][0], ry0 = ax[0][1] * s.l + ax[1][1] * yr + ax[2][1], rz0 = ax[0][2] * s.l + ax[1][2] * yr + ax[2][2];
 			const float* row = srcGrid + j * W * 2;
 			for (UINT i = 0; i < W; i++) {
 				const float farZ = row[i * 2];
 				const bool nothing = !(farZ < 1.0e29f);
-				// sky and actor cells carry "nothing in front" to where they land, so a hole next to them is never filled
 				const float zz = nothing ? (std::min)(row[i * 2 + 1], 1.0e6f) : farZ;
 				if (!(zz > 0.0f)) continue;
 				const float xr = ((float)i + 0.5f) * su;
@@ -435,9 +734,8 @@ namespace Occlusion {
 				const float u = (px * iz - v.l) * fu, w2 = (v.t - py * iz) * fv;
 				if (!(u >= 0.0f && u < (float)W && w2 >= 0.0f && w2 < (float)H)) continue;
 				const float value = nothing ? kNothing : pz;
-				// the cell's footprint now (closer: it covers more cells), never more than it can cover
 				const float half = (std::min)(zz * iz, 5.0f) * 0.5f;
-				if (half <= 0.5f) {	// no bigger than a cell (the common case): the cell its centre lands in
+				if (half <= 0.5f) {
 					const UINT k = (UINT)w2 * W + (UINT)u;
 					if (!set[k] || value > dst[k]) dst[k] = value;
 					set[k] = 1;
@@ -453,8 +751,7 @@ namespace Occlusion {
 					}
 			}
 		}
-		// holes: filled only inside one surface (the 4 neighbours all set and within 2 % of each other: a gap between two surfaces may show
-		// what is behind it), else nothing in front
+		// Tightened 1-cell hole fill: only bridge smooth continuous surfaces (0.5% and <= 6u span)
 		for (UINT j = 0; j < H; j++)
 			for (UINT i = 0; i < W; i++) {
 				const UINT k = j * W + i;
@@ -462,147 +759,202 @@ namespace Occlusion {
 				if (i == 0 || j == 0 || i + 1 == W || j + 1 == H || !set[k - 1] || !set[k + 1] || !set[k - W] || !set[k + W]) { dst[k] = kNothing; continue; }
 				const float hi = (std::max)((std::max)(dst[k - 1], dst[k + 1]), (std::max)(dst[k - W], dst[k + W]));
 				const float lo = (std::min)((std::min)(dst[k - 1], dst[k + 1]), (std::min)(dst[k - W], dst[k + W]));
-				dst[k] = (hi < 1.0e29f && hi <= lo * 1.02f) ? -hi : kNothing;	// marked (negative) until all are done
+				dst[k] = (hi < 1.0e29f && hi <= lo * 1.005f && (hi - lo) <= 6.0f) ? -hi : kNothing;
 			}
 		for (UINT k = 0; k < W * H; k++) if (dst[k] < 0.0f) dst[k] = -dst[k];
+	}
+
+	inline void Reproject(const float* srcGrid, const float* prevGridOrNull, UINT W, UINT H, float moved2) {
+		LevelSizes(W, H);
+		float* dst = Level[0].data();
+		ReprojectOne(srcGrid, SrcView, W, H, dst, LevelSet.data());
+		// While walking/turning slowly, also reproject Prev so moving doors / flashing signs never hide what is behind them.
+		if (prevGridOrNull && PrevValid && SrcFrame - PrevFrame <= 3 && PrevPlace == SrcPlace && moved2 < 2500.0f) {
+			ReprojectOne(prevGridOrNull, PrevView, W, H, PrevReproj.data(), PrevReprojSet.data());
+			for (UINT k = 0; k < W * H; k++) {
+				const float a = dst[k], b = PrevReproj[k];
+				if (a >= 1.0e29f || b >= 1.0e29f) dst[k] = kNothing;
+				else dst[k] = (a > b * 1.05f || b > a * 1.05f) ? kNothing : (std::max)(a, b);
+			}
+		}
 		BuildMips();
 		SetProjection(Now);
 		InGridView = false;
 	}
 
-	// Once a frame, for the camera the frame is drawn with: now's camera, the newest grid, now's view of it. Called first by the shadow
-	// maps (ShadowManager::RenderShadowMaps, before the main view: their casters are tested too), then by the main view's gathering
-	// (the 0x87415B hook), which reuses it when the camera is the same.
-	inline void CheckFalseCulls();
-	inline void BeginMain(NiCamera* camera, bool again = false) {
-		const UInt32 f = DeferredDepth::FrameNumber();
-		if (NowFrame == f && Now.valid && !again) return;	// once a frame (the shadow maps' call)
-		Mode = ReadMode();
-		NowFrame = f;
-		Valid = false;
-		if (Mode == 0 || !camera) { Now.valid = false; return; }
-		ReadCamera(camera, Now);
-		if (!again) S.frames += 1;
-		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
-		const UInt32 before = SrcFrame;
-		ReadBack(f);
-		if (SrcValid && SrcFrame != before && GpuTimer::Enabled) CheckFalseCulls();
-		{ const double ms = MsSince(t0); S.lockMs += ms; if (ms > S.lockMax) S.lockMax = ms; if (ms > 0.5) S.lockSlow += 1; }
-		const bool samePlace = SrcPlace == CurrentPlace();
-		if (SrcValid && !samePlace) S.placeChanged += 1;
-		if (Now.valid && SrcValid && SrcView.valid && f - SrcFrame <= kMaxAge && samePlace) {
-			const float dx = Now.pos[0] - SrcView.pos[0], dy = Now.pos[1] - SrcView.pos[1], dz = Now.pos[2] - SrcView.pos[2];
-			const float moved2 = dx * dx + dy * dy + dz * dz;
-			if (moved2 <= kMaxMove * kMaxMove) {
-				LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
-				// still: no move at all, or so little that the nearest thing in the grid shifts by under a quarter cell (parallax)
-				const float parallax = std::sqrt(moved2) / (std::max)(SrcMinNear, 1.0f) * ((float)SrcW / (SrcView.r - SrcView.l));
-				if (moved2 < 1.0f && parallax < 0.25f) { InPlace(); S.stillFrames += 1; }
-				else if (SrcW > 128) {	// moving: a grid of half the cells (4 times less work, a little less culled while moving)
-					UINT hw, hh;
-					Halve(Src.data(), SrcW, SrcH, Half.data(), hw, hh);
-					Reproject(Half.data(), hw, hh);
-				}
-				else Reproject(Src.data(), SrcW, SrcH);
-				S.reprojectMs += MsSince(t1);
-				Valid = true;
-				S.validFrames += 1;
-				S.age += f - SrcFrame;
-			}
-		}
-	}
-
-	// Is the box with these 8 corners (world) covered in now's view?
-	inline bool Covered(const float (*c)[3]) {
+	// Pure, thread-safe occlusion test (reads only Level[], TestView, Projection constants).
+	inline bool CoveredPure(const float (*c)[3], bool* outOffView = nullptr, float* outBounds = nullptr) {
 		if (!Valid) return false;
-		S.tests += 1;
 		const View& v = TestView;
 		const float zNear = v.n + 1.0f;
-		float umin = 1e9f, umax = -1e9f, wmin = 1e9f, wmax = -1e9f, zmin = 1e30f;
-		for (int k = 0; k < 8; k++) {
-			const float d0 = c[k][0] - v.pos[0], d1 = c[k][1] - v.pos[1], d2 = c[k][2] - v.pos[2];
-			const float z = d0 * v.fwd[0] + d1 * v.fwd[1] + d2 * v.fwd[2];
-			if (z < zNear) return false;	// reaches the camera: drawn
-			const float iz = 1.0f / z;
-			const float u = (d0 * v.side[0] + d1 * v.side[1] + d2 * v.side[2]) * iz * Su + Ou;
-			const float w = (d0 * v.up[0] + d1 * v.up[1] + d2 * v.up[2]) * iz * Sw + Ow;
-			umin = (std::min)(umin, u); umax = (std::max)(umax, u); wmin = (std::min)(wmin, w); wmax = (std::max)(wmax, w);
-			zmin = (std::min)(zmin, z);
-		}
+
+		const __m128 px0 = _mm_set_ps(c[3][0], c[2][0], c[1][0], c[0][0]);
+		const __m128 py0 = _mm_set_ps(c[3][1], c[2][1], c[1][1], c[0][1]);
+		const __m128 pz0 = _mm_set_ps(c[3][2], c[2][2], c[1][2], c[0][2]);
+		const __m128 px1 = _mm_set_ps(c[7][0], c[6][0], c[5][0], c[4][0]);
+		const __m128 py1 = _mm_set_ps(c[7][1], c[6][1], c[5][1], c[4][1]);
+		const __m128 pz1 = _mm_set_ps(c[7][2], c[6][2], c[5][2], c[4][2]);
+
+		const __m128 vpos0 = _mm_set1_ps(v.pos[0]), vpos1 = _mm_set1_ps(v.pos[1]), vpos2 = _mm_set1_ps(v.pos[2]);
+		const __m128 d00 = _mm_sub_ps(px0, vpos0), d01 = _mm_sub_ps(py0, vpos1), d02 = _mm_sub_ps(pz0, vpos2);
+		const __m128 d10 = _mm_sub_ps(px1, vpos0), d11 = _mm_sub_ps(py1, vpos1), d12 = _mm_sub_ps(pz1, vpos2);
+
+		const __m128 fwd0 = _mm_set1_ps(v.fwd[0]), fwd1 = _mm_set1_ps(v.fwd[1]), fwd2 = _mm_set1_ps(v.fwd[2]);
+		const __m128 z0 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(d00, fwd0), _mm_mul_ps(d01, fwd1)), _mm_mul_ps(d02, fwd2));
+		const __m128 z1 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(d10, fwd0), _mm_mul_ps(d11, fwd1)), _mm_mul_ps(d12, fwd2));
+		const __m128 vZNear = _mm_set1_ps(zNear);
+		if (_mm_movemask_ps(_mm_or_ps(_mm_cmplt_ps(z0, vZNear), _mm_cmplt_ps(z1, vZNear))) != 0) return false;
+
+		const __m128 vOne = _mm_set1_ps(1.0f);
+		const __m128 iz0 = _mm_div_ps(vOne, z0), iz1 = _mm_div_ps(vOne, z1);
+
+		const __m128 side0 = _mm_set1_ps(v.side[0]), side1 = _mm_set1_ps(v.side[1]), side2 = _mm_set1_ps(v.side[2]);
+		const __m128 vSu = _mm_set1_ps(Su), vOu = _mm_set1_ps(Ou);
+		const __m128 u0 = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(d00, side0), _mm_mul_ps(d01, side1)), _mm_mul_ps(d02, side2)), iz0), vSu), vOu);
+		const __m128 u1 = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(d10, side0), _mm_mul_ps(d11, side1)), _mm_mul_ps(d12, side2)), iz1), vSu), vOu);
+
+		const __m128 up0 = _mm_set1_ps(v.up[0]), up1 = _mm_set1_ps(v.up[1]), up2 = _mm_set1_ps(v.up[2]);
+		const __m128 vSw = _mm_set1_ps(Sw), vOw = _mm_set1_ps(Ow);
+		const __m128 w0 = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(d00, up0), _mm_mul_ps(d01, up1)), _mm_mul_ps(d02, up2)), iz0), vSw), vOw);
+		const __m128 w1 = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(d10, up0), _mm_mul_ps(d11, up1)), _mm_mul_ps(d12, up2)), iz1), vSw), vOw);
+
+		auto hmin4 = [](__m128 a, __m128 b) -> float {
+			__m128 m = _mm_min_ps(a, b);
+			m = _mm_min_ps(m, _mm_shuffle_ps(m, m, _MM_SHUFFLE(2, 3, 0, 1)));
+			m = _mm_min_ps(m, _mm_shuffle_ps(m, m, _MM_SHUFFLE(1, 0, 3, 2)));
+			return _mm_cvtss_f32(m);
+		};
+		auto hmax4 = [](__m128 a, __m128 b) -> float {
+			__m128 m = _mm_max_ps(a, b);
+			m = _mm_max_ps(m, _mm_shuffle_ps(m, m, _MM_SHUFFLE(2, 3, 0, 1)));
+			m = _mm_max_ps(m, _mm_shuffle_ps(m, m, _MM_SHUFFLE(1, 0, 3, 2)));
+			return _mm_cvtss_f32(m);
+		};
+		const float umin = hmin4(u0, u1), umax = hmax4(u0, u1);
+		const float wmin = hmin4(w0, w1), wmax = hmax4(w0, w1);
+		const float zmin = hmin4(z0, z1);
+
 		const int W = (int)LevelW[0], H = (int)LevelH[0];
-		if (umax < 0.0f || umin > (float)W || wmax < 0.0f || wmin > (float)H) { S.offView += 1; return false; }
-		if (InGridView && !SameAim && (umin < 0.0f || umax > (float)W || wmin < 0.0f || wmax > (float)H)) return false;	// partly outside what the grid saw, maybe in view now
-		// a cell more on every side when deciding (the rounding of cells and levels; a box at the very edge of what covers it stays drawn),
-		// half a cell for the false-cull check (Checking): the decision is always the stricter of the two
+		if (umax < 0.0f || umin > (float)W || wmax < 0.0f || wmin > (float)H) { if (outOffView) *outOffView = true; return false; }
+		if (InGridView && !SameAim && (umin < 0.0f || umax > (float)W || wmin < 0.0f || wmax > (float)H)) return false;
+		if (outBounds) { outBounds[0] = umin; outBounds[1] = umax; outBounds[2] = wmin; outBounds[3] = wmax; }
+
 		const float pad = Checking ? 0.5f : 1.0f;
 		int i0 = (int)std::floor(umin - pad), i1 = (int)std::floor(umax + pad);
 		int j0 = (int)std::floor(wmin - pad), j1 = (int)std::floor(wmax + pad);
 		i0 = (std::max)(i0, 0); j0 = (std::max)(j0, 0); i1 = (std::min)(i1, W - 1); j1 = (std::min)(j1, H - 1);
+
+		const float limit = Checking ? zmin - (2.0f + zmin * 0.001f) : InGridView ? zmin - (10.0f + zmin * 0.004f) : zmin - (20.0f + zmin * 0.008f);
+
+		// Coarse-first early accept: at most 2x2 reads in coarse mip immediately proves occlusion if max < limit.
+		int cL = 0;
+		while (cL + 1 < kLevels && ((i1 >> cL) - (i0 >> cL) > 1 || (j1 >> cL) - (j0 >> cL) > 1)) cL++;
+		{
+			const float* cg = Level[cL].data();
+			const UINT cw = LevelW[cL];
+			bool coarseOk = true;
+			for (int y = j0 >> cL; y <= (j1 >> cL) && coarseOk; y++)
+				for (int x = i0 >> cL; x <= (i1 >> cL); x++)
+					if (!(cg[y * cw + x] < limit)) { coarseOk = false; break; }
+			if (coarseOk) return true;
+		}
+
+		// Finest level where span <= 16x16; test 4 corners first to early-reject visible boxes quickly.
 		int L = 0;
-		// the finest level where the box spans at most 16 x 16 cells (a coarser cell takes in sky beside the box and keeps it drawn)
 		while (L + 1 < kLevels && ((i1 >> L) - (i0 >> L) > 15 || (j1 >> L) - (j0 >> L) > 15)) L++;
-		// occluders must lie clearly in front: a little more when the grid was moved to this view (its points are cell centres)
-		const float limit = Checking ? zmin - (2.0f + zmin * 0.001f) : InGridView ? zmin - (8.0f + zmin * 0.003f) : zmin - (16.0f + zmin * 0.006f);
 		const float* g = Level[L].data();
 		const UINT lw = LevelW[L];
-		for (int y = j0 >> L; y <= (j1 >> L); y++)
-			for (int x = i0 >> L; x <= (i1 >> L); x++)
+		const int cx0 = i0 >> L, cx1 = i1 >> L, cy0 = j0 >> L, cy1 = j1 >> L;
+		if (cx1 > cx0 || cy1 > cy0) {
+			if (!(g[cy0 * lw + cx0] < limit) || !(g[cy0 * lw + cx1] < limit) ||
+				!(g[cy1 * lw + cx0] < limit) || !(g[cy1 * lw + cx1] < limit)) return false;
+		}
+		for (int y = cy0; y <= cy1; y++)
+			for (int x = cx0; x <= cx1; x++)
 				if (!(g[y * lw + x] < limit)) return false;
 		return true;
 	}
 
-	// ---- per node ----
+	inline bool Covered(const float (*c)[3], float* outBounds = nullptr) {
+		if (!Valid) return false;
+		S.tests += 1;
+		bool offView = false;
+		const bool res = CoveredPure(c, &offView, outBounds);
+		if (offView) S.offView += 1;
+		return res;
+	}
+
+	// ---- per node (SoA hash index -> flat contiguous Record vector) ----
 	enum Kind : UInt8 { kNone = 0, kObject, kTree, kMoving, kLand, kGrass, kLod, kSkip };
 	struct Record {
-		void* ref = nullptr;						// identity, with pos and scale: a freed node's address reused by another object resets the record
+		void* key = nullptr;
+		void* ref = nullptr;
 		float pos[3] = {}, scale = 0.0f;
 		float corner[8][3] = {};
-		float mn[3] = {}, mx[3] = {};				// the corners' axis box (the near rule)
-		float half[3] = {};						// multibound AABB half extents (land kinds' identity)
+		float mn[3] = {}, mx[3] = {};
+		float half[3] = {};
 		UInt32 lastFrame = 0;
-		UInt32 lastTested = 0;						// the frame of its last test (the 2-frame rule counts back-to-back frames only)
-		float bound[4] = {};						// the node's world bound when its box was built (rebuilt when it changes)
+		UInt32 lastTested = 0;
+		float bound[4] = {};
+		UInt32 workerFrame = 0;
 		UInt16 geoms = 0;
-		UInt8 streak = 0;							// frames covered in a row
-		UInt8 kind = kNone;						// what it is, read once from its reference (kSkip: never tested)
+		UInt8 streak = 0;
+		UInt8 kind = kNone;
+		UInt8 workerCovered = 0;
 		bool actor = false, partial = false, animated = false;
 	};
-	// Records by node, in one flat table (open addressing: one memory read finds a node's record). Stale entries are dropped when the
-	// table is rebuilt, which happens only when it fills up.
-	struct Slot { void* key; Record rec; };
+	constexpr UInt32 kEmptySlot = 0xFFFFFFFFu;
+	struct Slot { void* key; UInt32 idx; };
 	inline std::vector<Slot> Table;
+	inline std::vector<Record> Records;
 	inline UInt32 TableMask = 0, TableCount = 0;
+
 	inline UInt32 Hash(void* key) { UInt32 h = (UInt32)key; h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return h; }
 	inline void Rebuild(UInt32 capacity, UInt32 keepAfter) {
-		std::vector<Slot> old;
-		old.swap(Table);
-		Table.assign(capacity, Slot{ nullptr, Record() });
+		std::vector<Record> kept;
+		kept.reserve(Records.size());
+		for (Record& r : Records) if (r.key && r.lastFrame >= keepAfter) kept.push_back(r);
+		Records.swap(kept);
+		Table.assign(capacity, Slot{ nullptr, kEmptySlot });
 		TableMask = capacity - 1; TableCount = 0;
-		for (Slot& s : old) {
-			if (!s.key || s.rec.lastFrame < keepAfter) continue;
-			UInt32 i = Hash(s.key) & TableMask;
-			while (Table[i].key) i = (i + 1) & TableMask;
-			Table[i] = s; TableCount++;
+		for (UInt32 rIdx = 0; rIdx < (UInt32)Records.size(); rIdx++) {
+			void* k = Records[rIdx].key;
+			UInt32 i = Hash(k) & TableMask;
+			while (Table[i].idx != kEmptySlot) i = (i + 1) & TableMask;
+			Table[i] = Slot{ k, rIdx };
+			TableCount++;
 		}
 	}
-	inline Record& Find(void* key) {
+	inline Record& Find(void* key, UInt32 h) {
 		if (Table.empty()) Rebuild(8192, 0);
-		UInt32 i = Hash(key) & TableMask;
+		UInt32 i = h & TableMask;
 		while (true) {
 			Slot& s = Table[i];
-			if (s.key == key) return s.rec;
-			if (!s.key) break;
+			if (s.key == key && s.idx != kEmptySlot) return Records[s.idx];
+			if (s.idx == kEmptySlot) break;
 			i = (i + 1) & TableMask;
 		}
-		if ((TableCount + 1) * 2 > Table.size()) {	// half full: drop what was not met for 300 frames, grow if still more than a third full
+		if ((TableCount + 1) * 2 > Table.size()) {
 			const UInt32 keep = NowFrame > 300 ? NowFrame - 300 : 0;
 			Rebuild((UInt32)Table.size(), keep);
 			if (TableCount * 3 > Table.size()) Rebuild((UInt32)Table.size() * 2, keep);
-			return Find(key);
+			return Find(key, h);
 		}
-		Table[i].key = key; Table[i].rec = Record(); TableCount++;
-		return Table[i].rec;
+		const UInt32 idx = (UInt32)Records.size();
+		Records.push_back(Record());
+		Records[idx].key = key;
+		Table[i].key = key; Table[i].idx = idx; TableCount++;
+		return Records[idx];
 	}
+	inline Record* FindExisting(void* key) {
+		if (Table.empty() || !key) return nullptr;
+		for (UInt32 i = Hash(key) & TableMask;; i = (i + 1) & TableMask) {
+			Slot& s = Table[i];
+			if (s.idx == kEmptySlot) return nullptr;
+			if (s.key == key) return &Records[s.idx];
+		}
+	}
+
 	inline int VertexBudget = 0;
 	constexpr int kVertexBudget = 150000;
 
@@ -641,13 +993,12 @@ namespace Occlusion {
 		for (int k = 1; k < 8; k++) for (int i = 0; i < 3; i++) { mn[i] = (std::min)(mn[i], c[k][i]); mx[i] = (std::max)(mx[i], c[k][i]); }
 	}
 
-	// A shape's extent in its own space from its vertices, measured once per mesh data.
 	struct ModelBox { const float* verts; UInt16 count; float bound[4]; float mn[3], mx[3]; };
 	inline std::unordered_map<void*, ModelBox> ModelBoxes;
 	struct Shape {
 		float mn[3], mx[3]; int geoms, visited; bool any;
 		const float* rot; const float* org;
-		float omn[3], omx[3], wmn[3], wmx[3]; bool tightAny, animated, partial;
+		float omn[3], omx[3], wmn[3], wmx[3]; bool tightAny, animated, partial, hasCulledChild;
 	};
 	inline bool ShapeModelBox(void* geo, float* mn, float* mx, Shape& s) {
 		if (!IsKindOf(geo, Game::RTTI_NiTriBasedGeom) || At<void*>(geo, Game::Geo_SkinInstance)) return false;
@@ -667,7 +1018,7 @@ namespace Occlusion {
 		for (int i = 0; i < 3; ++i) mn[i] = mx[i] = v[i];
 		for (UInt32 k = 1; k < n; ++k)
 			for (int i = 0; i < 3; ++i) { const float x = v[k * 3 + i]; if (x < mn[i]) mn[i] = x; if (x > mx[i]) mx[i] = x; }
-		const float slack = bound[3] * 0.01f + 1.0f;	// the vertices must lie in the data's own bound sphere
+		const float slack = bound[3] * 0.01f + 1.0f;
 		for (int i = 0; i < 3; ++i)
 			if (!(mn[i] >= bound[i] - bound[3] - slack) || !(mx[i] <= bound[i] + bound[3] + slack)) return false;
 		if (ModelBoxes.size() > 50000) ModelBoxes.clear();
@@ -682,7 +1033,7 @@ namespace Occlusion {
 	}
 	inline void WalkShapes(void* object, int depth, Shape& s) {
 		if (!object || depth > 32 || ++s.visited > 4096) return;
-		if (At<UInt32>(object, Game::Ni_Flags) & 1u) return;	// APP_CULLED
+		if (At<UInt32>(object, Game::Ni_Flags) & 1u) { s.hasCulledChild = true; return; }
 		if (At<void*>(object, Game::Obj_Controllers)) s.animated = true;
 		if (IsKindOf(object, Game::RTTI_NiNode)) {
 			void** children = At<void**>(object, Game::Node_ChildBase);
@@ -720,10 +1071,9 @@ namespace Occlusion {
 		}
 	}
 
-	// The tightest box that holds the whole object: the shapes' bounds, or their vertices along the world axes or the object's own.
 	inline void BuildBox(void* node, const float* bound, Record& rec, bool tree) {
 		S.boxesBuilt += 1;
-		if (tree) {	// the bound's cube plus room for the leaf cards
+		if (tree) {
 			Shape s{};
 			WalkShapes(node, 0, s);
 			rec.geoms = (UInt16)(std::min)(s.geoms, 65535);
@@ -744,7 +1094,7 @@ namespace Occlusion {
 		if (rotation) { s.rot = rot; s.org = org; }
 		WalkShapes(node, 0, s);
 		rec.geoms = (UInt16)(std::min)(s.geoms, 65535);
-		rec.animated = s.animated;
+		rec.animated = s.animated || s.hasCulledChild;
 		float mn[3], mx[3];
 		for (int i = 0; i < 3; ++i) {
 			const float lo = bound[i] - bound[3], hi = bound[i] + bound[3];
@@ -755,13 +1105,14 @@ namespace Occlusion {
 		float volume = BoxVolume(mn, mx);
 		bool oriented = false;
 		float lmn[3], lmx[3];
-		if (s.tightAny && !s.animated && !s.partial) {
+		if (s.tightAny && !rec.animated && !s.partial) {
 			float wmn[3], wmx[3], c[3];
 			bool axisOk = true, localOk = true;
 			ToLocal(rot, org, bound, c);
 			for (int i = 0; i < 3; ++i) {
-				wmn[i] = (std::max)(s.wmn[i], mn[i]) - kTightBoxMargin; wmx[i] = (std::min)(s.wmx[i], mx[i]) + kTightBoxMargin;
-				lmn[i] = (std::max)(s.omn[i], c[i] - bound[3]) - kTightBoxMargin; lmx[i] = (std::min)(s.omx[i], c[i] + bound[3]) + kTightBoxMargin;
+				const float extra = (i == 2 && (s.wmx[2] - s.wmn[2]) < 16.0f) ? kFlatPropExtraZ : 0.0f;
+				wmn[i] = (std::max)(s.wmn[i], mn[i]) - kTightBoxMargin - extra; wmx[i] = (std::min)(s.wmx[i], mx[i]) + kTightBoxMargin + extra;
+				lmn[i] = (std::max)(s.omn[i], c[i] - bound[3]) - kTightBoxMargin - extra; lmx[i] = (std::min)(s.omx[i], c[i] + bound[3]) + kTightBoxMargin + extra;
 				axisOk = axisOk && wmn[i] <= wmx[i];
 				localOk = localOk && lmn[i] <= lmx[i];
 			}
@@ -770,39 +1121,238 @@ namespace Occlusion {
 		}
 		if (oriented) OrientedCorners(rot, org, lmn, lmx, rec.corner);
 		else AxisCorners(mn, mx, rec.corner);
-		rec.partial = s.partial;	// measured with the frame's vertex budget spent: built again next time
+		rec.partial = s.partial;
 		if (!rec.geoms) rec.geoms = 1;
 	}
 
-	// A shadow caster (bound sphere: centre c, radius r) whose shadow falls along dir (unit) for at most length units: true when the
-	// whole volume it sweeps is covered, so its shadow can only land on hidden surfaces (nor on air in front of a visible one). Only for
-	// shadow maps drawn fresh this frame (ShadowManager::SunOcclusionMask). Mode 2 counts it but never says yes.
-	inline Record* FindExisting(void* key) {
-		if (Table.empty() || !key) return nullptr;
-		for (UInt32 i = Hash(key) & TableMask;; i = (i + 1) & TableMask) {
-			Slot& s = Table[i];
-			if (s.key == key) return &s.rec;
-			if (!s.key) return nullptr;
+	// Visible nodes are tested every 3rd frame (spread by precomputed hash), covered/hidden nodes every frame.
+	inline bool TestDueHash(UInt32 h, const Record& rec) { return rec.streak > 0 || ((h + NowFrame) % 3u) == 0; }
+
+	// ---- Dedicated Async Worker (Phase 1: grid reprojection + mips -> GridReady; Phase 2: static box batch -> BatchDone) ----
+	namespace Worker {
+		inline HANDLE Thread = nullptr, Go = nullptr, GridReady = nullptr, BatchDone = nullptr;
+		inline volatile LONG Phase1Pending = 0, Busy = 0, StopFlag = 0;
+		inline unsigned int ControlX87 = 0, ControlSse = 0;
+
+		inline bool JobCanRun = false;
+		inline bool JobInPlace = false;
+		inline bool JobHalve = false;
+		inline bool JobHasPrev = false;
+		inline float JobMoved2 = 0.0f;
+		inline UInt32 JobWorkCount = 0;
+		inline UInt32 JobFrame = 0;
+
+		// Worker output stats merged into S once in WaitBatchDone()
+		inline bool ResStable = false;
+		inline double ResReprojMs = 0.0, ResTests = 0.0, ResOffView = 0.0;
+
+		inline void UseControlWords() {
+			unsigned int ignored;
+			__control87_2(ControlX87, _MCW_EM | _MCW_RC | _MCW_PC | _MCW_IC | _MCW_DN, &ignored, nullptr);
+			__control87_2(ControlSse, _MCW_EM | _MCW_RC | _MCW_DN, nullptr, &ignored);
+		}
+
+		inline void RunJobBody(bool signalEvents) {
+			ResStable = false; ResReprojMs = 0.0; ResTests = 0.0; ResOffView = 0.0;
+			if (JobCanRun) {
+				LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
+				if (JobInPlace) InPlace(&ResStable);
+				else if (JobHalve) {
+					UINT hw = 0, hh = 0;
+					Halve(Src.data(), SrcW, SrcH, Half.data(), hw, hh);
+					const float* prevH = nullptr;
+					if (JobHasPrev) {
+						UINT phw = 0, phh = 0;
+						Halve(Prev.data(), PrevW, PrevH, PrevHalf.data(), phw, phh);
+						if (phw == hw && phh == hh) prevH = PrevHalf.data();
+					}
+					Reproject(Half.data(), prevH, hw, hh, JobMoved2);
+				} else {
+					Reproject(Src.data(), JobHasPrev ? Prev.data() : nullptr, SrcW, SrcH, JobMoved2);
+				}
+				ResReprojMs = MsSince(t1);
+				Valid = true;
+			}
+			if (signalEvents) { InterlockedExchange(&Phase1Pending, 0); SetEvent(GridReady); }
+
+			if (JobCanRun && JobWorkCount > 0) {
+				const UInt32 f = JobFrame;
+				double tests = 0.0, off = 0.0;
+				for (UInt32 i = 0; i < JobWorkCount; i++) {
+					Record& rec = Records[i];
+					if (rec.kind == kNone || rec.kind == kSkip || rec.kind == kMoving || rec.animated || rec.partial || !rec.geoms || (f - rec.lastFrame) > 2u) {
+						continue;
+					}
+					if (!TestDueHash(Hash(rec.key), rec)) continue;
+					if (DistanceToBox(Now.pos, rec.mn, rec.mx) < kNearDistance) { rec.workerCovered = 0; rec.workerFrame = f; continue; }
+					tests += 1.0;
+					bool ov = false;
+					rec.workerCovered = CoveredPure(rec.corner, &ov) ? 1 : 0;
+					rec.workerFrame = f;
+					if (ov) off += 1.0;
+				}
+				ResTests = tests; ResOffView = off;
+			}
+			if (signalEvents) SetEvent(BatchDone);
+		}
+
+		inline DWORD WINAPI Loop(void*) {
+			for (;;) {
+				if (WaitForSingleObject(Go, INFINITE) != WAIT_OBJECT_0) return 0;
+				if (StopFlag) return 0;
+				UseControlWords();
+				RunJobBody(true);
+			}
+		}
+
+		inline bool Ensure() {
+			if (Thread) return true;
+			Go = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+			GridReady = CreateEventA(nullptr, TRUE, TRUE, nullptr);
+			BatchDone = CreateEventA(nullptr, TRUE, TRUE, nullptr);
+			StopFlag = 0;
+			if (Go && GridReady && BatchDone) Thread = CreateThread(nullptr, 256 * 1024, &Loop, nullptr, 0, nullptr);
+			if (!Thread) {
+				if (Go) { CloseHandle(Go); Go = nullptr; }
+				if (GridReady) { CloseHandle(GridReady); GridReady = nullptr; }
+				if (BatchDone) { CloseHandle(BatchDone); BatchDone = nullptr; }
+				return false;
+			}
+			Logger::Log("UNOFFICIAL Occlusion: dedicated worker thread active");
+			return true;
 		}
 	}
 
-	// node: the caster's root (its record from the main view's test, when there is one, gives its tight box; else its bound's cube).
+	inline void WorkerStop() {
+		if (!Worker::Thread) return;
+		if (Worker::Busy) { WaitForSingleObject(Worker::BatchDone, INFINITE); Worker::Busy = 0; Worker::Phase1Pending = 0; }
+		Worker::StopFlag = 1;
+		SetEvent(Worker::Go);
+		WaitForSingleObject(Worker::Thread, 2000);
+		CloseHandle(Worker::Thread); Worker::Thread = nullptr;
+		CloseHandle(Worker::Go); Worker::Go = nullptr;
+		CloseHandle(Worker::GridReady); Worker::GridReady = nullptr;
+		CloseHandle(Worker::BatchDone); Worker::BatchDone = nullptr;
+	}
+
+	inline void WaitGridReady() {
+		if (!Worker::Busy || !Worker::Phase1Pending) return;
+		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
+		WaitForSingleObject(Worker::GridReady, INFINITE);
+		if (GpuTimer::Enabled) S.workerWaitMs += MsSince(t0);
+	}
+
+	inline void WaitBatchDone() {
+		if (!Worker::Busy) return;
+		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
+		WaitForSingleObject(Worker::BatchDone, INFINITE);
+		if (GpuTimer::Enabled) S.workerWaitMs += MsSince(t0);
+		Worker::Busy = 0; Worker::Phase1Pending = 0;
+		if (Worker::JobCanRun) {
+			S.reprojectMs += Worker::ResReprojMs;
+			if (Worker::ResStable) S.stableFrames += 1;
+			if (Worker::JobInPlace) S.stillFrames += 1;
+			S.validFrames += 1;
+			S.age += Worker::JobFrame - SrcFrame;
+			S.tests += Worker::ResTests;
+			S.offView += Worker::ResOffView;
+			S.workerJobs += 1;
+		}
+	}
+
+	inline void CheckFalseCulls();
+	inline void BeginMain(NiCamera* camera, bool again = false) {
+		WaitBatchDone();
+		const UInt32 f = DeferredDepth::FrameNumber();
+		if (NowFrame == f && Now.valid && !again) return;
+		Mode = ReadMode();
+		DebugOverlay = TheSettingManager ? TheSettingManager->GetSettingI(kSection, "OcclusionDebug") : 0;
+		UseWorker = TheSettingManager ? (TheSettingManager->GetSettingI(kSection, "OcclusionWorker") != 0) : true;
+		NowFrame = f;
+		Valid = false;
+		if (Mode == 0 || !camera) { if (DebugOverlay) DebugBoxes[DebugReadIdx].clear(); Now.valid = false; return; }
+		if (DebugOverlay && !again) {
+			DebugReadIdx ^= 1;
+			DebugBoxes[DebugReadIdx ^ 1].clear();
+		}
+		ReadCamera(camera, Now);
+		if (!again) S.frames += 1;
+		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
+		const UInt32 before = SrcFrame;
+		ReadBack(f);
+		if (SrcValid && SrcFrame != before && (GpuTimer::Enabled || DebugOverlay)) CheckFalseCulls();
+		{ const double ms = MsSince(t0); S.lockMs += ms; if (ms > S.lockMax) S.lockMax = ms; if (ms > 0.5) S.lockSlow += 1; }
+
+		const bool samePlace = SrcPlace == CurrentPlace();
+		if (SrcValid && !samePlace) S.placeChanged += 1;
+		bool canRun = false, inPlace = false, halve = false, hasPrev = false;
+		float moved2 = 0.0f;
+		if (Now.valid && SrcValid && SrcView.valid && f - SrcFrame <= kMaxAge && samePlace) {
+			const float dx = Now.pos[0] - SrcView.pos[0], dy = Now.pos[1] - SrcView.pos[1], dz = Now.pos[2] - SrcView.pos[2];
+			moved2 = dx * dx + dy * dy + dz * dz;
+			if (moved2 <= kMaxMove * kMaxMove) {
+				canRun = true;
+				const float parallax = std::sqrt(moved2) / (std::max)(SrcMinNear, 1.0f) * ((float)SrcW / (SrcView.r - SrcView.l));
+				if (moved2 < 1.0f && parallax < 0.25f) inPlace = true;
+				else {
+					halve = SrcW > 128;
+					hasPrev = PrevValid && SrcFrame - PrevFrame <= 3 && PrevPlace == SrcPlace && PrevW == SrcW && PrevH == SrcH;
+				}
+			}
+		}
+
+		Worker::JobCanRun = canRun;
+		Worker::JobInPlace = inPlace;
+		Worker::JobHalve = halve;
+		Worker::JobHasPrev = hasPrev;
+		Worker::JobMoved2 = moved2;
+		Worker::JobFrame = f;
+		Worker::JobWorkCount = (UseWorker && !again && canRun) ? (UInt32)Records.size() : 0u;
+
+		if (UseWorker && !again && canRun && Worker::Ensure()) {
+			unsigned int x87 = 0, sse = 0;
+			__control87_2(0, 0, &x87, &sse);
+			Worker::ControlX87 = x87; Worker::ControlSse = sse;
+			ResetEvent(Worker::GridReady);
+			ResetEvent(Worker::BatchDone);
+			Worker::Phase1Pending = 1;
+			Worker::Busy = 1;
+			SetEvent(Worker::Go);
+		} else {
+			Worker::JobWorkCount = 0;
+			Worker::RunJobBody(false);
+			if (canRun) {
+				S.reprojectMs += Worker::ResReprojMs;
+				if (Worker::ResStable) S.stableFrames += 1;
+				if (inPlace) S.stillFrames += 1;
+				S.validFrames += 1;
+				S.age += f - SrcFrame;
+			}
+		}
+	}
+
+	// ---- Sun shadow swept occlusion ----
 	inline bool SweptCovered(void* node, const float* c, float r, const float* dir, float length) {
-		if (!Valid || Mode == 0) return false;
+		if (!Valid && !Worker::Busy) return false;
+		if (Mode == 0) return false;
+		WaitGridReady();
+		if (!Valid) return false;
 		LARGE_INTEGER t0; if (GpuTimer::Enabled) QueryPerformanceCounter(&t0);
 		S.sunCasters += 1;
-		float bmn[3], bmx[3];
-		// only casters the main view hides already (last frame): one in view casts where it is seen, and testing every caster cost
-		// more than it saved (bench 2026-11-30: 3 of 100 left out in Freeside for 0.05 ms)
 		const Record* rec = FindExisting(node);
 		if (!rec || !rec->geoms || rec->kind == kMoving || rec->kind == kSkip || rec->kind == kNone || NowFrame - rec->lastFrame > 2 || rec->streak < 2) {
 			if (GpuTimer::Enabled) S.sunMs += MsSince(t0);
 			return false;
 		}
-		for (int i = 0; i < 3; i++) { bmn[i] = rec->mn[i]; bmx[i] = rec->mx[i]; }
 		S.sunTight += 1;
-		// the sweep in up to 8 pieces, each the axis box of its stretch plus the radius (one box of a long, sloping sweep takes in sky):
-		// all must be covered; the caster itself first, so a caster in view stops at once
+		// First check the caster's tight OBB itself; stops early if even part of it is visible.
+		if (!Covered(rec->corner)) {
+			S.sunSelfSeen += 1;
+			if (GpuTimer::Enabled) S.sunMs += MsSince(t0);
+			return false;
+		}
+		float bmn[3], bmx[3];
+		for (int i = 0; i < 3; i++) { bmn[i] = rec->mn[i]; bmx[i] = rec->mx[i]; }
 		const int pieces = (std::max)(1, (std::min)(8, (int)std::ceil(length / (std::max)(2.0f * r, 1.0f))));
 		bool covered = true;
 		for (int k = 0; k < pieces && covered; k++) {
@@ -815,36 +1365,73 @@ namespace Occlusion {
 			if (DistanceToBox(Now.pos, mn, mx) < kNearDistance) { covered = false; S.sunNear += 1; break; }
 			AxisCorners(mn, mx, corner);
 			covered = Covered(corner);
-			if (!covered && k == 0) S.sunSelfSeen += 1;
 		}
 		if (covered) S.sunHidden += 1;
 		if (GpuTimer::Enabled) S.sunMs += MsSince(t0);
 		return covered && Mode == 1;
 	}
 
-	// Visible things are tested every 3rd frame (spread over the frames by node), covered or hidden ones every frame: something newly
-	// covered is hidden 1-2 frames later than it could be, never shown late (the old plugin's scheduler did the same, every 4th frame).
-	inline bool TestDue(void* node, const Record& rec) { return rec.streak > 0 || ((Hash(node) + NowFrame) % 3u) == 0; }
-	inline std::vector<float> HiddenBoxes[4];		// the boxes hidden in each frame of the ring (8 corners each; F10 frames only)
+	// ---- Interior Lamp + Shadow Cube Culling ----
+	struct LampRec { UInt32 lastFrame = 0, lastTested = 0; UInt8 streak = 0; bool hidden = false; };
+	inline std::unordered_map<const void*, LampRec> LampTable;
+	inline bool IsLampHidden(const void* light, const float pos[3], float radius) {
+		if (!light || Mode != 1 || !(radius > 0.0f)) return false;
+		if (Worker::Busy) WaitGridReady();
+		if (!Valid) return false;
+		LampRec& lr = LampTable[light];
+		lr.lastFrame = NowFrame;
+		if (lr.lastTested == NowFrame) return lr.hidden;
+		if (lr.lastTested + 1 != NowFrame) lr.streak = 0;
+		lr.lastTested = NowFrame;
+		const float r = radius + 24.0f;
+		const float mn[3] = { pos[0] - r, pos[1] - r, pos[2] - r }, mx[3] = { pos[0] + r, pos[1] + r, pos[2] + r };
+		if (DistanceToBox(Now.pos, mn, mx) < kNearDistance) {
+			lr.streak = 0; lr.hidden = false; return false;
+		}
+		float corner[8][3], bounds[4] = {};
+		AxisCorners(mn, mx, corner);
+		S.lampsTested += 1;
+		const bool cov = Covered(corner, DebugOverlay ? bounds : nullptr);
+		lr.streak = cov ? (UInt8)(std::min)((int)lr.streak + 1, 250) : 0;
+		lr.hidden = lr.streak >= 2;
+		if (lr.hidden) {
+			S.lampsHidden += 1;
+			if (DebugOverlay) PushDebugBox(bounds[0], bounds[1], bounds[2], bounds[3], 2);
+		}
+		return lr.hidden;
+	}
+	inline void NoteCubeSkipped() { S.lampCubesSkipped += 1; }
+
+	inline std::vector<float> HiddenBoxes[4];
 	inline UInt32 HiddenFrame[4] = {};
-	inline bool Decide(Record& rec, bool covered, double& tested, double& hidden) {
-		if (rec.lastTested == NowFrame) return rec.streak >= 2 && Mode == 1;	// met twice in a frame: the same answer
-		if (rec.lastTested + 1 != NowFrame) rec.streak = 0;	// not tested last frame: the count starts again
+	inline bool Decide(Record& rec, bool covered, double& tested, double& hidden, const float* dbgBounds = nullptr) {
+		if (rec.lastTested == NowFrame) return rec.streak >= 2 && Mode == 1;
+		if (rec.lastTested + 1 != NowFrame) rec.streak = 0;
 		rec.lastTested = NowFrame;
 		tested += 1;
 		rec.streak = covered ? (UInt8)(std::min)(rec.streak + 1, 250) : 0;
-		if (rec.streak >= 2 && Mode == 1 && GpuTimer::Enabled) {
-			std::vector<float>& v = HiddenBoxes[NowFrame & 3];
-			if (HiddenFrame[NowFrame & 3] != NowFrame) { v.clear(); HiddenFrame[NowFrame & 3] = NowFrame; }
-			v.insert(v.end(), &rec.corner[0][0], &rec.corner[0][0] + 24);
-			v.push_back((float)rec.kind);
+		if (rec.streak >= 2 && Mode == 1) {
+			if (GpuTimer::Enabled || DebugOverlay) {
+				std::vector<float>& v = HiddenBoxes[NowFrame & 3];
+				if (HiddenFrame[NowFrame & 3] != NowFrame) { v.clear(); HiddenFrame[NowFrame & 3] = NowFrame; }
+				v.insert(v.end(), &rec.corner[0][0], &rec.corner[0][0] + 24);
+				v.push_back((float)rec.kind);
+			}
+			if (DebugOverlay) {
+				float bounds[4] = {};
+				if (dbgBounds) memcpy(bounds, dbgBounds, 16);
+				else {
+					bool ov = false;
+					CoveredPure(rec.corner, &ov, bounds);
+				}
+				PushDebugBox(bounds[0], bounds[1], bounds[2], bounds[3], 0);
+			}
 		}
 		const bool hide = rec.streak >= 2;
 		if (hide) hidden += 1;
 		return hide && Mode == 1;
 	}
 
-	// What a fade node is, from its reference (read once per identity): kSkip for what is never hidden.
 	inline UInt8 Classify(void* node, void* ref, bool tree, bool& actor) {
 		const UInt8 refType = At<UInt8>(ref, Game::Form_Type);
 		void* base = At<void*>(ref, Game::Ref_Base);
@@ -858,39 +1445,40 @@ namespace Occlusion {
 		return tree ? kTree : kObject;
 	}
 
-	// BSFadeNode / BSTreeNode::OnVisible of the main view: true = skip it this frame.
 	inline bool CollectFade(void* node, bool tree) {
 		void* ref = At<void*>(node, Game::Fade_LinkedRef);
 		if (!ref) return false;
 		const float* bound = At<const float*>(node, Game::Ni_WorldBound);
 		if (!bound || !(bound[3] > 0.0f) || (At<UInt32>(node, Game::Ni_Flags) & 1u)) return false;
-		Record& rec = Find(node);
+		const UInt32 h = Hash(node);
+		Record& rec = Find(node, h);
 		const float* pos = &At<float>(node, Game::Ni_WorldTranslate);
 		const float scale = At<float>(node, Game::Ni_WorldScale);
 		const bool same = rec.kind != kNone && rec.ref == ref &&
 			(rec.kind == kMoving || (rec.scale == scale && rec.pos[0] == pos[0] && rec.pos[1] == pos[1] && rec.pos[2] == pos[2]));
 		if (!same) {
 			rec = Record();
-			rec.ref = ref; rec.scale = scale; rec.pos[0] = pos[0]; rec.pos[1] = pos[1]; rec.pos[2] = pos[2];
+			rec.key = node; rec.ref = ref; rec.scale = scale; rec.pos[0] = pos[0]; rec.pos[1] = pos[1]; rec.pos[2] = pos[2];
 			rec.kind = Classify(node, ref, tree, rec.actor);
 		}
 		rec.lastFrame = NowFrame;
 		if (rec.kind == kSkip) return false;
-		if (rec.kind == kMoving) {	// NPCs, doors, activators: the box follows them (the bound plus a margin, every frame)
+		if (rec.kind == kMoving) {
 			if (rec.actor && bound[3] >= 10000.0f) return false;
 			if (!rec.actor && !(bound[3] >= kMinRadius)) { S.smallObj += 1; return false; }
 			if (!(At<float>(node, Game::Fade_Alpha) >= 0.999f)) { S.fading += 1; return false; }
 			const float r = bound[3], m = rec.actor ? r * 0.1f + 24.0f : r * 0.05f + 16.0f;
 			for (int i = 0; i < 3; i++) { rec.mn[i] = bound[i] - r - m; rec.mx[i] = bound[i] + r + m; }
-			AxisCorners(rec.mn, rec.mx, rec.corner);
 			S.moving += 1;
 			if (DistanceToBox(Now.pos, rec.mn, rec.mx) < kNearDistance) { S.nearCam += 1; rec.streak = 0; return false; }
+			if (!TestDueHash(h, rec)) { S.skippedTests += 1; return false; }
+			AxisCorners(rec.mn, rec.mx, rec.corner);
 			double dummy = 0;
-			if (!TestDue(node, rec)) { S.skippedTests += 1; return false; }
-			return Decide(rec, Covered(rec.corner), dummy, S.movingHidden);
+			float dbg[4] = {};
+			const bool cov = Covered(rec.corner, DebugOverlay ? dbg : nullptr);
+			return Decide(rec, cov, dummy, S.movingHidden, DebugOverlay ? dbg : nullptr);
 		}
 		if (!(bound[3] >= kMinRadius)) { S.smallObj += 1; return false; }
-		// a fade node is hidden only once it has faded in (the RT scene walk skips fade alpha 0); trees' alpha is not the game's
 		if (!tree && !(At<float>(node, Game::Fade_Alpha) >= 0.999f)) { S.fading += 1; return false; }
 		const bool boundMoved = rec.geoms && (std::fabs(bound[0] - rec.bound[0]) > 1.0f || std::fabs(bound[1] - rec.bound[1]) > 1.0f ||
 			std::fabs(bound[2] - rec.bound[2]) > 1.0f || std::fabs(bound[3] - rec.bound[3]) > (std::max)(1.0f, rec.bound[3] * 0.01f));
@@ -900,22 +1488,32 @@ namespace Occlusion {
 			CornerBox(rec.corner, rec.mn, rec.mx);
 			for (int i = 0; i < 4; i++) rec.bound[i] = bound[i];
 		}
-		if (rec.animated) {	// moving parts (controllers): the bound's cube as it is now, every frame
+		if (tree) S.trees += 1; else { S.objects += 1; S.objGeoms += rec.geoms; }
+		if (rec.animated) {
 			S.animated += 1;
 			for (int i = 0; i < 3; i++) { rec.mn[i] = bound[i] - bound[3]; rec.mx[i] = bound[i] + bound[3]; }
+			if (DistanceToBox(Now.pos, rec.mn, rec.mx) < kNearDistance) { S.nearCam += 1; rec.streak = 0; return false; }
+			if (!TestDueHash(h, rec)) { S.skippedTests += 1; return false; }
 			AxisCorners(rec.mn, rec.mx, rec.corner);
+		} else {
+			if (DistanceToBox(Now.pos, rec.mn, rec.mx) < kNearDistance) { S.nearCam += 1; rec.streak = 0; return false; }
+			if (!TestDueHash(h, rec)) { S.skippedTests += 1; return false; }
 		}
-		if (tree) S.trees += 1; else { S.objects += 1; S.objGeoms += rec.geoms; }
-		if (DistanceToBox(Now.pos, rec.mn, rec.mx) < kNearDistance) { S.nearCam += 1; rec.streak = 0; return false; }
-		if (!TestDue(node, rec)) { S.skippedTests += 1; return false; }
-		const bool covered = Covered(rec.corner);
-		const bool skip = tree ? Decide(rec, covered, S.objTested, S.treesHidden) : Decide(rec, covered, S.objTested, S.objHidden);
+		bool covered = false;
+		float dbg[4] = {};
+		if (same && !boundMoved && !rec.animated && rec.workerFrame == NowFrame && !DebugOverlay) {
+			covered = rec.workerCovered != 0;
+			S.workerHits += 1;
+		} else {
+			covered = Covered(rec.corner, DebugOverlay ? dbg : nullptr);
+		}
+		const bool skip = tree ? Decide(rec, covered, S.objTested, S.treesHidden, DebugOverlay ? dbg : nullptr)
+			: Decide(rec, covered, S.objTested, S.objHidden, DebugOverlay ? dbg : nullptr);
 		if (!tree && rec.streak >= 2) S.objHiddenGeoms += rec.geoms;
 		return skip;
 	}
 
 	typedef bool(__thiscall* WithinFrustum_t)(void*, void*);
-	// BSMultiBoundNode::OnVisible of the main view: land quadrants, grass groups, distant terrain LOD chunks (their AABBs).
 	inline bool CollectMultiBound(void* node, void* culler) {
 		void* mb = At<void*>(node, Game::MBNode_MultiBound);
 		void* shape = mb ? At<void*>(mb, Game::MB_Shape) : nullptr;
@@ -926,23 +1524,25 @@ namespace Occlusion {
 		if (!(h[0] > 0.0f && h[1] > 0.0f && h[2] >= 0.0f && h[0] < 1.0e6f && h[1] < 1.0e6f && h[2] < 1.0e6f)) return false;
 		void* child = *At<void**>(node, Game::Node_ChildBase);
 		UInt8 kind = kNone;
-		if (children == 1 && h[0] == 1024.0f && h[1] == 1024.0f && child && IsKindOf(child, Game::RTTI_NiGeometry)) kind = kLand;	// a land quadrant
+		if (children == 1 && h[0] == 1024.0f && h[1] == 1024.0f && child && IsKindOf(child, Game::RTTI_NiGeometry)) kind = kLand;
 		else if (children == 1 && child && NameIs(At<void*>(node, Game::Ni_Parent), "Grass") && strcmp(RttiName(child), "TallGrassTriStrips") == 0) kind = kGrass;
 		else {
 			void* p = At<void*>(node, Game::Ni_Parent);
 			for (int i = 0; p && i < 4 && !kind; ++i, p = At<void*>(p, Game::Ni_Parent)) if (NameIs(p, "LandLOD")) kind = kLod;
 		}
 		if (!kind) return false;
-		// the game's own view test first (what OnVisible itself does): nothing outside the view is tested
 		if (!(*(WithinFrustum_t**)shape)[Game::VSlot_MBShapeWithinFrustum](shape, (char*)culler + Game::Culler_Planes)) return false;
-		Record& rec = Find(node);
-		if (rec.lastFrame == 0 || rec.kind != kind || rec.pos[0] != c[0] || rec.pos[1] != c[1] || rec.pos[2] != c[2] || rec.half[0] != h[0] || rec.half[1] != h[1] || rec.half[2] != h[2]) {
+		const UInt32 kh = Hash(node);
+		Record& rec = Find(node, kh);
+		const bool unchanged = rec.lastFrame != 0 && rec.kind == kind && rec.pos[0] == c[0] && rec.pos[1] == c[1] && rec.pos[2] == c[2] &&
+			rec.half[0] == h[0] && rec.half[1] == h[1] && rec.half[2] == h[2];
+		if (!unchanged) {
 			rec = Record();
-			rec.kind = kind; rec.geoms = 1;
+			rec.key = node; rec.kind = kind; rec.geoms = 1;
 			for (int i = 0; i < 3; ++i) { rec.pos[i] = c[i]; rec.half[i] = h[i]; }
 			float mn[3], mx[3];
 			for (int i = 0; i < 3; ++i) {
-				const float m = kind == kGrass ? 32.0f : (i == 2 ? 32.0f : 0.0f);	// grass sways; land: its height range plus a margin
+				const float m = kind == kGrass ? 32.0f : (i == 2 ? 32.0f : 0.0f);
 				mn[i] = c[i] - h[i] - m; mx[i] = c[i] + h[i] + m;
 			}
 			AxisCorners(mn, mx, rec.corner);
@@ -953,9 +1553,17 @@ namespace Occlusion {
 		double& hidden = kind == kLand ? S.landHidden : kind == kGrass ? S.grassHidden : S.lodHidden;
 		seen += 1;
 		if (DistanceToBox(Now.pos, rec.mn, rec.mx) < kNearDistance) { S.nearCam += 1; rec.streak = 0; return false; }
+		if (!TestDueHash(kh, rec)) { S.skippedTests += 1; return false; }
+		bool covered = false;
+		float dbg[4] = {};
+		if (unchanged && rec.workerFrame == NowFrame && !DebugOverlay) {
+			covered = rec.workerCovered != 0;
+			S.workerHits += 1;
+		} else {
+			covered = Covered(rec.corner, DebugOverlay ? dbg : nullptr);
+		}
 		double dummy = 0;
-		if (!TestDue(node, rec)) { S.skippedTests += 1; return false; }
-		return Decide(rec, Covered(rec.corner), dummy, hidden);
+		return Decide(rec, covered, dummy, hidden, DebugOverlay ? dbg : nullptr);
 	}
 
 	inline bool SafeCollectFade(void* node, bool tree) {
@@ -971,15 +1579,13 @@ namespace Occlusion {
 		__except (EXCEPTION_EXECUTE_HANDLER) { OnFault("the grid's read back"); Valid = false; Mode = 0; }
 	}
 
-	// The false-cull check (F10 frames): the boxes frame SrcFrame hid, tested against that frame's own grid in its own view (the levels are
-	// rebuilt right after by BeginMain for now's view).
 	inline void CheckFalseCulls() {
 		const UInt32 slot = SrcFrame & 3;
 		if (HiddenFrame[slot] != SrcFrame || HiddenBoxes[slot].empty()) return;
 		const bool valid = Valid, inGrid = InGridView, aim = SameAim;
 		LevelSizes(SrcW, SrcH);
 		float* dst = Level[0].data();
-		for (UINT k = 0; k < SrcW * SrcH; k++) dst[k] = SrcAll[k];	// actors count here: in that frame they hid what was behind them
+		for (UINT k = 0; k < SrcW * SrcH; k++) dst[k] = SrcAll[k];
 		BuildMips();
 		const View saved = TestView;
 		SetProjection(SrcView);
@@ -989,9 +1595,11 @@ namespace Occlusion {
 		for (size_t i = 0; i + 25 <= v.size(); i += 25) {
 			S.checked += 1;
 			const float (*c)[3] = (const float (*)[3])&v[i];
-			if (Covered(c)) continue;
+			float dbgBounds[4] = {};
+			if (Covered(c, DebugOverlay ? dbgBounds : nullptr)) continue;
 			S.falseCulls += 1;
-			if (FalseLogs < 12 && SrcFrame > 600) {	// (steady state: not the arrival's loading)	// what it was: its kind, size, nearest depth, and the farthest occluder over it in its own frame
+			if (DebugOverlay) PushDebugBox(dbgBounds[0], dbgBounds[1], dbgBounds[2], dbgBounds[3], 1);
+			if (FalseLogs < 12 && SrcFrame > 600) {
 				FalseLogs++;
 				float mn[3], mx[3], zmin = 1e30f, umin = 1e9f, umax = -1e9f, wmin = 1e9f, wmax = -1e9f;
 				CornerBox(c, mn, mx);
@@ -1015,7 +1623,7 @@ namespace Occlusion {
 		HiddenBoxes[slot].clear();
 	}
 
-	// ---- the hooks ----
+	// ---- hooks ----
 	typedef void(__cdecl* Accumulate_t)(void*, void*, void*);
 	typedef void(__thiscall* OnVisible_t)(void*, void*);
 	inline Accumulate_t OrigAccumulate = nullptr;
@@ -1023,11 +1631,9 @@ namespace Occlusion {
 	inline bool InMain = false;
 	inline void* MainCuller = nullptr;
 	inline int FadeDepth = 0;
-	inline LARGE_INTEGER TestStart = {};
 
 	inline bool Active(void* culler) { return InMain && culler == MainCuller && !Faulted && GetCurrentThreadId() == MainThread; }
 
-	// The tests' own CPU time, measured only while F10 profiling is on (two QPC reads a test).
 	struct TestTimer {
 		bool on; LARGE_INTEGER t0;
 		TestTimer() : on(GpuTimer::Enabled) { if (on) QueryPerformanceCounter(&t0); }
@@ -1037,10 +1643,10 @@ namespace Occlusion {
 	inline bool TimedMultiBound(void* node, void* culler) { TestTimer t; return SafeCollectMultiBound(node, culler); }
 
 	inline void __cdecl AccumulateHook(void* camera, void* scene, void* culler) {
-		const bool main = GetCurrentThreadId() == MainThread && camera && !Faulted && !GridFailed && GridPass;
+		const bool main = GetCurrentThreadId() == MainThread && camera && !Faulted && !(GridFailed && ComputeFailed);
 		if (main) {
 			SafeBeginMain((NiCamera*)camera);
-			if (Now.valid && Mode != 0) {	// the shadow maps' camera was another one (VATS, kill cam, a camera set late): this frame again for this one
+			if (Now.valid && Mode != 0) {
 				View v = {};
 				ReadCamera((NiCamera*)camera, v);
 				const float dx = v.pos[0] - Now.pos[0], dy = v.pos[1] - Now.pos[1], dz = v.pos[2] - Now.pos[2];
@@ -1056,6 +1662,7 @@ namespace Occlusion {
 					__except (EXCEPTION_EXECUTE_HANDLER) { OnFault("the grid's read back"); Valid = false; Mode = 0; }
 				}
 			}
+			WaitBatchDone();
 			InMain = Mode != 0;
 			MainCuller = culler;
 			FadeDepth = 0;
@@ -1091,10 +1698,14 @@ namespace Occlusion {
 		return previous;
 	}
 
-	// Hooks.cpp at startup (always: the hooks pass straight through while the setting is 0).
 	inline void Install() {
 		if (Installed) return;
 		MainThread = GetCurrentThreadId();
+		if (GetModuleHandleA("FNV-Occlusion-Culling.dll") || GetModuleHandleA("OcclusionCulling.dll")) {
+			ExternalConflict = true;
+			Logger::Log("[WARNING] UNOFFICIAL Occlusion: external occlusion culling plugin detected; native Occlusion disabled to prevent double hooking");
+			return;
+		}
 		const UInt32 site = Game::Call_MainAccumulate;
 		if (*(UInt8*)site != 0xE8) { Logger::Log("UNOFFICIAL Occlusion: %08X is not a call (another plugin?): not hooked, occlusion culling off", site); GridFailed = true; return; }
 		const UInt32 target = site + 5 + *(SInt32*)(site + 1);
@@ -1111,20 +1722,26 @@ namespace Occlusion {
 			(UInt32)OrigMultiBound, (UInt32)OrigMultiBound == Game::Fn_MultiBoundOnVisible ? "" : " (another plugin's)");
 	}
 
-	// Once a frame (Render.cpp, the frame's end): forget nodes not met for a while; the log block.
 	inline void OnFrameEnd() {
 		const UInt32 f = DeferredDepth::FrameNumber();
+		if (f % 300 == 0 && !LampTable.empty()) {
+			for (auto it = LampTable.begin(); it != LampTable.end();) {
+				if (f - it->second.lastFrame > 300u) it = LampTable.erase(it);
+				else ++it;
+			}
+		}
 		if (S.frames < 300) return;
 		if (GpuTimer::Enabled) {
 			const double n = S.frames;
-			Logger::Log("OCCLUSION %.0f frames (mode %d): grid %ux%u read back, usable %.0f%% of frames (camera still %.0f%%), %.1f frames old; copies late %.2f a frame | CPU a frame: lock + copy %.3f ms (worst %.2f, %.0f over 0.5 ms), "
-				"reproject %.3f ms, copy call %.3f ms, the tests %.3f ms (%.0f box tests, %.0f visible ones not due)",
-				n, Mode, SrcW, SrcH, 100.0 * S.validFrames / n, 100.0 * S.stillFrames / n, S.validFrames ? S.age / S.validFrames : 0.0, S.late / n, S.lockMs / n, S.lockMax, S.lockSlow,
-				S.validFrames ? S.reprojectMs / S.validFrames : 0.0, S.gridFrames ? S.copyMs / S.gridFrames : 0.0, S.testMs / n, S.tests / n, S.skippedTests / n);
+			Logger::Log("OCCLUSION %.0f frames (mode %d%s): grid %ux%u read back, usable %.0f%% of frames (camera still %.0f%%), %.1f frames old; copies late %.2f a frame | CPU a frame: lock + copy %.3f ms (worst %.2f, %.0f over 0.5 ms), "
+				"reproject %.3f ms (worker wait %.3f ms, %.0f jobs, %.0f hits), copy call %.3f ms, the tests %.3f ms (%.0f box tests, %.0f visible ones not due)",
+				n, Mode, UseWorker && Worker::Thread ? ", worker" : "", SrcW, SrcH, 100.0 * S.validFrames / n, 100.0 * S.stillFrames / n, S.validFrames ? S.age / S.validFrames : 0.0, S.late / n, S.lockMs / n, S.lockMax, S.lockSlow,
+				S.validFrames ? S.reprojectMs / S.validFrames : 0.0, S.workerWaitMs / n, S.workerJobs, S.workerHits / n, S.gridFrames ? S.copyMs / S.gridFrames : 0.0, S.testMs / n, S.tests / n, S.skippedTests / n);
 			Logger::Log("OCCLUSION per frame: objects %.1f tested, %.1f covered (%.0f of %.0f shapes) | trees %.1f, %.1f covered | NPCs and doors %.1f, %.1f covered | "
-				"land quadrants %.1f, %.1f covered | grass groups %.1f, %.1f covered | terrain LOD %.1f, %.1f covered | not tested: near %.1f, small %.1f, fading in %.1f, off view %.1f | boxes built %.1f",
+				"land quadrants %.1f, %.1f covered | grass groups %.1f, %.1f covered | terrain LOD %.1f, %.1f covered | lamps %.1f tested, %.1f covered (cubes skipped %.1f) | not tested: near %.1f, small %.1f, fading in %.1f, off view %.1f | boxes built %.1f",
 				S.objTested / n, S.objHidden / n, S.objHiddenGeoms / n, S.objGeoms / n, S.trees / n, S.treesHidden / n, S.moving / n, S.movingHidden / n,
-				S.land / n, S.landHidden / n, S.grass / n, S.grassHidden / n, S.lod / n, S.lodHidden / n, S.nearCam / n, S.smallObj / n, S.fading / n, S.offView / n, S.boxesBuilt / n);
+				S.land / n, S.landHidden / n, S.grass / n, S.grassHidden / n, S.lod / n, S.lodHidden / n, S.lampsTested / n, S.lampsHidden / n, S.lampCubesSkipped / n,
+				S.nearCam / n, S.smallObj / n, S.fading / n, S.offView / n, S.boxesBuilt / n);
 			Logger::Log("OCCLUSION checks: false culls %.0f of %.0f hidden boxes re-tested against their own frame's grid (%.0f frames) | camera differed from the shadow maps' %.0f frames | "
 				"grid from another place dropped %.0f | still frames with two grids %.0f | boxes rebuilt for a moved bound %.1f a frame, moving-part objects %.1f a frame",
 				S.falseCulls, S.checked, S.checkFrames, S.camMismatch, S.placeChanged, S.stableFrames, S.rebuiltBound / n, S.animated / n);
