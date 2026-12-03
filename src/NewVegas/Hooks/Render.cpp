@@ -6047,7 +6047,7 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 	}
 	ViewModelMotion::EndCapture();
 	ReflMaterial::EndFirstPerson(TheRenderManager->renderState, TheRenderManager->device, IsEnvTemplatePixelShaderBound());
-	CapturedNormals::EndViewModelSpan(TheRenderManager->device, TheFrameRateManager->FrameNumber);
+	CapturedNormals::EndViewModelSpan(TheRenderManager->device, TheFrameRateManager->FrameNumber, NiDX9Renderer::GetSingleton()->m_fZClear < 1.0f);
 	if (fpLinear) LinearScene::EndSpan(TheRenderManager->device);
 	DeferredFirstPerson::End(TheRenderManager->device);	// UNOFFICIAL 2026-11-15: the gear's weather and the light passes on the view model (before its sun map's constants go back)
 	PbrPop::ActorPasses::FirstPersonNow = 0;
