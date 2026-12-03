@@ -37,7 +37,8 @@ float readDepth(vec2 coord) {
 }
 
 vec3 casTap(vec2 offset) {
-    return textureLod(sampler2D(t_rendered, NVR_SAMPLER(pc.samplerIndex)), uv + offset * pc.reciprocalResolution.xy, 0.0).rgb;
+    vec3 c = saturate(textureLod(sampler2D(t_rendered, NVR_SAMPLER(pc.samplerIndex)), uv + offset * pc.reciprocalResolution.xy, 0.0).rgb);
+    return c * c;
 }
 
 void main() {
@@ -50,14 +51,15 @@ void main() {
     const float falloff = pow(saturate((maxDepth - readDepth(uv)) / maxDepth), falloffExponent);
     if (falloff <= 0.0) return;
 
-    //  a b c
+    //  a b c   (approximate gamma-2.0 linear input, matching AMD ffx_cas.h CasInput)
     //  d e f
     //  g h i
     const vec3 a = casTap(vec2(-1.0, -1.0));
     const vec3 b = casTap(vec2( 0.0, -1.0));
     const vec3 c = casTap(vec2( 1.0, -1.0));
     const vec3 d = casTap(vec2(-1.0,  0.0));
-    const vec3 e = color.rgb;
+    const vec3 eRaw = saturate(color.rgb);
+    const vec3 e = eRaw * eRaw;
     const vec3 f = casTap(vec2( 1.0,  0.0));
     const vec3 g = casTap(vec2(-1.0,  1.0));
     const vec3 h = casTap(vec2( 0.0,  1.0));
@@ -69,11 +71,11 @@ void main() {
     mn += min(min(min(mn, a), min(c, g)), i);
     mx += max(max(max(mx, a), max(c, g)), i);
 
-    // headroom to the signal limits over the max, then shaped (sqrt); green's for all channels (AMD's default)
-    const float amp = sqrt(saturate(min(mn.g, 2.0 - mx.g) / max(mx.g, 1.0e-5)));
+    // per-channel headroom to the signal limits over the max, then shaped (sqrt), matching ffx_cas.h
+    const vec3 amp = sqrt(saturate(min(mn, 2.0 - mx) / max(mx, vec3(1.0e-5))));
     const float peak = -1.0 / mix(8.0, 5.0, saturate(pc.sharpeningData.x));
-    const float w = amp * peak;
-    const vec3 sharpened = saturate(((b + d + f + h) * w + e) / (1.0 + 4.0 * w));
+    const vec3 w = amp * peak;
+    const vec3 sharpened = sqrt(saturate(((b + d + f + h) * w + e) / (1.0 + 4.0 * w)));
 
     o_color = vec4(mix(color.rgb, sharpened, falloff), color.a);
 }

@@ -6304,9 +6304,10 @@ Descriptor binding: textures are bound in set 1, binding i, in the order listed 
 
 ## Sharpening
 
-UNOFFICIAL 2026-11-04 (mrfury97 fork, branch amd-cas): the shader is now **AMD FidelityFX CAS** (Contrast Adaptive Sharpening), ported from
+UNOFFICIAL 2026-11-04 (mrfury97 fork, branch amd-cas; updated 2026-12-03 for full `ffx_cas.h` parity): the shader is now **AMD FidelityFX CAS** (Contrast Adaptive Sharpening), ported from
 `ffx_cas.h` (MIT, Copyright (c) 2017-2019 Advanced Micro Devices, Inc.; the notice is in both shader files). The non-scaling filter is used,
-with `CAS_BETTER_DIAGONALS` and AMD's default one weight for all channels (green's). The mod's depth falloff is kept. Shaders:
+with `CAS_BETTER_DIAGONALS`, approximate gamma-2.0 linear input/output (`c * c` in, `sqrt(c)` out, matching `CasInput`), and per-channel RGB
+weights (`amp`/`w` per channel, so saturated red/blue detail sharpens properly). The mod's depth falloff is kept. Shaders:
 src/hlsl/NewVegas/Effects/Sharpening.fx.hlsl (D3D9) and src/hlsl/NewVegas/Compute/Sharpening.frag (Vulkan); keep the two equal.
 The C++ is unchanged. The old shader (a weighted 3x3 average, pushed away by a luma-weighted contrast) is gone.
 
@@ -6373,20 +6374,20 @@ with distance: nearby surfaces get the full CAS, surfaces past a set distance ge
 beyond (the sky is at the far end, so it gets 0). The CAS result is blended with the original by this factor. maxDepth <= 0 returns the
 original picture (no divide by zero). Pixels with falloff 0 skip the 8 neighbour reads.
 
-**CAS (per pixel).** Taps a..i of the 3x3 neighbourhood (e = the pixel; b, d, f, h the cross):
+**CAS (per pixel).** Taps a..i of the 3x3 neighbourhood converted to approximate gamma-2.0 linear light (`c * c`, e = the pixel; b, d, f, h the cross):
 1. Soft minimum and maximum per channel: mn = min(cross) + min(all 9), mx = max(cross) + max(all 9) (both 0..2; CAS_BETTER_DIAGONALS).
-2. amp = sqrt(saturate(min(mn, 2 - mx) / mx)) on the green channel (mx guarded by 1e-5): the headroom to black or white over the max.
-3. w = amp x peak, with peak = -1 / lerp(8, 5, saturate(Strength)) (so w is in -0.2..0).
-4. out = saturate(((b + d + f + h) x w + e) / (1 + 4w)) per channel. 1 + 4w is at least 0.2, never 0.
+2. amp = sqrt(saturate(min(mn, 2 - mx) / mx)) per channel (R, G, B; mx guarded by 1e-5): the headroom to black or white over the max.
+3. w = amp x peak per channel, with peak = -1 / lerp(8, 5, saturate(Strength)) (so each channel's w is in -0.2..0).
+4. out = sqrt(saturate(((b + d + f + h) x w + e) / (1 + 4w))) per channel (converted back from linear to gamma-2.0). 1 + 4w is at least 0.2, never 0.
 
-The picture is 8-bit gamma-encoded; CAS runs on it as is (AMD's filter works in perceptual space as well as linear; it is not converted).
+The picture enters 8-bit gamma-encoded; CAS converts each tap via `c * c` (AMD's `CasInput` gamma-2.0 approximation) and converts back via `sqrt` so dark shadow noise is not over-amplified and bright highlights stay preserved.
 
 **First-person weapon:** near, so the full CAS, as before. **RenderScale rect frames:** the Vulkan pass is off while a rect is active
 (`DxvkCompute::PassesOn`), so the D3D9 pass runs on the full-size picture after the upscale. **TAA jitter:** none reaches this pass (it
 runs after TAA). **NaN:** none possible (guards above).
 
 **Would look wrong if missed:** halos on strong edges (CAS weight or soft min/max wrong); a sharpened sky or horizon (falloff not reaching 0);
-colour fringes (per-channel weights instead of green's); a blurred picture (the sign of peak lost).
+unsharpened red/blue neon or oversharpened dark shadow grain (linear/per-channel math dropped); a blurred picture (the sign of peak lost).
 
 ### 7. Vulkan path
 
