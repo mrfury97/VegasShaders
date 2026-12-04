@@ -1133,3 +1133,14 @@ void TAAEffect::UpscaleFinish(bool ok, bool v2) {
 			"%u whole screen, %u other", Up.Frames, Up.RenderWidth, Up.RenderHeight, Up.Width, Up.Height, Up.SkippedFrames, Up.LastSkip, Up.DrawsSmall, Up.DrawsFull, Up.DrawsOther);
 	}
 }
+
+bool TAAEffect::SceneRenderRect(bool firstPerson, UINT targetW, UINT targetH, UINT& renderWidth, UINT& renderHeight) {
+	TAAEffect* taa = TheShaderManager ? TheShaderManager->Effects.TAA : nullptr;
+	const bool active = taa && (firstPerson ? taa->Up.Deferred : (taa->Up.Active || taa->Up.Deferred)) &&
+		taa->Up.RenderWidth > 0 && taa->Up.RenderHeight > 0;
+	if (!active || targetW != taa->Up.Width || targetH != taa->Up.Height) return false;
+	if (taa->Up.RenderWidth > targetW || taa->Up.RenderHeight > targetH) return false;
+	renderWidth = taa->Up.RenderWidth;
+	renderHeight = taa->Up.RenderHeight;
+	return true;
+}

@@ -154,6 +154,7 @@ public:
 	static void	ForceRenderScaleNative(const char* reason);
 	static void	ResetRenderScaleGuard();
 	static bool	RenderScaleGuardInfo(UINT& renderW, UINT& renderH, UINT& screenW, UINT& screenH, bool& isV2, float& scale, const char*& upscalerName);
+	static bool	SceneRenderRect(bool firstPerson, UINT targetW, UINT targetH, UINT& renderWidth, UINT& renderHeight);
 	// UNOFFICIAL 2026-10-28: the texture mip bias the frame's first world scene was drawn with (SetMipBias in BeginJitter; 0 = none).
 	// The land's tessellation reads it to keep its height lookups at their own detail level ([Shaders.Terrain.Displacement] IgnoreMipBias).
 	float	WorldMipBias() const { return worldMipBias; }

@@ -49,6 +49,7 @@
 #include "../../core/DeferredSkin.h"	// UNOFFICIAL 2026-11-15 phase 4 skin (DeferredSkinBlur's fill after the light passes)
 #include "../../core/DeferredFirstPerson.h"	// UNOFFICIAL 2026-11-15 the first-person view model through the deferred renderer (+ GearWeather)
 #include "../../core/WorldSurface.h"	// UNOFFICIAL 2026-11-24 world-space detail & weathering over deferred world surfaces
+#include "../../core/DeferredTerrainBlend.h"	// UNOFFICIAL decoupled compute Terrain Blending (Compute\TerrainBlend.spv)
 #include "../../core/DeferredTransparents.h"	// UNOFFICIAL 2026-11-15 forward+ for the blended list ([Main.Main.Quality] DeferredTransparents)
 #include "../../core/DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth: the world depth for the deferred passes
 #include "../../core/Occlusion.h"	// UNOFFICIAL 2026-11-29 Occlusion: the occluder grid after the depth copy
@@ -3077,7 +3078,7 @@ namespace GrassFirst {
 		const UInt8* a = (const UInt8*)accumulator;
 		if (*(const UInt32*)(a + 0x19C) != 0 || a[0x164] || a[0x165]) return false;
 		TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
-		if (terrain && terrain->BlendingSettings.Enabled) {
+		if (terrain && terrain->BlendingSettings.Enabled && !DeferredTerrainBlend::UseComputePath()) {
 			static bool told = false;
 			if (!told) { told = true; Logger::Log("UNOFFICIAL GrassFirst: off while terrain blending is on (its depth copy would contain the grass); the grass still casts its sun shadows (drawn into the shadow map only, before the land)"); }
 			return false;
@@ -3095,7 +3096,7 @@ namespace GrassFirst {
 		const UInt8* a = (const UInt8*)accumulator;
 		if (*(const UInt32*)(a + 0x19C) != 0 || a[0x164] || a[0x165]) return false;
 		TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
-		return terrain && terrain->BlendingSettings.Enabled;
+		return terrain && terrain->BlendingSettings.Enabled && !DeferredTerrainBlend::UseComputePath();
 	}
 
 	// UNOFFICIAL 2026-10-26 LampsDepthFirst (core/OnePassDepth.h): the main list's one many-lamp (OPT) passes first, depth only, then
@@ -3347,6 +3348,7 @@ namespace GrassFirst {
 				// (2026-11-27 upstream 1.1.5 merge: upstream's layout; our lamps' screen-space shadows march right after the sun's, from the same depth)
 				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); Occlusion::AtDepth(dev); ScreenSpaceShadows::Produce(dev); LampScreenShadows::Produce(dev); DeferredRenderer::AtSpanEnd(dev);
 				ShaderSplit::MarkStage("DFR SKIN PRE"); DeferredSkin::BeforePasses(dev);
+				ShaderSplit::MarkStage("TERRAIN BLEND"); DeferredTerrainBlend::Apply(dev);
 				ShaderSplit::MarkStage("WORLD SURF"); WorldSurface::Apply(dev);
 				ShaderSplit::MarkStage("DFR SUN"); DeferredSun::Apply(dev);
 				ShaderSplit::MarkStage("DFR LAMPS"); DeferredLamps::Apply(dev);

@@ -338,6 +338,49 @@ void RenderRect::WholeViewport(IDirect3DDevice9* Device, D3DVIEWPORT9& Viewport)
 	}
 }
 
+bool RenderRect::SceneRenderSize(bool firstPerson, bool nativeLayer, unsigned targetW, unsigned targetH, unsigned& outW, unsigned& outH) {
+	outW = targetW;
+	outH = targetH;
+	if (firstPerson && nativeLayer) return false;
+	UINT rw = targetW, rh = targetH;
+	if (TAAEffect::SceneRenderRect(firstPerson, targetW, targetH, rw, rh)) {
+		outW = rw;
+		outH = rh;
+		return true;
+	}
+	if (On && ScreenShaped(targetW, targetH)) {
+		outW = Width(targetW);
+		outH = Height(targetH);
+		return true;
+	}
+	return false;
+}
+
+void RenderRect::ResolveSceneViewport(IDirect3DDevice9* Device, bool firstPerson, bool nativeLayer, D3DVIEWPORT9& Viewport) {
+	Viewport = {};
+	if (!Device) return;
+	Device->GetViewport(&Viewport);
+	IDirect3DSurface9* rt0 = nullptr;
+	D3DSURFACE_DESC desc = {};
+	const bool got = SUCCEEDED(Device->GetRenderTarget(0, &rt0)) && rt0 && SUCCEEDED(rt0->GetDesc(&desc));
+	if (rt0) rt0->Release();
+	if (!got) return;
+	unsigned rw = desc.Width, rh = desc.Height;
+	if (SceneRenderSize(firstPerson, nativeLayer, desc.Width, desc.Height, rw, rh)) {
+		Viewport.X = 0;
+		Viewport.Y = 0;
+		Viewport.Width = rw;
+		Viewport.Height = rh;
+	} else if (Viewport.Width == 0 || Viewport.Height == 0) {
+		Viewport.X = 0;
+		Viewport.Y = 0;
+		Viewport.Width = desc.Width;
+		Viewport.Height = desc.Height;
+		Viewport.MinZ = 0.0f;
+		Viewport.MaxZ = 1.0f;
+	}
+}
+
 namespace {
 	std::vector<IDirect3DSurface9*> RescaleList;	// this rect frame's buffers read after the upscale (RenderRect::RescaleAfterUpscale)
 	struct RescaleTemp { IDirect3DTexture9* Texture = nullptr; IDirect3DSurface9* Surface = nullptr; D3DSURFACE_DESC Desc = {}; };

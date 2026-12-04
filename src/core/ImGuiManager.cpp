@@ -42,6 +42,7 @@
 #include "DistantLandTerrain.h"	// UNOFFICIAL 2026-11-25 device reset release
 #include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 device reset release
 #include "Occlusion.h"
+#include "DeferredTerrainBlend.h"
 #include "DxvkLoader.h"
 
 // The settings overlay (ImGui on the game's D3D9 device). Layout, top to bottom: a menu bar (File / View / Tools and the
@@ -369,6 +370,7 @@ void ImGuiManager::Initialize() {
 
 void ImGuiManager::Shutdown() {
 	Occlusion::ReleaseResources();
+	DeferredTerrainBlend::ReleaseResources();
 	if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
 	if (TheShaderManager && TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
 	CompileProgress::Finish();
@@ -604,6 +606,7 @@ static bool FollowDeviceState() {
 			DistantLandProto::ReleaseDefaultPool();
 			MaterialSSSProto::ReleaseDefaultPool();
 			Occlusion::ReleaseResources();
+			DeferredTerrainBlend::ReleaseResources();
 			if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
 	if (TheShaderManager && TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
 		}

@@ -89,7 +89,7 @@ static void SetCTLean(ShaderRecord* record, ConstantRun& run) {
 	}
 	record->SetCT();
 	run.record = record;
-	run.valid = !record->TextureShaderValuesCount && !record->HasRenderedBuffer && !record->HasDepthBuffer && !record->HasTerrainBlendDepth && !record->HasDisplaceDepth && !record->ClearSamplers;
+	run.valid = !record->TextureShaderValuesCount && !record->HasRenderedBuffer && !record->HasDepthBuffer && !record->HasTerrainBlendDepth && !record->IsLand && !record->HasDisplaceDepth && !record->ClearSamplers;
 	size_t registers = 0;
 	for (UInt32 c = 0; c < record->FloatShaderValuesCount; c++) {
 		if (!record->FloatShaderValues[c].Value) run.valid = false;	// (SetCT could not find it: it keeps trying, so do we)
