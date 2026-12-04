@@ -155,5 +155,6 @@ void main() {
     float brightest = max(colour.r, max(colour.g, colour.b));
     float capRough = mix(roughness, min(roughness, DampMaxRoughness), damp);   // (2026-11-21: damp ground's glints capped as when traced)
     colour *= min(1.0, mix(BrightestReflection, 3.0, saturate(capRough * 2.0)) / max(brightest, 1.0e-4));
-    o_color = vec4(Tame(colour) * confidence, confidence);
+    float outAlpha = SurfaceWater ? -(1.0 + confidence) : confidence;
+    o_color = vec4(Tame(colour) * confidence, outAlpha);
 }
