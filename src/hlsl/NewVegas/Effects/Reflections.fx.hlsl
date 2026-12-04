@@ -905,6 +905,7 @@ float4 TracePS(VSOUT IN, float2 vpos : VPOS) : COLOR0 {
 float4 TemporalPS(VSOUT IN, float2 vpos : VPOS) : COLOR0 {
 	float2 uv = (vpos + 0.5) * LowTexel;
 	float4 current = tex2Dlod(TESR_ReflectionsTrace, float4(uv, 0, 0));
+	if (current.a < 0.0) return current;
 	float depth = readDepthLod(uv - 0.5 * (LowTexel - TESR_ReciprocalResolution.xy));
 
 	bool hasValid = current.a > 1.0e-4;
@@ -915,6 +916,7 @@ float4 TemporalPS(VSOUT IN, float2 vpos : VPOS) : COLOR0 {
 		[unroll] for (int x = -1; x <= 1; x++) {
 			if (x == 0 && y == 0) continue;
 			float4 tap = tex2Dlod(TESR_ReflectionsTrace, float4(uv + float2(x, y) * LowTexel, 0, 0));
+			if (tap.a < 0.0) continue;
 			lowA = min(lowA, tap.a); highA = max(highA, tap.a);
 			if (tap.a > 1.0e-4) {
 				float3 tc = max(tap.rgb / tap.a, 0.0);
@@ -954,7 +956,7 @@ float4 BlurAxis(sampler2D source, float2 vpos, float2 axis) {
 	float depth = readDepthLod(pixelUV);
 	float roughness;
 	float amount = Reflectivity(pixelUV, depth, ViewNormal(pixelUV), roughness);
-	[branch] if (amount <= 0.0) return centre;
+	[branch] if (amount <= 0.0 || centre.a < 0.0) return centre;
 
 	// Wider on rough ground, narrow on wet ground, so puddles stay sharp.
 	// (2026-11-06) mirrors get no blur: none below roughness 0.03, full from 0.15 (as Compute/ReflectionsBlur.frag)
@@ -968,9 +970,10 @@ float4 BlurAxis(sampler2D source, float2 vpos, float2 axis) {
 		float gauss = i <= radius ? exp(falloff * i * i) : 0.0;
 		float2 ua = clampToRectIfOn(uv + axis * i * LowTexel, LowTexel), ub = clampToRectIfOn(uv - axis * i * LowTexel, LowTexel);	// UNOFFICIAL 2026-10-27 RenderScale v2
 		float da = readDepthLod(ua - 0.5 * (LowTexel - TESR_ReciprocalResolution.xy)), db = readDepthLod(ub - 0.5 * (LowTexel - TESR_ReciprocalResolution.xy));
-		float wa = gauss / (1.0 + abs(da - depth) / tolerance);
-		float wb = gauss / (1.0 + abs(db - depth) / tolerance);
-		sum += tex2Dlod(source, float4(ua, 0, 0)) * wa + tex2Dlod(source, float4(ub, 0, 0)) * wb;
+		float4 sa = tex2Dlod(source, float4(ua, 0, 0)), sb = tex2Dlod(source, float4(ub, 0, 0));
+		float wa = sa.a >= 0.0 ? gauss / (1.0 + abs(da - depth) / tolerance) : 0.0;
+		float wb = sb.a >= 0.0 ? gauss / (1.0 + abs(db - depth) / tolerance) : 0.0;
+		sum += sa * wa + sb * wb;
 		weights += wa + wb;
 	}
 	return sum / weights;
@@ -1035,7 +1038,9 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 			float weight = (x ? fraction.x : 1 - fraction.x) * (y ? fraction.y : 1 - fraction.y);
 			weight /= 1.0 + abs(tapDepth - depth) / tolerance;
 			if (IsWeapon(tapPixelUV) != pixelWeapon) weight *= 1.0e-4;
-			reflection += tex2Dlod(TESR_ReflectionsBuffer, float4(at, 0, 0)) * weight;
+			float4 tap = tex2Dlod(TESR_ReflectionsBuffer, float4(at, 0, 0));
+			if (tap.a < 0.0) continue;
+			reflection += tap * weight;
 			weights += weight;
 		}
 	}
