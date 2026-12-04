@@ -179,8 +179,19 @@ namespace CapturedNormals {
 	}
 	// a [Main.Main.Quality] switch, live; a missing key = on
 	inline bool QualityKeyOn(const char* key) {
+		struct Entry { const char* key; bool val; };
+		static Entry sCache[16] = {};
+		static int sCount = 0;
+		static UInt32 sRev = 0xFFFFFFFFu;
+		const UInt32 rev = TheSettingManager->SettingsRevision;
+		if (sRev != rev) { sCount = 0; sRev = rev; }
+		for (int i = 0; i < sCount; i++) {
+			if (sCache[i].key == key || std::strcmp(sCache[i].key, key) == 0) return sCache[i].val;
+		}
 		SettingManager::Configuration::ConfigNode node;
-		return !TheSettingManager->Config.FillNode(&node, "Main.Main.Quality", key) || node.BoolValue;
+		const bool val = !TheSettingManager->Config.FillNode(&node, "Main.Main.Quality", key) || node.BoolValue;
+		if (sCount < 16) { sCache[sCount++] = { key, val }; }
+		return val;
 	}
 
 	// UNOFFICIAL 2026-11-07 (ptaaa-firstperson; docs/next/RT-PATH-TRACING.md "ptaaa-firstperson") the first-person view model's G-buffer for

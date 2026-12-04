@@ -2153,6 +2153,7 @@ void ShadowManager::RenderShadowMaps() {
 
 	DWORD savedZFunc;
 	dev->GetRenderState(D3DRS_ZFUNC, &savedZFunc); // backup in case of inverted depth
+	const DWORD savedRsZFunc = rs->GetRenderState(D3DRS_ZFUNC);
 
 	DWORD savedStencilEnable, savedStencilRef, savedStencilFunc;
 	DWORD savedAlphaRef, savedNormalize, savedPointSize;
@@ -2168,6 +2169,7 @@ void ShadowManager::RenderShadowMaps() {
 		rs->SetRenderState(D3DRS_ZFUNC, D3DCMP_GREATEREQUAL, RenderStateArgs);
 	else
 		rs->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL, RenderStateArgs);
+	dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
 
 	rs->SetRenderState(D3DRS_STENCILENABLE, 1, RenderStateArgs);
 	rs->SetRenderState(D3DRS_STENCILREF, 0, RenderStateArgs);
@@ -2511,6 +2513,18 @@ void ShadowManager::RenderShadowMaps() {
 					static const char* const reasonNames[] = { "max age", "sun moved", "camera moved" };
 					if (update) cascadeWhy[i] = reasonNames[reason];
 				}
+				else if (cachedCascade && !byChange && !ForceAllCascades && !update && D3DXVec3LengthSq(&CascadeRefreshForward[i]) > 0.25f) {
+					const D3DXVECTOR3 camera = WorldSceneGraph->camera->m_worldTransform.pos.toD3DXVEC3();
+					const D3DXVECTOR3 forward(TheRenderManager->CameraForward.x, TheRenderManager->CameraForward.y, TheRenderManager->CameraForward.z);
+					const D3DXVECTOR4& sphere = sm->ShadowMapCascadeCenterRadius;
+					const D3DXVECTOR3 moved = camera - CascadeRefreshCamera[i], turned = forward - CascadeRefreshForward[i];
+					const float drift = D3DXVec3Length(&moved) + D3DXVec3Length(&turned) * sqrtf(sphere.x * sphere.x + sphere.y * sphere.y + sphere.z * sphere.z);
+					const float turnDot = D3DXVec3Dot(&forward, &CascadeRefreshForward[i]);
+					if (drift > 0.25f * sphere.w || turnDot < 0.94f) {
+						update = true;
+						cascadeWhy[i] = "camera turn";
+					}
+				}
 				if (update) SunStats.Scheduled[i]++;
 				else if (cachedCascade && (CascadeHadMover[i] || MoversInCascade(i, sm, innerDepth))) {
 					update = true;
@@ -2541,7 +2555,7 @@ void ShadowManager::RenderShadowMaps() {
 					// A cached NEAR cascade (NearCascadeInterval 2) also moves its selection sphere with the
 					// camera: the centre is camera-relative, and the near sphere is small enough for a stale
 					// centre to matter. The rarely refreshed cascades keep their original behaviour.
-					if (i == MapNear || byChange) {	// (SunCacheByChange: every kept cascade, its map stays with the world)
+					if (i == MapNear || cachedCascade) {	// (cached cascades keep their selection sphere with the world)
 						sm->ShadowMapCascadeCenterRadius.x -= difference.x;
 						sm->ShadowMapCascadeCenterRadius.y -= difference.y;
 						sm->ShadowMapCascadeCenterRadius.z -= difference.z;
@@ -3334,7 +3348,7 @@ void ShadowManager::RenderShadowMaps() {
 	dev->SetDepthStencilSurface(savedDepth);
 	dev->SetRenderTarget(0, savedTarget);
 	dev->SetViewport(&savedViewport);
-	rs->SetRenderState(D3DRS_ZFUNC, savedZFunc, RenderStateArgs);
+	rs->SetRenderState(D3DRS_ZFUNC, savedRsZFunc, RenderStateArgs);
 	dev->SetRenderState(D3DRS_ZFUNC, savedZFunc);
 	dev->SetRenderState(D3DRS_STENCILENABLE, savedStencilEnable);
 	dev->SetRenderState(D3DRS_STENCILREF, savedStencilRef);

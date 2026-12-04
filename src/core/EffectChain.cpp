@@ -1421,8 +1421,15 @@ void ShaderManager::PostStep_SMAA(ChainContext& ctx) {
 	// UNOFFICIAL 2026-11-12 [Shaders.SMAA.Main] WithTAA (off): TAA is on by default now (FSR 3.1 at native size under the DXVK build, its own
 	// resolve on plain Direct3D 9). SMAA stays enabled as the fallback and stands aside while TAA runs: one anti-aliasing at a time.
 	if (Effects.TAA && Effects.TAA->Enabled) {
-		SettingManager::Configuration::ConfigNode node;
-		if (!(TheSettingManager->Config.FillNode(&node, "Shaders.SMAA.Main", "WithTAA") && node.BoolValue)) return;
+		static UInt32 sWithTaaRev = 0xFFFFFFFFu;
+		static bool sWithTaa = false;
+		const UInt32 rev = TheSettingManager->SettingsRevision;
+		if (sWithTaaRev != rev) {
+			SettingManager::Configuration::ConfigNode node;
+			sWithTaa = TheSettingManager->Config.FillNode(&node, "Shaders.SMAA.Main", "WithTAA") && node.BoolValue;
+			sWithTaaRev = rev;
+		}
+		if (!sWithTaa) return;
 	}
 	IDirect3DDevice9* Device = ctx.Device;
 	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;

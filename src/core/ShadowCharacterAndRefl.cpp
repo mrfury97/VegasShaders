@@ -327,6 +327,7 @@ bool ShadowManager::RenderViewModelShadowMap(NiCamera* FirstPersonCamera) {
 		D3DRS_STENCILFUNC, D3DRS_COLORWRITEENABLE, D3DRS_SCISSORTESTENABLE, D3DRS_CLIPPLANEENABLE, D3DRS_NORMALIZENORMALS, D3DRS_POINTSIZE };
 	DWORD saved[_countof(kStates)];
 	for (int i = 0; i < _countof(kStates); i++) Device->GetRenderState(kStates[i], &saved[i]);
+	const DWORD savedRsZFunc = RenderState->GetRenderState(D3DRS_ZFUNC);
 	// The rest of the device state the draws below change, as the flashlight's MaterialPass keeps it (in the middle of the game's own
 	// draws): shaders, vertex layout, buffers, textures and their sampling, and every shader constant (the skinned pass writes bones
 	// from c9, the game sets some of its constants once per pass).
@@ -462,7 +463,7 @@ bool ShadowManager::RenderViewModelShadowMap(NiCamera* FirstPersonCamera) {
 	RenderPass::FirstPerson = false;
 
 	for (int i = 0; i < _countof(kStates); i++) {
-		RenderState->SetRenderState(kStates[i], saved[i], RenderStateArgs);
+		RenderState->SetRenderState(kStates[i], kStates[i] == D3DRS_ZFUNC ? savedRsZFunc : saved[i], RenderStateArgs);
 		Device->SetRenderState(kStates[i], saved[i]);	// (the cache may already hold it and skip the device)
 	}
 	*PosAdjust = savedPosAdjust;
@@ -635,7 +636,7 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 		IDirect3DDevice9* dev;
 		NiDX9RenderState* rs;
 		DWORD colorWrite = 0xF, alphaBlend = FALSE, alphaTest = FALSE, zEnable = D3DZB_TRUE, zWrite = TRUE;
-		DWORD zFunc = D3DCMP_LESSEQUAL, cullMode = D3DCULL_CCW, stencilEnable = FALSE, scissorEnable = FALSE;
+		DWORD zFunc = D3DCMP_LESSEQUAL, rsZFunc = D3DCMP_LESSEQUAL, cullMode = D3DCULL_CCW, stencilEnable = FALSE, scissorEnable = FALSE;
 		StateGuard(IDirect3DDevice9* d, NiDX9RenderState* r) : dev(d), rs(r) {
 			dev->GetRenderState(D3DRS_COLORWRITEENABLE, &colorWrite);
 			dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &alphaBlend);
@@ -643,6 +644,7 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 			dev->GetRenderState(D3DRS_ZENABLE, &zEnable);
 			dev->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
 			dev->GetRenderState(D3DRS_ZFUNC, &zFunc);
+			rsZFunc = rs->GetRenderState(D3DRS_ZFUNC);
 			dev->GetRenderState(D3DRS_CULLMODE, &cullMode);
 			dev->GetRenderState(D3DRS_STENCILENABLE, &stencilEnable);
 			dev->GetRenderState(D3DRS_SCISSORTESTENABLE, &scissorEnable);
@@ -657,7 +659,8 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 			both(D3DRS_ALPHATESTENABLE, alphaTest);
 			both(D3DRS_ZENABLE, zEnable);
 			both(D3DRS_ZWRITEENABLE, zWrite);
-			both(D3DRS_ZFUNC, zFunc);
+			rs->SetRenderState(D3DRS_ZFUNC, rsZFunc, RenderStateArgs);
+			dev->SetRenderState(D3DRS_ZFUNC, zFunc);
 			rs->SetRenderState(D3DRS_CULLMODE, cullMode, RenderStateArgs);
 			both(D3DRS_STENCILENABLE, stencilEnable);
 			rs->SetRenderState(D3DRS_SCISSORTESTENABLE, scissorEnable, RenderStateArgs);
