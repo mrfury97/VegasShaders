@@ -374,6 +374,7 @@ void ImGuiManager::Shutdown() {
 	Occlusion::ReleaseResources();
 	GpuDrivenWorld::ReleaseResources();
 	if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
+	if (TheShaderManager && TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
 	CompileProgress::Finish();
 	if (!gOverlay.ready) return;
 	SetOverlayVisible(false);
@@ -609,6 +610,7 @@ static bool FollowDeviceState() {
 			Occlusion::ReleaseResources();
 			GpuDrivenWorld::ReleaseResources();
 			if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
+			if (TheShaderManager && TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
 		}
 		gOverlay.deviceLost = true;
 		return false;

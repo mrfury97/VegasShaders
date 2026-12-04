@@ -1395,8 +1395,8 @@ void ShaderManager::PostStep_DepthOfField(ChainContext& ctx) {
 	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
 	{
 		GpuProfileScope gpu(dofTimer, Device);
-		// Distant blur does not need the six-pass autofocus/bokeh pipeline.
-		const UINT technique = !Effects.DepthOfField->Constants.Enabled && Effects.DepthOfField->Constants.Blur.x ? 1 : 0;
+		// Distant blur does not need the six-pass autofocus/bokeh pipeline; Pip-Boy Modern PBR DOF uses technique 0.
+		const UINT technique = !Effects.DepthOfField->Constants.Enabled && !Effects.DepthOfField->PipBoyDofActive() && Effects.DepthOfField->Constants.Blur.x ? 1 : 0;
 		// The distant-only technique reads TESR_RenderedBuffer and never TESR_SourceBuffer, so it
 		// skips the full-resolution copy the full pipeline needs.
 		{ Effects.DepthOfField->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, technique, false, technique == 1 ? nullptr : SourceSurface); PixelInspector::AfterFrame(Effects.DepthOfField); }
