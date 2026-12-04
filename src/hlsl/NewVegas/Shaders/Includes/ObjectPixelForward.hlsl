@@ -331,7 +331,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             // (2026-11-16 fd-directlight) with the vertex normal (SmoothObjectNormals): a triangle seen from behind records its front's normal,
             // as this shader lights it (Includes/CapturedNormals.hlsl CapturedDerivNormalFront); with the flat face normal, as before.
             #ifdef OBJ_VERTEX_NORMAL
-                #ifdef HAIR
+                #if defined(HAIR) || defined(STBB)
                     #define OBJ_ALLOW_BACK true
                 #else
                     #define OBJ_ALLOW_BACK (NVR_MATERIAL_CLASS > 2.5f || AmbientColor.a < 0.99f)
