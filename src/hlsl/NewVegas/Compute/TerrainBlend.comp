@@ -32,7 +32,7 @@ layout(push_constant) uniform Push {
 
 layout(set = 2, binding = 0, std140) uniform Constants {
     ivec4 viewport;    // box.left, box.top, box.w, box.h
-    ivec4 texSize;     // t.Width, t.Height, 0, 0
+    ivec4 texSize;     // t.Width, t.Height, preWasLinear (1/0), ditherFrame
     vec4  cam[6];      // DeferredDepth::Frame[0..5]
     vec4  blendData;   // x: 1, y: 1 / BlendDistance, z: MaxDistance, w: DebugView
     vec4  blendShape;  // x: GroundWidth, y: HeightBlend (negated for HeightEdge 1/2), z: SlopeBlend, w: MinPixels
@@ -118,6 +118,8 @@ float TerrainBlendEdge(float keep, float height) {
         bool edge2 = cb.blendShape.y < -9.5;
         float strength = edge2 ? -cb.blendShape.y - 10.0 : -cb.blendShape.y;
         if (strength <= 0.0) return keep;
+        // Match TerrainTemplate.hlsl HEIGHT_EDGE2_CONTRAST.
+        if (edge2) height = saturate((height - 0.5) * 2.5 + 0.5);
         float coveragePower = 1.0 + strength;
         float heightPower = 4.0 * strength;
         float terrainWeight = pow(max(keep, 1.0e-5), coveragePower) * (0.001 + pow(saturate(height), heightPower));
@@ -132,8 +134,17 @@ float DecodeRoughness(float b) {
 }
 
 vec3 ToSceneSpace(vec3 srgbCol) {
-    if (cb.depthMode.z > 0.5) return pow(max(srgbCol, vec3(0.0)), vec3(max(cb.depthMode.w, 1.0)));
+    if (cb.depthMode.z > 0.5 && cb.depthMode.w > 1.001) return pow(max(srgbCol, vec3(0.0)), vec3(cb.depthMode.w));
     return srgbCol;
+}
+
+// Mirror Includes/DeferredPixel.hlsl FDSunVisDecode/FDSunVisCode on the world grid [1.0, 1.5).
+void DecodeSunVis(float a, out float vis, out float f0, out bool hasF0) {
+    float q = (a > 0.99 && a < 1.5) ? floor(abs(a - 1.0) * 1024.0 + 0.5) : 0.0;
+    float s = floor((q + 0.5) / 48.0);
+    vis = clamp(1.0 - (q - 48.0 * s) / 47.0, 0.0, 1.0);
+    hasF0 = s > 0.5;
+    f0 = hasF0 ? (s - 1.0) * 0.01 : 0.04;
 }
 
 void main() {
@@ -146,9 +157,12 @@ void main() {
     // +0.004 handles fp16 under-rounding at 4.0 (3.998) without pushing DeferredWetness height peak 4.99 to 5.0.
     float landModel = floor(mLand.r + 0.004) - (mLand.r > 15.5 ? 16.0 : 0.0);
     if (abs(landModel - 4.0) > 0.5) return;
+    // Exclude far land (TerrainLODTemplate / DistantLandTerrain writes 20 + FD_FAR_LAND_MARK = 20 + 1/64).
+    float landFrac = mLand.r - floor(mLand.r);
+    if (mLand.r > 15.5 && landFrac > 0.0078125 && landFrac < 0.0234375) return;
 
     vec4 nLand = imageLoad(i_normals, px);
-    if (nLand.a <= 0.5 || nLand.a > 2.02) return;
+    if (nLand.a <= 0.5 || nLand.a > 1.5) return;
 
     vec3 ray = DDRay(vec2(px));
     float landViewZ = ReadLandViewZ(px);
@@ -171,9 +185,14 @@ void main() {
     vec4 aPre = texelFetch(t_preAlbedo, px, 0);
     if (mPre.r <= 0.5 || aPre.a <= 0.5) return;
 
-    // Exclude early grass / plant-grass (GrassFirst) so Terrain Blending works cleanly alongside DrawFirst.
+    vec4 nPre = texelFetch(t_preNormals, px, 0);
+    // Exclude unwritten, actors/worn gear (2.0), forward skin (2.05..2.45), and deferred skin (3.5+).
+    if (nPre.a <= 0.5 || nPre.a > 1.5) return;
+
+    // Exclude deferred foliage (leaves & grass: mPre.b > 1.5), grass (7), skin (6), worn gear (2), hair (8), eyes (9), plant-grass.
     float preModel = floor(mPre.r + 0.004) - (mPre.r > 15.5 ? 16.0 : 0.0);
-    if (abs(preModel - 7.0) < 0.5 || (mPre.b > 1.5 && mPre.g >= 32.0) ||
+    if (mPre.b > 1.5 || abs(preModel - 7.0) < 0.5 || abs(preModel - 6.0) < 0.5 ||
+        abs(preModel - 2.0) < 0.5 || abs(preModel - 8.0) < 0.5 || abs(preModel - 9.0) < 0.5 ||
         (abs(preModel - 5.0) < 0.5 && abs(mPre.g - 4.5) < 0.1)) return;
 
     vec3 landN = OctDecode(nLand.rg);
@@ -200,29 +219,53 @@ void main() {
 
     ivec2 boxMin = cb.viewport.xy;
     ivec2 boxMax = cb.viewport.xy + cb.viewport.zw - ivec2(1);
+    bool hasR = px.x < boxMax.x;
+    bool hasL = px.x > boxMin.x;
+    bool hasD = px.y < boxMax.y;
+    bool hasU = px.y > boxMin.y;
     ivec2 pxR = clamp(px + ivec2(1, 0), boxMin, boxMax);
     ivec2 pxL = clamp(px - ivec2(1, 0), boxMin, boxMax);
     ivec2 pxD = clamp(px + ivec2(0, 1), boxMin, boxMax);
     ivec2 pxU = clamp(px - ivec2(0, 1), boxMin, boxMax);
 
-    vec3 pR = DDRay(vec2(pxR)) * ReadLandViewZ(pxR);
-    vec3 pL = DDRay(vec2(pxL)) * ReadLandViewZ(pxL);
-    vec3 pD = DDRay(vec2(pxD)) * ReadLandViewZ(pxD);
-    vec3 pU = DDRay(vec2(pxU)) * ReadLandViewZ(pxU);
-    vec3 dPx = (pR - pL) * 0.5;
-    vec3 dPy = (pD - pU) * 0.5;
+    vec3 rayR = DDRay(vec2(pxR));
+    vec3 rayL = DDRay(vec2(pxL));
+    vec3 rayD = DDRay(vec2(pxD));
+    vec3 rayU = DDRay(vec2(pxU));
 
-    vec3 oR = DDRay(vec2(pxR)) * ReadPreViewZ(pxR);
-    vec3 oL = DDRay(vec2(pxL)) * ReadPreViewZ(pxL);
-    vec3 oD = DDRay(vec2(pxD)) * ReadPreViewZ(pxD);
-    vec3 oU = DDRay(vec2(pxU)) * ReadPreViewZ(pxU);
+    // One-sided minimum-length differences avoid rock/grass silhouette jumps in t_landDepth; fall back to
+    // the analytical tangent plane (landPos, landN) when both sides jump (narrow strip between objects/grass).
+    vec3 dpR = rayR * ReadLandViewZ(pxR) - landPos;
+    vec3 dpL = landPos - rayL * ReadLandViewZ(pxL);
+    vec3 dpD = rayD * ReadLandViewZ(pxD) - landPos;
+    vec3 dpU = landPos - rayU * ReadLandViewZ(pxU);
+    vec3 dPx = (!hasL || (hasR && dot(dpR, dpR) < dot(dpL, dpL))) ? dpR : dpL;
+    vec3 dPy = (!hasU || (hasD && dot(dpD, dpD) < dot(dpU, dpU))) ? dpD : dpU;
+
+    float nDotP = dot(landPos, landN);
+    vec3 planeRayX = hasR ? rayR : rayL;
+    vec3 planeRayY = hasD ? rayD : rayU;
+    float denomX = dot(planeRayX, landN);
+    float denomY = dot(planeRayY, landN);
+    vec3 planeDx = abs(denomX) > 1.0e-5 ? (hasR ? (planeRayX * (nDotP / denomX) - landPos) : (landPos - planeRayX * (nDotP / denomX))) : dPx;
+    vec3 planeDy = abs(denomY) > 1.0e-5 ? (hasD ? (planeRayY * (nDotP / denomY) - landPos) : (landPos - planeRayY * (nDotP / denomY))) : dPy;
+    if (dot(dPx, dPx) > 4.0 * dot(planeDx, planeDx) + 1.0) dPx = planeDx;
+    if (dot(dPy, dPy) > 4.0 * dot(planeDy, planeDy) + 1.0) dPy = planeDy;
+
+    vec3 oR = rayR * ReadPreViewZ(pxR);
+    vec3 oL = rayL * ReadPreViewZ(pxL);
+    vec3 oD = rayD * ReadPreViewZ(pxD);
+    vec3 oU = rayU * ReadPreViewZ(pxU);
 
     vec3 eR = oR - objPos, eL = objPos - oL, eD = oD - objPos, eU = objPos - oU;
-    float lenR = length(eR), lenL = length(eL), lenD = length(eD), lenU = length(eU);
+    float lenR = hasR ? length(eR) : 1.0e20;
+    float lenL = hasL ? length(eL) : 1.0e20;
+    float lenD = hasD ? length(eD) : 1.0e20;
+    float lenU = hasU ? length(eU) : 1.0e20;
     vec3 ex = lenR < lenL ? eR : eL;
     vec3 ey = lenD < lenU ? eD : eU;
-    vec3 ex2 = (lenR < 2.0 * lenL && lenL < 2.0 * lenR) ? (lenR < lenL ? eL : eR) : ex;
-    vec3 ey2 = (lenD < 2.0 * lenU && lenU < 2.0 * lenD) ? (lenD < lenU ? eU : eD) : ey;
+    vec3 ex2 = (hasR && hasL && lenR < 2.0 * lenL && lenL < 2.0 * lenR) ? (lenR < lenL ? eL : eR) : ex;
+    vec3 ey2 = (hasD && hasU && lenD < 2.0 * lenU && lenU < 2.0 * lenD) ? (lenD < lenU ? eU : eD) : ey;
 
     vec3 facet = SafeNormCross(dPx, dPy, landN);
     vec3 n1 = SafeNormCross(ex, ey, landN);
@@ -281,15 +324,36 @@ void main() {
     }
     if (keep >= 0.999) return;
 
-    vec4 sPre = texelFetch(t_preScene, px, 0);
-    vec4 nPre = texelFetch(t_preNormals, px, 0);
+    // Forward-lit objects (aPre.a == 1.0, e.g. alpha-blended road slabs / rubble skirts) or no-sun records (3..4)
+    // cannot be linearly mixed with lighting-free land before DeferredSun without a +100% sun cliff at keep == 0.5.
+    // Use IGN dither (matching D3D9 DeferredRenderer 2) so each pixel stays 100% self-consistent.
+    bool landSunDef = (aLand.a > 1.0001 && aLand.a < 2.0005);
+    bool preSunDef  = (aPre.a  > 1.0001 && aPre.a  < 2.0005);
+    if (landSunDef != preSunDef) {
+        vec2 p = vec2(px) + 5.588238 * float(cb.texSize.w);
+        float ign = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+        if (keep >= ign) return;
+        keep = 0.0;
+    }
 
-    vec4 outScene = vec4(mix(sPre.rgb, sLand.rgb, keep), sLand.a);
+    vec4 sPre = texelFetch(t_preScene, px, 0);
+
+    // Match PreSurf[0] and live rt0 color spaces before blending: CapturePreLand snapshots rt0 before the first
+    // land draw's LinearScene::BeforeDraw, while Apply runs after DeferredDistant::DrawEarly.
+    float gamma = cb.depthMode.w;
+    bool preIsLinear   = cb.texSize.z != 0;
+    bool applyIsLinear = cb.depthMode.z > 0.5;
+    vec3 sPreLin  = (preIsLinear   || gamma <= 1.001) ? max(sPre.rgb,  vec3(0.0)) : pow(max(sPre.rgb,  vec3(0.0)), vec3(gamma));
+    vec3 sLandLin = (applyIsLinear || gamma <= 1.001) ? max(sLand.rgb, vec3(0.0)) : pow(max(sLand.rgb, vec3(0.0)), vec3(gamma));
+    vec3 mixLin   = mix(sPreLin, sLandLin, keep);
+    vec3 outRgb   = (applyIsLinear || gamma <= 1.001) ? mixLin : pow(max(mixLin, vec3(0.0)), vec3(1.0 / gamma));
+    vec4 outScene = vec4(outRgb, (keep >= 0.5) ? sLand.a : sPre.a);
+
     vec4 outAlbedo;
     outAlbedo.rgb = mix(aPre.rgb, aLand.rgb, keep);
     if (aLand.a > 1.0001 && aPre.a > 1.0001) {
-        float landBase = aLand.a > 2.5 ? 3.0 : 1.0;
-        float preBase = aPre.a > 2.5 ? 3.0 : 1.0;
+        float landBase = aLand.a > 4.5 ? 5.0 : (aLand.a > 2.5 ? 3.0 : 1.0);
+        float preBase  = aPre.a  > 4.5 ? 5.0 : (aPre.a  > 2.5 ? 3.0 : 1.0);
         float landKeepFog = clamp(aLand.a - landBase, 0.0, 1.0);
         float preKeepFog = clamp(aPre.a - preBase, 0.0, 1.0);
         outAlbedo.a = (keep >= 0.5 ? landBase : preBase) + mix(preKeepFog, landKeepFog, keep);
@@ -301,10 +365,22 @@ void main() {
     vec3 mixSmoothN = mix(preSmoothN, landN, keep);
     float smoothLen2 = dot(mixSmoothN, mixSmoothN);
     vec3 blendSmoothN = smoothLen2 > 1.0e-6 ? (mixSmoothN * inversesqrt(smoothLen2)) : landN;
+
+    float preVis, preF0, landVis, landF0;
+    bool preHasF0, landHasF0;
+    DecodeSunVis(nPre.a, preVis, preF0, preHasF0);
+    DecodeSunVis(nLand.a, landVis, landF0, landHasF0);
+    float blendVis = mix(preVis, landVis, keep);
+    float vCode = floor((1.0 - saturate(blendVis)) * 47.0 + 0.5);
+    float sCode = (preHasF0 || landHasF0)
+        ? (1.0 + floor(saturate(mix(preF0, landF0, keep) * 12.5) * 8.0 + 0.5))
+        : 0.0;
+    float outNormA = 1.0 + (48.0 * sCode + vCode) * (1.0 / 1024.0);
+
     vec4 outNormals = vec4(
         OctEncode(blendSmoothN),
         min(nLand.b, 65000.0),
-        (keep >= 0.5) ? nLand.a : nPre.a
+        outNormA
     );
 
     bool hasPreN = abs(mPre.g) <= 1.001;
@@ -314,13 +390,12 @@ void main() {
     vec2 encShadingN = OctEncode(shadingLen2 > 1.0e-6 ? (mixShadingN * inversesqrt(shadingLen2)) : landShadingN);
 
     // Land is never metallic (TerrainTemplate writes 20.0, or 4.0 + 0.99 * height under DeferredWetness).
-    // Preserve DeferredWetness's land height code when land dominates, and blend metalness toward 0.0 when pre-land dominates.
-    float intModelLand = floor(mLand.r + 0.004);
+    // Preserve mLand.r directly when land dominates (avoids both overwriting wet height and colliding with FD_FAR_LAND_MARK 1/64).
     float intModelPre = floor(mPre.r + 0.004);
     float metalPre = clamp((mPre.r - intModelPre) / 0.49, 0.0, 1.0);
-    float outR = (keep >= 0.5 && landHasWetHeight)
+    float outR = (keep >= 0.5)
         ? mLand.r
-        : ((keep >= 0.5 ? intModelLand : intModelPre) + mix(metalPre, 0.0, keep) * 0.49);
+        : (intModelPre + mix(metalPre, 0.0, keep) * 0.49);
 
     float roughLand = DecodeRoughness(mLand.b);
     float roughPre = DecodeRoughness(mPre.b);

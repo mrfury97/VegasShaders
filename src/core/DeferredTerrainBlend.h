@@ -29,6 +29,7 @@ namespace DeferredTerrainBlend {
 	inline IDirect3DSurface9*   DummyRt0Surf    = nullptr;
 	inline bool                 ComputeTried = false, ComputeFailed = false;
 	inline bool                 CapturedThisFrame = false;
+	inline bool                 PreWasLinear = false;
 	inline RECT                 CapturedBox = {};
 	inline bool                 LoggedActive = false;
 
@@ -41,7 +42,7 @@ namespace DeferredTerrainBlend {
 
 	struct ComputeConstants {
 		int   viewport[4];    // box.left, box.top, boxW, boxH
-		int   texSize[4];     // texW, texH, 0, 0
+		int   texSize[4];     // texW, texH, preWasLinear (1/0), ditherFrame
 		float cam[6][4];      // DeferredDepth::Frame[0..5]
 		float blendData[4];   // x: 1, y: 1 / BlendDistance, z: MaxDistance, w: DebugView
 		float blendShape[4];  // x: GroundWidth, y: shapeY (HeightBlend / HeightEdge), z: SlopeBlend, w: MinPixels
@@ -65,6 +66,7 @@ namespace DeferredTerrainBlend {
 		PreW = PreH = 0;
 		PreFmt = D3DFMT_UNKNOWN;
 		CapturedThisFrame = false;
+		PreWasLinear = false;
 	}
 
 	inline void ReleaseResources() {
@@ -140,15 +142,21 @@ namespace DeferredTerrainBlend {
 
 	inline void BeginWorld() {
 		CapturedThisFrame = false;
+		PreWasLinear = false;
 	}
 
 	inline void CapturePreLand(IDirect3DDevice9* d) {
 		CapturedThisFrame = false;
+		PreWasLinear = false;
 		if (!d || ComputeFailed || !UseComputePath() || !DeferredRenderer::Live || !CapturedNormals::InSpan) return;
 		if (!CapturedNormals::AlbedoSurface || !CapturedNormals::MaterialSurface || !CapturedNormals::TextureSurface) return;
 
 		IDirect3DSurface9* rt0 = nullptr;
 		if (FAILED(d->GetRenderTarget(0, &rt0)) || !rt0) return;
+		if (CapturedNormals::SpanTarget && rt0 != CapturedNormals::SpanTarget) {
+			rt0->Release();
+			return;
+		}
 
 		D3DSURFACE_DESC t = {}, a = {}, m = {}, n = {};
 		const bool descsOk = SUCCEEDED(rt0->GetDesc(&t)) &&
@@ -197,13 +205,18 @@ namespace DeferredTerrainBlend {
 		rt0->Release();
 		if (ok) {
 			CapturedBox = box;
+			// Capture runs in SetCT before the first land draw's LinearScene::BeforeDraw, so rt0 is in
+			// whatever space the previous draw left it in; record it so Apply matches spaces cleanly.
+			PreWasLinear = LinearScene::Linear;
 			CapturedThisFrame = true;
 		}
 	}
 
 	inline void Apply(IDirect3DDevice9* d) {
 		const bool captured = CapturedThisFrame;
+		const bool preWasLinear = PreWasLinear;
 		CapturedThisFrame = false;
+		PreWasLinear = false;
 		if (!captured || !d || !TheShaderManager || !TheTextureManager || !TheRenderManager) return;
 
 		TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
@@ -215,6 +228,10 @@ namespace DeferredTerrainBlend {
 
 		IDirect3DSurface9* target = nullptr;
 		if (FAILED(d->GetRenderTarget(0, &target)) || !target) return;
+		if (LinearScene::InSpan && LinearScene::SpanTarget && target != LinearScene::SpanTarget) {
+			target->Release();
+			return;
+		}
 
 		D3DSURFACE_DESC t = {};
 		if (FAILED(target->GetDesc(&t)) || t.Width != PreW || t.Height != PreH || t.Format != PreFmt || t.MultiSampleType != D3DMULTISAMPLE_NONE) {
@@ -263,6 +280,8 @@ namespace DeferredTerrainBlend {
 		cb.viewport[3] = (int)boxH;
 		cb.texSize[0] = (int)t.Width;
 		cb.texSize[1] = (int)t.Height;
+		cb.texSize[2] = preWasLinear ? 1 : 0;
+		cb.texSize[3] = (int)terrain->BlendingConstants.Extra.z;
 		memcpy(cb.cam, DeferredDepth::Frame, sizeof(cb.cam));
 		if (cb.cam[5][2] <= 0.0f || cb.cam[5][3] <= 0.0f) {
 			cb.cam[5][2] = 1.0f / (float)t.Width;
@@ -276,11 +295,18 @@ namespace DeferredTerrainBlend {
 		cb.blendShape[1] = terrain->BlendingConstants.Shape.y;
 		cb.blendShape[2] = terrain->BlendingConstants.Shape.z;
 		cb.blendShape[3] = terrain->BlendingConstants.Shape.w;
-		const float gamma = LinearScene::Gamma > 1.0f ? LinearScene::Gamma : 2.2f;
+		const float gamma = LinearScene::Gamma > 1.0f ? LinearScene::Gamma : 1.0f;
 		cb.depthMode[0] = landDepthIsLinear;
 		cb.depthMode[1] = TheRenderManager->IsReversedDepth() ? 1.0f : 0.0f;
 		cb.depthMode[2] = LinearScene::Linear ? 1.0f : 0.0f;
 		cb.depthMode[3] = gamma;
+
+		static unsigned loggedSpaceMismatch = 0;
+		if (preWasLinear != LinearScene::Linear && loggedSpaceMismatch < 3) {
+			loggedSpaceMismatch++;
+			Logger::Log("UNOFFICIAL DeferredTerrainBlend: matched pre-land color space (%s -> %s, gamma %.2f)",
+				preWasLinear ? "linear" : "stored", LinearScene::Linear ? "linear" : "stored", gamma);
+		}
 
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) {
 			target->Release();
