@@ -906,12 +906,16 @@ void main() {
     // Fetch G-buffer ONCE per pixel (replaces per-lamp re-fetches in D3D9 ps_3_0).
     const vec4 albedo4 = texelFetch(t_albedo, px, 0);
     const bool v2 = HasFlag(kFlagGBufferV2);
-    if (v2 && !HasFlag(kFlagInteriorDirLight) && !HasFlag(kFlagIsInterior) && albedo4.a <= 1.0001) return;
+    if (v2 && !HasFlag(kFlagInteriorDirLight) && !HasFlag(kFlagIsInterior) && albedo4.a <= 1.0001 &&
+        !(cb.pbrReflHandoff.z > 0.0001 && albedo4.a > 0.5)) return;
     const vec4 mat4v = texelFetch(t_material, px, 0);
     const vec4 norm4 = texelFetch(t_normals, px, 0);
+    const bool isDeferredGrass = v2 && cb.pbrReflHandoff.z > 0.0001 &&
+        mat4v.r > 0.5 && mat4v.b > 1.5 && albedo4.a > 0.5 && albedo4.a < 1.0005 &&
+        FDFoliageIsGrass(mat4v.g) > 0.5;
     bool lampDeferredOk;
     if (v2) {
-        lampDeferredOk = albedo4.a > 1.0001;
+        lampDeferredOk = albedo4.a > 1.0001 || isDeferredGrass;
     } else {
         const bool oldCode = mat4v.a > 1.005 && mat4v.a < 1.995;
         lampDeferredOk = HasFlag(kFlagLightFree) ? (albedo4.a > 2.5 || oldCode) : oldCode;
@@ -923,7 +927,9 @@ void main() {
 
     // Keep = 1 - fog (FDAddedLightKeep)
     float keep;
-    if (v2) {
+    if (isDeferredGrass) {
+        keep = FDFoliageKeep(mat4v.g);
+    } else if (v2) {
         keep = albedo4.a > 4.5 ? albedo4.a - 5.0 : albedo4.a > 2.5 ? albedo4.a - 3.0 : albedo4.a > 1.0001 ? albedo4.a - 1.0 : albedo4.a;
     } else {
         if (albedo4.a > 2.5) {
@@ -1133,7 +1139,7 @@ void main() {
         const float toLampLen = sqrt(toLampLen2);
         const float bulbRadius = min(bulbSize, 0.1 * lp.w);
         const float geomHorizon = smoothstep(-0.15, 0.05, dot(smoothFacingN, L));
-        if (!dbg1 && !isDeferredSkin) {
+        if (!dbg1 && !isDeferredSkin && !isDeferredGrass) {
             if (!(geomHorizon > 0.0)) continue;
             if ((isLand || !canBacklight) && !(dot(N, L) > 0.0)) continue;
         }
@@ -1159,6 +1165,11 @@ void main() {
             SkinLampBoth(albedo4.rgb, N, smoothN, skinNsoft, V, L, rad, rough, skinSpecScale, skinThin, skinCurv, skinVMatch, dOut, sOut);
             light += (dOut + sOut) * sh;
             skinSpecSum += sOut * sh;
+        } else if (isDeferredGrass) {
+            const float fAtt = EvalLampAtt(att, fp.shaped, fp.expOther);
+            const vec3 rad = color * (linScaleLight * fAtt);
+            const float wrap = saturate((dot(N, L) + 0.35) / 1.35);
+            light += albedo4.rgb * rad * (wrap * cb.pbrReflHandoff.z * sh);
         } else if (isLand) {
             const vec3 rad = color * EvalLampAtt(att, fp.shaped, fp.expOther);
             vec3 lit;

@@ -334,7 +334,7 @@ PixResult main(PixVaryings pa, float2 vpos_s : VPOS) {
             fdSpec = PBRLight(pa.f_sun.xyz) * (pa.f_amount.z * pow(saturate(dot(normal.xyz, fdH)), GrassMaterial.w) * saturate(dot(normal.xyz, fdL)) * GrassMaterial.z * normal.w);
         }
         float3 fdRest = (PBRAmbient(pa.f_ambient.xyz) * pa.f_amount.x + SkyAmbient(shadow_normal, nvr_vs ? sky_scale : 0.0f)) * TESR_GrassBrightness.y;
-        [branch] if (TESR_GrassLightData.x > 0.0f && nvr_vs)
+        [branch] if (TESR_GrassLightData.x > 0.0f && TESR_GrassLightData.z < 0.5f && nvr_vs)
             fdRest += GrassLamps(pa.f_shadow_world_pos.xyz, normal.xyz) * pa.f_amount.x;
         const float3 fdSun = PBRLight(pa.f_sun.xyz) * (sun_base * TESR_GrassBrightness.y);
         const float3 fdBase = LinColor(base_rgb.rgb);
@@ -343,8 +343,12 @@ PixResult main(PixVaryings pa, float2 vpos_s : VPOS) {
         const float3 fdWith = lerp(LinEncode(((fdRest + fdSun) * fdBase + fdSpec * TESR_GrassBrightness.y) * TESR_GrassBrightness.x), pa.f_fog.rgb, pa.f_fog.w);
         // the albedo: the texture x Brightness x the vertex colour's share of the sun (f_sun / f_sun_colour, decoded: exact, the decode is a
         // power) x the tuft's shade; the sun's hue is the vertex shader's sun colour
-        const float3 fdHue = FoliageHue(PBRLight(pa.f_sun_colour));
-        const float3 fdAlbedo = saturate(fdBase * TESR_GrassBrightness.x * saturate(PBRLight(pa.f_sun.xyz) / max(PBRLight(pa.f_sun_colour), 1.0e-6f)) * grass_shade);
+        const float3 fdSunBaseCol = PBRLight(pa.f_sun_colour);
+        const float3 fdHue = FoliageHue(fdSunBaseCol);
+        const float3 fdTint = max(fdSunBaseCol.r, max(fdSunBaseCol.g, fdSunBaseCol.b)) > 1.0e-5f
+            ? saturate(PBRLight(pa.f_sun.xyz) / max(fdSunBaseCol, 1.0e-6f))
+            : 1.0f;
+        const float3 fdAlbedo = saturate(fdBase * TESR_GrassBrightness.x * fdTint * grass_shade);
         pr.f_color.rgb = grass_written > 0.5f ? fdWithout : fdWith;
         pr.capturedPad1.rgb = grass_written > 0.5f ? fdAlbedo : pr.capturedPad1.rgb;
         // the sun's light (unshadowed, unfogged) per unit of A x hue, and its highlight (the sun's hue) per unit of hue: least-squares numbers

@@ -755,6 +755,14 @@ namespace DeferredLamps {
 		if (TheShaderManager && !TheShaderManager->GameState.isExterior) flags |= 1u << 24u;
 		IDirect3DBaseTexture9* envCubeTex = PbrV2Helper::FillIblConstants(d, Vm.on, cb.pbrIbl, cb.pbrAmb, cb.pbrReflHandoff);
 		if (!envCubeTex) return false;
+		if (!Vm.on && CapturedNormals::V2CompiledIn() && hasLampBinds &&
+			TheShaderManager && TheShaderManager->Shaders.Grass &&
+			TheShaderManager->Shaders.Grass->Enabled &&
+			TheShaderManager->Shaders.Grass->Lights.Enabled &&
+			TheShaderManager->Shaders.Grass->Lights.Strength > 0.0f) {
+			const float gStr = TheShaderManager->Shaders.Grass->Lights.Strength;
+			cb.pbrReflHandoff[2] = (linear && gamma > 1.0f) ? powf(gStr, gamma) : gStr;
+		}
 
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) return false;
