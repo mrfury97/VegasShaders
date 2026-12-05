@@ -57,6 +57,7 @@
 #include "../../core/DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth: the world depth for the deferred passes
 #include "../../core/Occlusion.h"	// UNOFFICIAL 2026-11-29 Occlusion: the occluder grid after the depth copy
 #include "../../core/ScreenSpaceShadows.h"	// UNOFFICIAL 2026-11-26 Screen-Space Shadows (Bottled Shaders port): the march at the deferred span's end
+#include "../../core/LampScreenShadows.h"	// UNOFFICIAL 2026-11-27 the lamps' screen-space shadows (their march at the deferred span's end)
 #include "../../core/DeferredSun.h"	// UNOFFICIAL 2026-11-14 DeferredSun: the lighting-free records' sun in one pass
 #include "../../core/DeferredDistant.h"	// UNOFFICIAL 2026-11-14 DeferredDistant: the far world (geometry group 0) drawn in the G-buffer span
 #include "../../core/FlashlightDeferred.h"	// UNOFFICIAL 2026-11-04 the flashlight as a real spot light on the G-buffer
@@ -3445,7 +3446,7 @@ namespace GrassFirst {
 				const bool prof = MainListProf::Active;
 				LARGE_INTEGER t0 = prof ? MainListProf::Now() : LARGE_INTEGER{};
 				ShaderSplit::MarkStage("DISTANT LAND"); DistantLandTerrain::Render(dev);
-				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); Occlusion::AtDepth(dev); ShaderSplit::MarkStage("DFR SSS"); ScreenSpaceShadows::Produce(dev); DeferredRenderer::AtSpanEnd(dev);
+				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); Occlusion::AtDepth(dev); ShaderSplit::MarkStage("DFR SSS"); ScreenSpaceShadows::Produce(dev); LampScreenShadows::Produce(dev); DeferredRenderer::AtSpanEnd(dev);
 				LARGE_INTEGER t1 = prof ? MainListProf::Now() : LARGE_INTEGER{};
 				if (prof) MainListProf::DefDepthSum += MainListProf::DiffMs(t0, t1);
 				ShaderSplit::MarkStage("DFR SKIN PRE"); DeferredSkin::BeforePasses(dev);
