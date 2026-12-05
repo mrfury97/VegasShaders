@@ -153,6 +153,7 @@ public:
 	// and (when CubeMode >= 2) a staggered 3D world-geometry cubemap rendered by ShadowManager.
 	static const UINT MaxCubeLevels = 9;	// up to 256 .. 1
 	UINT cubeSize = 128;
+	UINT worldCubeSize = 64;				// decoupled from cubeSize: out-of-view 3D backdrop at 64/128
 	UINT cubeLevels = 8;					// 7 for 64, 8 for 128, 9 for 256
 	struct CubesStruct {
 		IDirect3DCubeTexture9*	Capture[2] = { nullptr, nullptr };
@@ -350,4 +351,5 @@ private:
 	void	CubeStep(IDirect3DDevice9* Device);
 	void	RenderCube(IDirect3DDevice9* Device, bool reset, float movedDecay, bool filterAll = true);
 	void	RenderCubeFilterFace(IDirect3DDevice9* Device, int face);
+	void	RenderCubeCaptureAndFilterFace(IDirect3DDevice9* Device, int face, float movedDecay);
 };

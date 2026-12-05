@@ -28,6 +28,7 @@ void main() {
     // the old 0.5 floor blurred a perfect mirror ~6 half-res pixels each way). Rough floors keep the full radius.
     float radius = BlurRadius * saturate(0.5 + roughness * 2.0) * smoothstep(0.03, 0.15, roughness);
     if (pc.cube.w > 0.0) radius *= mix(pc.cube.w, 1.0, textureLod(sampler2D(t_rtSpread, POINT_S), uv, 0.0).r);   // RT: sharp at contact
+    if (radius < 1.0) { o_color = centre; return; }
     float sigma = max(radius * 0.5, 0.5);
     float falloff = -0.5 / (sigma * sigma);
     float tolerance = depth * 0.03 + 4.0;
@@ -36,7 +37,8 @@ void main() {
     float weights = 1.0;
     for (int n = 1; n <= 8; n++) {
         float i = float(n);
-        float gauss = i <= radius ? exp(falloff * i * i) : 0.0;
+        if (i > radius) break;
+        float gauss = exp(falloff * i * i);
         vec2 ua = clampToRect(uv + axis * i * LowTexel, LowTexel), ub = clampToRect(uv - axis * i * LowTexel, LowTexel);
         vec2 pa = ua - 0.5 * (LowTexel - cb.reciprocalResolution.xy);
         vec2 pb = ub - 0.5 * (LowTexel - cb.reciprocalResolution.xy);

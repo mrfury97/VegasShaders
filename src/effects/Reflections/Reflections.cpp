@@ -435,8 +435,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0xC253E0B8u }, { "ReflectionsRTResolve", 0x7794EDD6u }, { "ReflectionsRayGen", 0xF1698C44u }, { "ReflectionsTemporal", 0xFF0AAFBAu },
-		{ "ReflectionsCapture", 0x57D21BF4u }, { "ReflectionsFilter", 0xAA13AFC6u },
+		{ "ReflectionsComposite", 0xAFB9B957u }, { "ReflectionsRTResolve", 0x7794EDD6u }, { "ReflectionsRayGen", 0xF1698C44u }, { "ReflectionsTemporal", 0xFF0AAFBAu },
+		{ "ReflectionsCapture", 0x88CF1A90u }, { "ReflectionsFilter", 0xAA13AFC6u },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -746,6 +746,7 @@ void ReflectionsEffect::RegisterTextures() {
 
 	// The surroundings cube (FP16). If any part fails, the cube stays off (CubeMap is ignored).
 	cubeSize = Settings.CubeResolution >= 256 ? 256u : (Settings.CubeResolution <= 64 ? 64u : 128u);
+	worldCubeSize = cubeSize >= 256u ? 128u : 64u;
 	cubeLevels = cubeSize >= 256 ? 9u : (cubeSize <= 64 ? 7u : 8u);
 	IDirect3DDevice9* device = TheRenderManager->device;
 	bool ok = true;
@@ -761,12 +762,12 @@ void ReflectionsEffect::RegisterTextures() {
 		if (Cubes.Env) { Cubes.Env->Release(); Cubes.Env = nullptr; }
 	}
 	if (ok) {
-		bool worldOk = SUCCEEDED(device->CreateCubeTexture(cubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.World, NULL));
+		bool worldOk = SUCCEEDED(device->CreateCubeTexture(worldCubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.World, NULL));
 		for (int f = 0; f < 6 && worldOk; f++)
 			worldOk = SUCCEEDED(Cubes.World->GetCubeMapSurface((D3DCUBEMAP_FACES)f, 0, &Cubes.WorldFace[f]));
 		if (worldOk) {
-			if (FAILED(device->CreateDepthStencilSurface(cubeSize, cubeSize, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, TRUE, &Cubes.WorldDepth, NULL)) &&
-				FAILED(device->CreateDepthStencilSurface(cubeSize, cubeSize, D3DFMT_D16, D3DMULTISAMPLE_NONE, 0, TRUE, &Cubes.WorldDepth, NULL))) {
+			if (FAILED(device->CreateDepthStencilSurface(worldCubeSize, worldCubeSize, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, TRUE, &Cubes.WorldDepth, NULL)) &&
+				FAILED(device->CreateDepthStencilSurface(worldCubeSize, worldCubeSize, D3DFMT_D16, D3DMULTISAMPLE_NONE, 0, TRUE, &Cubes.WorldDepth, NULL))) {
 				worldOk = false;
 			}
 		}
@@ -1451,13 +1452,15 @@ bool ReflectionsEffect::WorldCubeFaceStale(int face, const D3DXVECTOR3& pos, con
 	const WorldCubeFace& f = worldCubeFace[face];
 	const float move = Settings.CubeMoveThreshold;
 	if (move <= 0.0f) return true;	// as upstream: every face is redrawn in turn
+	const float faceMove = (face == 4 || face == 5) ? move * 2.0f : move;
+	const float faceRefresh = (face == 4 || face == 5) ? Settings.CubeRefreshSeconds * 2.0f : Settings.CubeRefreshSeconds;
 	const float dx = pos.x - f.pos.x, dy = pos.y - f.pos.y, dz = pos.z - f.pos.z;
-	if (dx * dx + dy * dy + dz * dz > move * move) return true;
-	if (Settings.CubeRefreshSeconds > 0.0f && tick - f.tick > (DWORD)(Settings.CubeRefreshSeconds * 1000.0f)) return true;
+	if (dx * dx + dy * dy + dz * dz > faceMove * faceMove) return true;
+	if (faceRefresh > 0.0f && tick - f.tick > (DWORD)(faceRefresh * 1000.0f)) return true;
 	if (D3DXVec3Dot(&now.sunDir, &f.light.sunDir) < 0.99939f) return true;	// cos 2 degrees
 	auto changed = [](float a, float b, float share) { return fabsf(a - b) > share * (std::max)(a, b) + 0.002f; };
 	for (int i = 0; i < 4; i++) if (changed(now.lum[i], f.light.lum[i], 0.08f)) return true;
-	if (now.lampSet != f.light.lampSet || changed(now.lampLum, f.light.lampLum, 0.15f)) return true;
+	if (changed(now.lampLum, f.light.lampLum, 0.15f) || (now.lampSet != f.light.lampSet && (now.lampLum > 0.15f || f.light.lampLum > 0.15f) && (face < 4 || changed(now.lampLum, f.light.lampLum, 0.05f)))) return true;
 	return false;
 }
 
@@ -1477,8 +1480,8 @@ int ReflectionsEffect::BeginWorldCubeFaces(int outFaces[2], const WorldCubeLight
 		worldCubeStale = 0;
 	}
 	worldCubePos = pos;
-	// (2026-11-27) another exterior cell: every face is redrawn in turn (the old ones show until then; a new place resets above)
-	if (TheShaderManager->GameState.isCellChanged) worldCubeStale = 0x3Fu;
+	// (2026-11-27) interior cell change marks all faces stale; exteriors rely on distance check rather than resetting every 4096u seam
+	if (TheShaderManager->GameState.isCellChanged && (!cell || cell->IsInterior())) worldCubeStale = 0x3Fu;
 	const UINT frame = TheFrameRateManager->FrameNumber;
 	if (++worldCubeLogFrames >= 600) {
 		Logger::Log("UNOFFICIAL Reflections world cube: %u faces drawn in the last 600 frames, %u frames with the cube complete and nothing stale (interval %d, move %.0f, refresh %.0f s, lean %d)",
@@ -1597,23 +1600,14 @@ void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
 				return;
 			}
 		} else {
-			if (cubeFilterPending) {
-				RenderCubeFilterFace(Device, cubeFilterFace);
-				cubeFilterFace++;
-				if (cubeFilterFace >= 6) {
-					cubeFilterPending = false;
-					cubeFilterFace = 0;
-				}
-				return;
-			}
 			const UINT age = now - cubeFrame;
 			const bool still = D3DXVec3LengthSq(&camDelta) < 64.0f && D3DXVec3Dot(&fwdNow, &cubeCamFwd) > 0.998f;
-			if (age < (still ? 12u : 6u)) {
+			if (age < (still ? 2u : 1u)) {
 				return;
 			}
-			RenderCube(Device, false, movedDecay, false);
-			cubeFilterFace = 1;
-			cubeFilterPending = true;
+			RenderCubeCaptureAndFilterFace(Device, cubeFilterFace, movedDecay);
+			cubeFilterFace = (cubeFilterFace + 1) % 6;
+			cubeFilterPending = false;
 			cubeCell = cell;
 			cubeValid = true;
 			cubeFrame = now;
@@ -1642,6 +1636,20 @@ void ReflectionsEffect::RenderCubeFilterFace(IDirect3DDevice9* Device, int face)
 		Device->SetRenderTarget(0, envFace);
 		Render(Device, envFace, envFace, 6, false, nullptr);
 	}
+}
+
+void ReflectionsEffect::RenderCubeCaptureAndFilterFace(IDirect3DDevice9* Device, int face, float movedDecay) {
+	const int write = captureIndex ^ 1;
+	Cubes.CaptureLastSlot = Cubes.Capture[captureIndex];
+	Cubes.CaptureNewSlot = Cubes.Capture[write];
+	Cubes.EnvSlot = Cubes.Env;
+	SetPassTexture(10, Cubes.World ? (IDirect3DBaseTexture9*)Cubes.World : (IDirect3DBaseTexture9*)Cubes.Capture[captureIndex]);
+	Constants.Cube = D3DXVECTOR4((float)face, (float)cubeSize, 0.0f, -movedDecay);
+	Device->SetRenderTarget(0, Cubes.CaptureFace[write][face]);
+	Render(Device, Cubes.CaptureFace[write][face], Cubes.CaptureFace[write][face], 5, false, nullptr);
+	ClearPassTextures();
+	Device->StretchRect(Cubes.CaptureFace[write][face], nullptr, Cubes.CaptureFace[captureIndex][face], nullptr, D3DTEXF_NONE);
+	RenderCubeFilterFace(Device, face);
 }
 
 // The surroundings cube (techniques 5 Capture, 6 Filter): each face of the new capture cube from last frame's and the
