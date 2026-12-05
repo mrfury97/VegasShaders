@@ -277,12 +277,18 @@ namespace ShaderSplit {
 	static unsigned WindowFrames = 0;
 	static double WindowMaxHookMs = 0.0;
 	static bool FrameProfiled = false;
+	static bool ExactMode = false;
+	static std::unordered_map<UInt64, unsigned char> ExactKeyMap;
+	static unsigned ExactKeyCount = 0;
+	static char ExactNames[252][40] = {};
+	static unsigned char ExactContexts[252] = {};
+	static bool ExactNvr[252] = {};
 
 	// This frame's first uses and its longest gap between two binds, for FRAME SPIKE lines.
 	struct BindInfo { const char* Shader; unsigned char Context; bool Nvr; bool FirstUse; };
 	static BindInfo FirstUseBinds[4];
 	static BindInfo LastBind = {}, MaxGapBind = {};
-	static double LastBindEnd = 0.0, MaxGapMs = 0.0;
+	static double LastBindEnd = 0.0, MaxGapMs = 0.0, LastBindDurationMs = 0.0;
 
 	static unsigned char KeyOf(unsigned context, unsigned label, bool nvr) { return (unsigned char)((context * MaxLabels + label) * 2 + (nvr ? 1 : 0)); }
 
@@ -535,11 +541,58 @@ namespace ShaderSplit {
 		ReportTerrainLamps();
 	}
 
+	static void OnTimelineFrameComplete(const double* keyMs, unsigned keyCount, unsigned marksUsed, bool dropped) {
+		if (!DeepProbe::Active()) return;
+		DeepProbe::NoteShaderSplitFrame(marksUsed, dropped);
+		if (dropped || !keyMs) return;
+		for (unsigned k = 0; k < keyCount; ++k) {
+			if (keyMs[k] <= 0.0) continue;
+			if (ExactMode) {
+				if (k < ContextCount) {
+					DeepProbe::OnShaderSplitSample(ContextNames[k], "(clear / other)", false, keyMs[k]);
+				} else if (k >= 4 && k < 4 + ExactKeyCount) {
+					DeepProbe::OnShaderSplitSample(ContextNames[ExactContexts[k]], ExactNames[k], ExactNvr[k], keyMs[k]);
+				} else if (k == 250) {
+					DeepProbe::OnShaderSplitSample("all", "(other shaders >246)", false, keyMs[k]);
+				}
+			} else {
+				const unsigned pair = k / 2;
+				const unsigned c = pair / MaxLabels;
+				const unsigned label = pair % MaxLabels;
+				const bool isNvr = (k & 1u) != 0;
+				if (c < ContextCount) {
+					const char* lname = label == 0 ? "(clear / other)" : (label < LabelCount ? LabelNames[label] : "(more)");
+					DeepProbe::OnShaderSplitSample(ContextNames[c], lname, isNvr, keyMs[k]);
+				}
+			}
+		}
+	}
+
+	static unsigned char ExactKeyFor(const NiD3DPixelShader* shader, unsigned char context, bool nvr) {
+		if (!shader) return context < ContextCount ? context : (unsigned char)Outside;
+		const UInt64 mapKey = ((UInt64)(uintptr_t)shader << 3) | ((UInt64)(context & 3u) << 1) | (nvr ? 1ull : 0ull);
+		auto it = ExactKeyMap.find(mapKey);
+		if (it != ExactKeyMap.end()) return it->second;
+		if (ExactKeyCount >= 246) {
+			ExactKeyMap[mapKey] = 250;
+			return 250;
+		}
+		const unsigned char k = (unsigned char)(4 + ExactKeyCount);
+		ExactKeyCount++;
+		strncpy_s(ExactNames[k], shader->Name ? shader->Name : "(unnamed)", _TRUNCATE);
+		ExactContexts[k] = context < ContextCount ? context : (unsigned char)Outside;
+		ExactNvr[k] = nvr;
+		ExactKeyMap[mapKey] = k;
+		return k;
+	}
+
 	static void BeginFrame(IDirect3DDevice9* device) {
 		static bool connected = false;
 		if (!connected) {
 			FrameTimeMonitor::SpikeDetail = &SpikeDetail;
+			DeepProbe::SetSpikeDetailProvider(&SpikeDetail);
 			Timeline.OnReport = &ReportSplit;
+			Timeline.OnFrameComplete = &OnTimelineFrameComplete;
 			connected = true;
 		}
 		Depth = 0;
@@ -552,14 +605,34 @@ namespace ShaderSplit {
 		LastBind = { "(frame start)", Outside, false, false };
 		MaxGapBind = {};
 		MaxGapMs = 0.0;
-		FrameProfiled = GpuTimer::Enabled && !InterfaceManager->IsActive(Menu::kMenuType_Loading);
+		LastBindDurationMs = 0.0;
+		const bool probe = DeepProbe::Active();
+		const bool wantExact = probe && DeepProbe::ExactShaderGpuActive();
+		if (wantExact != ExactMode) {
+			ExactMode = wantExact;
+			ExactKeyMap.clear();
+			ExactKeyCount = 0;
+			Timeline.MaxMarksPerFrame = ExactMode ? 4096u : GpuTimeline::MaxMarks;
+		}
+		FrameProfiled = (GpuTimer::Enabled || probe) && !InterfaceManager->IsActive(Menu::kMenuType_Loading);
 		LastBindEnd = FrameProfiled ? CpuTimer::NowMs() : 0.0;
 		if (FrameProfiled) Timeline.BeginFrame(device);
 	}
 
 	static void EndFrame() {
 		Timeline.EndFrame();
-		if (!FrameProfiled || !GpuTimer::Enabled) return;
+		if (!FrameProfiled) return;
+		if (DeepProbe::Active()) {
+			unsigned totBinds = 0, totPx = 0, totNvr = 0, totFam = 0;
+			for (unsigned c = 0; c <= ContextCount; ++c) {
+				totBinds += Frame.Binds[c];
+				totPx += Frame.PixelChanges[c];
+				totNvr += Frame.NvrUploads[c];
+				totFam += Frame.FamilyChanges[c];
+			}
+			DeepProbe::NoteShaderSplitCounters(totBinds, totPx, totNvr, totFam, Frame.FirstUses, Frame.HookMs);
+		}
+		if (!GpuTimer::Enabled) return;
 		for (unsigned c = 0; c <= ContextCount; ++c) {
 			Window.Binds[c] += Frame.Binds[c];
 			Window.PixelChanges[c] += Frame.PixelChanges[c];
@@ -586,7 +659,7 @@ namespace ShaderSplit {
 		// world pass, from its main list's start: a new world pass starts without it, a pass nested in it never sees it
 		if (context == World) FlashlightDeferred::BeamNewScene(); else FlashlightDeferred::BeamShow(false);
 		// (ExtraCamera has no timeline keys: KeyOf would run past them. Its GPU time is the "Scope scene" timer's.)
-		CurrentKey = Timeline.InFrame() && context < ContextCount ? KeyOf(context, 0, false) : GpuTimeline::NoKey;
+		CurrentKey = Timeline.InFrame() && context < ContextCount ? (ExactMode ? (unsigned char)context : KeyOf(context, 0, false)) : GpuTimeline::NoKey;
 		Timeline.Mark(CurrentKey);
 		RecMark(context < ContextCount ? KeyOf(context, 0, false) : (unsigned char)GpuTimeline::NoKey);
 	}
@@ -628,15 +701,17 @@ namespace ShaderSplit {
 		LastBind = { shader ? shader->Name : "(no pixel shader)", context, nvr, firstUse };
 		if (firstUse && Frame.FirstUses++ < 4) FirstUseBinds[Frame.FirstUses - 1] = LastBind;
 
-		// The previous pass's draw is done: read its lights in use if it was a 4+ light shader, then note this one.
-		SampleLightsInUse(context);
-		const int multiLight = context != Outside ? MultiLightIndex(shader ? shader->Name : nullptr) : -1;
-		if (multiLight >= 0) { PendingMultiLight = multiLight; PendingMultiLightContext = context; }
-		const unsigned terrainSlots = context != Outside && nvr ? TerrainLampSlots(shader ? shader->Name : nullptr) : 0;
-		if (terrainSlots) { PendingTerrainSlots = terrainSlots == 6 ? 0 : terrainSlots == 12 ? 1 : 2; PendingTerrainContext = context; }
+		// The previous pass's draw is done: read its lights in use if it was a 4+ light shader, then note this one (F10 only).
+		if (GpuTimer::Enabled) {
+			SampleLightsInUse(context);
+			const int multiLight = context != Outside ? MultiLightIndex(shader ? shader->Name : nullptr) : -1;
+			if (multiLight >= 0) { PendingMultiLight = multiLight; PendingMultiLightContext = context; }
+			const unsigned terrainSlots = context != Outside && nvr ? TerrainLampSlots(shader ? shader->Name : nullptr) : 0;
+			if (terrainSlots) { PendingTerrainSlots = terrainSlots == 6 ? 0 : terrainSlots == 12 ? 1 : 2; PendingTerrainContext = context; }
+		}
 
 		if (context == Outside || !Timeline.InFrame()) return;
-		const unsigned char key = KeyOf(context, LabelFor(shader), nvr);
+		const unsigned char key = ExactMode ? ExactKeyFor(shader, context, nvr) : KeyOf(context, LabelFor(shader), nvr);
 		if (key != CurrentKey) {
 			Timeline.Mark(key);
 			CurrentKey = key;
@@ -646,12 +721,13 @@ namespace ShaderSplit {
 
 	static void EndBind(double start) {
 		const double now = CpuTimer::NowMs();
-		Frame.HookMs += now - start;
+		LastBindDurationMs = now - start;
+		Frame.HookMs += LastBindDurationMs;
 		LastBindEnd = now;
 	}
 
 	static void MarkStage(const char* name) {
-		if (!FrameProfiled || CurrentContext >= ContextCount || !Timeline.InFrame()) return;
+		if (!FrameProfiled || ExactMode || CurrentContext >= ContextCount || !Timeline.InFrame()) return;
 		const unsigned char label = FindOrAddLabel(name);
 		const unsigned char key = KeyOf(CurrentContext, label, true);
 		if (key != CurrentKey) {
@@ -4243,7 +4319,6 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	// once in the log; with the repair on it is bound as a pair that fits, for the length of the game's bind.
 	GameShaderPairs::BeforeBind(VertexShader, PixelShader, LeanHooks::On ? (vertexOurs && pixelOurs ? 1 : 0) : -1);	// (2026-11-30 LeanHooks: the answers above)
 	DeferredTransparents::BeforeBind(ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-11-15 DeferredTransparents: the bind's context, for SetupShader
-	if (DeepProbe::CensusActive()) DeepProbe::NoteShaderBind();
 	SetShaders(This, PassIndex);
 	GameShaderPairs::AfterBind(VertexShader, PixelShader);
 	IDirect3DVertexShader9* const boundVS = GameShaderPairs::BoundVertex ? GameShaderPairs::BoundVertex : (VertexShader ? VertexShader->ShaderHandle : nullptr);
@@ -4286,6 +4361,15 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	SettingShots::Land::OnBind(TheRenderManager->device, PixelShader ? PixelShader->Name : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-30, test only: 'landflicker' mask
 #endif
 	if (profiling) ShaderSplit::EndBind(bindStart);
+	if (DeepProbe::Active()) {
+		DeepProbe::NoteShaderBind(
+			PixelShader ? (const void*)PixelShader : (const void*)boundPS,
+			PixelShader && PixelShader->Name ? PixelShader->Name : "(none)",
+			VertexShader && VertexShader->Name ? VertexShader->Name : "(none)",
+			boundPS && PixelShader && boundPS != (IDirect3DPixelShader9*)PixelShader->ShaderHandleBackup,
+			boundVS && VertexShader && boundVS != (IDirect3DVertexShader9*)VertexShader->ShaderHandleBackup,
+			(int)ShaderSplit::CurrentContext, Geometry, ShaderSplit::LastBindDurationMs);
+	}
 
 }
 

@@ -3,6 +3,7 @@
 
 #include "GpuDrivenWorld.h"
 #include "DxvkCompute.h"
+#include "GpuProfiler.h"
 #include "DeferredRenderer.h"
 #include "CapturedNormals.h"
 #include "LinearScene.h"
@@ -2698,6 +2699,9 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		return;
 	}
 
+	static GpuTimer gdwWorldTimer("  GDW: world indirect");
+	GpuProfileScope gdwWorldGpu(gdwWorldTimer, dev);
+
 	D3DVIEWPORT9 sceneVp = {};
 	RenderRect::ResolveSceneViewport(dev, false, false, sceneVp);
 	const UINT activeX = sceneVp.X;
@@ -3117,6 +3121,10 @@ namespace {
 		if (FAILED(dev->GetDepthStencilSurface(&ds.ptr)) || !ds.ptr) return;
 		D3DSURFACE_DESC d0 = {};
 		if (FAILED(rt0.ptr->GetDesc(&d0))) return;
+
+		static GpuTimer gdwSunShadowTimer("  GDW: sun shadows");
+		static GpuTimer gdwCubeShadowTimer("  GDW: point shadows");
+		GpuProfileScope gdwShadowGpu(isCube ? gdwCubeShadowTimer : gdwSunShadowTimer, dev);
 
 		if (sQpcInvMs == 0.0) {
 			LARGE_INTEGER freq;
@@ -3574,6 +3582,9 @@ void RenderReflCubePass(
 	if (FAILED(dev->GetDepthStencilSurface(&ds.ptr)) || !ds.ptr) return;
 	D3DSURFACE_DESC d0 = {};
 	if (FAILED(rt0.ptr->GetDesc(&d0))) return;
+
+	static GpuTimer gdwReflCubeTimer("  GDW: refl cube");
+	GpuProfileScope gdwReflCubeGpu(gdwReflCubeTimer, dev);
 
 	const double cam[3] = {
 		TheRenderManager->CameraPosition.x,
@@ -4058,6 +4069,9 @@ void RenderGrassShadows(IDirect3DDevice9* dev) {
 	}
 	if (!UploadGrassFrameAndBatches(false)) return;
 
+	static GpuTimer gdwGrassShadowTimer("  GDW: grass shadows");
+	GpuProfileScope gdwGrassShadowGpu(gdwGrassShadowTimer, dev);
+
 	if (sQpcInvMs == 0.0) {
 		LARGE_INTEGER freq;
 		QueryPerformanceFrequency(&freq);
@@ -4198,6 +4212,9 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 		d0.Width != d1.Width || d0.Height != d1.Height || d0.MultiSampleType != d1.MultiSampleType) {
 		return;
 	}
+
+	static GpuTimer gdwGrassCardsTimer("  GDW: grass cards");
+	GpuProfileScope gdwGrassCardsGpu(gdwGrassCardsTimer, dev);
 
 	D3DVIEWPORT9 sceneVp = {};
 	RenderRect::ResolveSceneViewport(dev, false, false, sceneVp);

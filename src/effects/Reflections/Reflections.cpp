@@ -2158,21 +2158,47 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	if (techniqueIndex == 3) push.pass = (ObjectMotion::Ready() ? 2u : 0u) | (!rtResolved ? 4u : 0u);	// bit 1 = ObjectMotion on t_ortho, bit 2 = non-RT deterministic weapon skips history
 	if (techniqueIndex == 10) push.pass = cloudSky ? 1 : 0;	// UNOFFICIAL 2026-10-31 SkyPanorama: the cloud probe is bound for the estimate
 
-	if (techniqueIndex == 0)
-		return ExtFullScreen(Device, RenderTarget, RenderedSurface, SourceBuffer, pass.Pipeline, resources, resourceCount, &push, sizeof(push));
-	const RECT halfRect = { 0, 0, (LONG)RenderRect::Width(RtWidth()), (LONG)RenderRect::Height(RtHeight()) };
-	const RECT fullRect = { 0, 0, (LONG)RenderRect::Width(TheRenderManager->width), (LONG)RenderRect::Height(TheRenderManager->height) };
-	const RECT* viewport = !RenderRect::Active() ? nullptr :
-		(techniqueIndex == 7) ? &fullRect :
-		(techniqueIndex == 5 || techniqueIndex == 6 || techniqueIndex == 10) ? nullptr :
-		&halfRect;
-	const ExtUv uvMode = techniqueIndex == 10 ? ExtUv::ScreenQuad : ExtUv::TexelCentre;
-	// (RayGen: its three targets, RtTrace's own; RenderTarget is the first.)
-	IDirect3DSurface9* rayGenTargets[4] = { Rt.MarchSurface, Rt.DirSurface, Rt.RaySurface, Rt.MarchHitSurface };
-	IDirect3DSurface9* resolveTargets[2] = { RenderTarget, Rt.SpreadSurface };
-	const bool drawn = techniqueIndex == 8 ? ExtDrawTo(pass.Pipeline, rayGenTargets, 4, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
-		techniqueIndex == 9 ? ExtDrawTo(pass.Pipeline, resolveTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
-		ExtDrawTo(pass.Pipeline, &RenderTarget, 1, resources, resourceCount, &push, sizeof(push), viewport, uvMode);
+	static GpuTimer compositeTimer("  Reflections composite");
+	static GpuTimer blurXTimer("  Reflections blur X");
+	static GpuTimer temporalTimer("  Reflections temporal");
+	static GpuTimer blurYTimer("  Reflections blur Y");
+	static GpuTimer captureTimer("  Reflections capture");
+	static GpuTimer filterTimer("  Reflections filter");
+	static GpuTimer materialTimer("  Reflections material pass");
+	static GpuTimer rayGenTimer("  Reflections RT raygen");
+	static GpuTimer resolveTimer("  Reflections RT resolve");
+	static GpuTimer panoTimer("  Reflections sky pano");
+	GpuTimer* subTimers[11] = {
+		&compositeTimer, nullptr, &blurXTimer, &temporalTimer, &blurYTimer,
+		&captureTimer, &filterTimer, &materialTimer, &rayGenTimer, &resolveTimer, &panoTimer
+	};
+	GpuTimer* subTimer = subTimers[techniqueIndex];
+
+	auto runPass = [&]() -> bool {
+		if (techniqueIndex == 0)
+			return ExtFullScreen(Device, RenderTarget, RenderedSurface, SourceBuffer, pass.Pipeline, resources, resourceCount, &push, sizeof(push));
+		const RECT halfRect = { 0, 0, (LONG)RenderRect::Width(RtWidth()), (LONG)RenderRect::Height(RtHeight()) };
+		const RECT fullRect = { 0, 0, (LONG)RenderRect::Width(TheRenderManager->width), (LONG)RenderRect::Height(TheRenderManager->height) };
+		const RECT* viewport = !RenderRect::Active() ? nullptr :
+			(techniqueIndex == 7) ? &fullRect :
+			(techniqueIndex == 5 || techniqueIndex == 6 || techniqueIndex == 10) ? nullptr :
+			&halfRect;
+		const ExtUv uvMode = techniqueIndex == 10 ? ExtUv::ScreenQuad : ExtUv::TexelCentre;
+		// (RayGen: its three targets, RtTrace's own; RenderTarget is the first.)
+		IDirect3DSurface9* rayGenTargets[4] = { Rt.MarchSurface, Rt.DirSurface, Rt.RaySurface, Rt.MarchHitSurface };
+		IDirect3DSurface9* resolveTargets[2] = { RenderTarget, Rt.SpreadSurface };
+		const bool drawn = techniqueIndex == 8 ? ExtDrawTo(pass.Pipeline, rayGenTargets, 4, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
+			techniqueIndex == 9 ? ExtDrawTo(pass.Pipeline, resolveTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
+			ExtDrawTo(pass.Pipeline, &RenderTarget, 1, resources, resourceCount, &push, sizeof(push), viewport, uvMode);
+		return drawn;
+	};
+	if (techniqueIndex == 0) {
+		if (subTimer) { GpuProfileScope subGpu(*subTimer, Device); return runPass(); }
+		return runPass();
+	}
+	bool drawn = false;
+	if (subTimer) { GpuProfileScope subGpu(*subTimer, Device); drawn = runPass(); }
+	else drawn = runPass();
 	return drawn;
 }
 
