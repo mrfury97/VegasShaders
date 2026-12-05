@@ -3588,10 +3588,9 @@ void RenderReflCubePass(
 	sPendingShadowSkins.clear();
 	for (auto& b : sShadowIndBuckets) b.clear();
 
-	const bool checkCloth = ClothWind::S.On && ClothWind::S.CompiledIn;
-	const bool checkPlant = PlantWind::StaticsOn;
 	UInt32 claimedCount = 0u;
 	UInt32 fallbackCount = 0u;
+	UInt32 fbVt = 0u, fbSkin = 0u, fbNoPpl = 0u, fbTex = 0u, fbMesh = 0u, fbCap = 0u;
 
 	auto processPass = [&](RenderPass* pass, bool forceAlpha, bool expectSkinned) {
 		if (!pass || pass->GeometryList.empty()) return;
@@ -3608,6 +3607,7 @@ void RenderReflCubePass(
 			if (vt != kVtblTriShape && vt != kVtblTriStrips) {
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
+				fbVt++;
 				continue;
 			}
 			const NiGeometryData* gd = g->geomData;
@@ -3615,6 +3615,7 @@ void RenderReflCubePass(
 			if (dvt != kVtblTriShapeData && dvt != kVtblTriStripsData) {
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
+				fbVt++;
 				continue;
 			}
 
@@ -3623,6 +3624,7 @@ void RenderReflCubePass(
 			if (isSkinned != expectSkinned) {
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
+				fbSkin++;
 				continue;
 			}
 
@@ -3631,36 +3633,11 @@ void RenderReflCubePass(
 			if (shadeVt != kVtblPPLighting && shadeVt != 0x010B9910u) {
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
+				fbNoPpl++;
 				continue;
 			}
 			const BSShaderPPLightingProperty* pp = (const BSShaderPPLightingProperty*)shade;
 			NiSourceTexture* diffuseTex = pp->ppTextures[0] ? *pp->ppTextures[0] : nullptr;
-
-			bool windKeep = false;
-			if (checkCloth) {
-				if (!diffuseTex || !diffuseTex->ddsPath1) {
-					if (isSkinned) windKeep = true;
-				} else {
-					auto cw = ClothWind::ByTexture.find(diffuseTex);
-					if (cw == ClothWind::ByTexture.end() || cw->second.second || cw->second.first != diffuseTex->ddsPath1) {
-						windKeep = true;
-					} else if (isSkinned && ClothWind::S.AutoDetect) {
-						auto av = ClothWind::VerdictOfData.find(gd);
-						if (av == ClothWind::VerdictOfData.end() || !av->second.v || av->second.v->state == 2)
-							windKeep = true;
-					}
-				}
-			}
-			if (!windKeep && !isSkinned && checkPlant && diffuseTex && diffuseTex->ddsPath1) {
-				auto pw = PlantWind::ByTexture.find(diffuseTex);
-				if (pw == PlantWind::ByTexture.end() || pw->second.second || pw->second.first != diffuseTex->ddsPath1)
-					windKeep = true;
-			}
-			if (windKeep) {
-				sShadowKeepScratch.push_back(g);
-				fallbackCount++;
-				continue;
-			}
 
 			bool wantAlpha = false;
 			if (forceAlpha) {
@@ -3676,6 +3653,7 @@ void RenderReflCubePass(
 			if (diffuseTex && !RegisterSourceTexture(diffuseTex, diffSlot)) {
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
+				fbTex++;
 				continue;
 			}
 
@@ -3685,6 +3663,7 @@ void RenderReflCubePass(
 				if (glowTex && !RegisterSourceTexture(glowTex, glowSlot)) {
 					sShadowKeepScratch.push_back(g);
 					fallbackCount++;
+					fbTex++;
 					continue;
 				}
 			}
@@ -3697,12 +3676,14 @@ void RenderReflCubePass(
 				if (instBase + (UInt32)sShadowInstScratch.size() + 1u > kMaxShadowInstances) {
 					sShadowKeepScratch.push_back(g);
 					fallbackCount++;
+					fbCap++;
 					continue;
 				}
 				const CachedMesh* mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, sShadowBudgetMeshes, sShadowBudgetBytes);
 				if (!mesh) {
 					sShadowKeepScratch.push_back(g);
 					fallbackCount++;
+					fbMesh++;
 					continue;
 				}
 
@@ -3739,6 +3720,7 @@ void RenderReflCubePass(
 					if (instBase + (UInt32)sShadowInstScratch.size() + cs.partCount > kMaxShadowInstances) {
 						sShadowKeepScratch.push_back(g);
 						fallbackCount++;
+						fbCap++;
 						continue;
 					}
 					for (UInt32 i = 0; i < cs.partCount; i++) {
@@ -3761,6 +3743,7 @@ void RenderReflCubePass(
 					if (!skinPrep.unrenderable) {
 						sShadowKeepScratch.push_back(g);
 						fallbackCount++;
+						fbSkin++;
 					}
 					continue;
 				}
@@ -3768,6 +3751,7 @@ void RenderReflCubePass(
 					boneBase + (UInt32)(sShadowBoneScratch.size() / 12u) + skinPrep.totalBones > kMaxShadowBones) {
 					sShadowKeepScratch.push_back(g);
 					fallbackCount++;
+					fbCap++;
 					continue;
 				}
 				bool meshOk = true;
@@ -3779,6 +3763,7 @@ void RenderReflCubePass(
 				if (!meshOk) {
 					sShadowKeepScratch.push_back(g);
 					fallbackCount++;
+					fbMesh++;
 					continue;
 				}
 
@@ -3925,7 +3910,8 @@ void RenderReflCubePass(
 				static bool sLoggedReflActive = false;
 				if (!sLoggedReflActive) {
 					sLoggedReflActive = true;
-					Logger::Log("UNOFFICIAL GpuDrivenWorld: ReflCube pass active (claimed=%u fallback=%u cmds=%u)", claimedCount, fallbackCount, totalCmds);
+					Logger::Log("UNOFFICIAL GpuDrivenWorld: ReflCube pass active (claimed=%u fallback=%u cmds=%u | vt=%u skin=%u noPpl=%u tex=%u mesh=%u cap=%u)",
+						claimedCount, fallbackCount, totalCmds, fbVt, fbSkin, fbNoPpl, fbTex, fbMesh, fbCap);
 				}
 			}
 		} else {

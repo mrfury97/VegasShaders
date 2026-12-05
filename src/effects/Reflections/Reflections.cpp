@@ -435,8 +435,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0xAFB9B957u }, { "ReflectionsRTResolve", 0x7794EDD6u }, { "ReflectionsRayGen", 0xF1698C44u }, { "ReflectionsTemporal", 0xFF0AAFBAu },
-		{ "ReflectionsCapture", 0x88CF1A90u }, { "ReflectionsFilter", 0xAA13AFC6u },
+		{ "ReflectionsComposite", 0xAFB9B957u }, { "ReflectionsRTResolve", 0x7794EDD6u }, { "ReflectionsRayGen", 0xF1698C44u }, { "ReflectionsTemporal", 0xA1E9096Du },
+		{ "ReflectionsCapture", 0x88CF1A90u }, { "ReflectionsFilter", 0x596AF2BAu },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -1395,7 +1395,7 @@ void ReflectionsEffect::RenderSkyPano(IDirect3DDevice9* Device) {
 	panoSkyJumped = skyJump;
 	const bool reset = panoStepFrame == 0 || panoStepFrame + 1 != now || TheShaderManager->GameState.isCameraCut || skyJump;
 	panoStepFrame = now;
-	if (!reset && panoFrame != 0 && (now - panoFrame) < 3u) {
+	if (!reset && panoFrame != 0 && (now - panoFrame) < 6u) {
 		panoReady = true;
 		return;
 	}
@@ -1630,7 +1630,9 @@ void ReflectionsEffect::RenderCubeFilterFace(IDirect3DDevice9* Device, int face)
 	Cubes.CaptureLastSlot = Cubes.Capture[captureIndex];
 	Cubes.CaptureNewSlot = Cubes.Capture[captureIndex];
 	Cubes.EnvSlot = Cubes.Env;
-	for (UINT m = 0; m < cubeLevels; m++) {
+	if (Cubes.CaptureFace[captureIndex][face] && Cubes.EnvFace[0][face])
+		Device->StretchRect(Cubes.CaptureFace[captureIndex][face], nullptr, Cubes.EnvFace[0][face], nullptr, D3DTEXF_NONE);
+	for (UINT m = 1; m < cubeLevels; m++) {
 		IDirect3DSurface9* envFace = Cubes.EnvFace[m][face];
 		Constants.Cube = D3DXVECTOR4((float)face, (float)(cubeSize >> m), (float)m, 0.0f);
 		Device->SetRenderTarget(0, envFace);

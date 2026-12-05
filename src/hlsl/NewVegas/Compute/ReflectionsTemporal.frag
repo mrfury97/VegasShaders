@@ -8,13 +8,14 @@ void main() {
     vec2 uv = (vpos + 0.5) * LowTexel;
     vec4 current = textureLod(sampler2D(t_trace, POINT_S), uv, 0.0);
     if (any(isnan(current)) || any(isinf(current))) current = vec4(0.0);   // (UNOFFICIAL 2026-10-30: no non-finite value into the history)
-    if (current.a < 0.0) { o_color = current; return; }
+    if (current.a < 0.0 || SurfaceProbeOnly) { o_color = current; return; }
     vec2 pixelUV = uv - 0.5 * (LowTexel - cb.reciprocalResolution.xy);
     float depth = readDepthLod(pixelUV);
+    if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = current; return; }
     bool centerWeapon = WeaponAt(pixelUV);
     float roughness;
     float amount = Reflectivity(pixelUV, depth, ViewNormal(pixelUV), roughness);
-    if (amount <= 0.0 || SurfaceProbeOnly || roughness < 0.03 || (centerWeapon && (pc.pass & 4u) != 0u)) {
+    if (amount <= 0.0 || roughness < 0.03 || (centerWeapon && (pc.pass & 4u) != 0u)) {
         o_color = current;
         return;
     }

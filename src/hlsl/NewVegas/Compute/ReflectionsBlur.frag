@@ -17,11 +17,13 @@ void main() {
     vec2 axis = pc.pass == 0u ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     vec2 uv = (vpos + 0.5) * LowTexel;
     vec4 centre = Source(uv);
+    if (centre.a < 0.0 || SurfaceProbeOnly) { o_color = centre; return; }
     vec2 pixelUV = uv - 0.5 * (LowTexel - cb.reciprocalResolution.xy);
     float depth = readDepthLod(pixelUV);
+    if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = centre; return; }
     float roughness;
     float amount = Reflectivity(pixelUV, depth, ViewNormal(pixelUV), roughness);
-    if (amount <= 0.0 || centre.a < 0.0 || SurfaceProbeOnly) { o_color = centre; return; }
+    if (amount <= 0.0) { o_color = centre; return; }
 
     // Wider on rough ground, narrow on wet ground, so puddles stay sharp.
     // (2026-11-06) mirrors get no blur: below roughness 0.03 none, full from 0.15 (a mirror needs no denoising: its rays do not scatter;

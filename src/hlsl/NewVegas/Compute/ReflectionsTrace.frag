@@ -8,6 +8,7 @@ void main() {
     vec2 uv = (vpos + 0.5) * LowTexel;
     vec2 pixelUV = uv - 0.5 * (LowTexel - cb.reciprocalResolution.xy);   // a pixel centre in the block
     float depth = readDepthLod(pixelUV);
+    if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = vec4(0.0); return; }
     vec3 N = ViewNormal(pixelUV);
     float roughness;
     float amount = Reflectivity(pixelUV, depth, N, roughness);
@@ -51,6 +52,7 @@ void main() {
     // and refinement loops so grazing water rays skim smoothly across the lake plane to hit distant mountains, Hoover Dam, piers and houses.
     float marchLen = SurfaceWater ? max(RayLength, 32000.0) : RayLength;
     float marchSteps = SurfaceWater ? max(Steps, 36.0) : Steps;
+    if (dampOnly) marchSteps = min(marchSteps, 12.0);
     float jitter = mirrorPixel ? 0.5 : GradientNoise(vpos + vec2(11.0, 71.0));
     float lastT = 0.0;
     float lastZ = position.z;

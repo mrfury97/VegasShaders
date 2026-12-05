@@ -774,11 +774,11 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 	// the reflections' blur, what goes is a few texels.
 	const bool lean = refl->Settings.CubeLean;
 	reflForms.AlphaEnabled = true;
-	reflForms.Activators = true;
+	reflForms.Activators = !(lean && exterior);
 	reflForms.Actors = !lean;
 	reflForms.Apparatus = !lean;
 	reflForms.Books = !lean;
-	reflForms.Containers = true;
+	reflForms.Containers = !(lean && exterior);
 	reflForms.Doors = true;
 	reflForms.Furniture = true;
 	reflForms.Misc = !lean;
@@ -786,7 +786,7 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 	reflForms.Terrain = true;
 	reflForms.Trees = true;
 	reflForms.Lod = exterior;
-	reflForms.MinRadius = lean ? (exterior ? 48.0f : 24.0f) : (exterior ? 12.0f : 6.0f);
+	reflForms.MinRadius = lean ? (exterior ? 96.0f : 24.0f) : (exterior ? 12.0f : 6.0f);
 	reflForms.OrigMinRadius = reflForms.MinRadius;
 
 	NiAVObject* const playerBody = Player->GetNode();
@@ -854,8 +854,8 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 		};
 
 		if (exterior && Player->GetWorldSpace()) {
-			AccumChildren(BGSTerrainManager::GetRootLandLODNode(), &reflForms, true, true, &planes);
-			AccumChildren(BGSTerrainManager::GetRootObjectLODNode(), &reflForms, false, true, &planes);
+			if (f != 4) AccumChildren(BGSTerrainManager::GetRootLandLODNode(), &reflForms, true, true, &planes);
+			if (f != 4 && f != 5) AccumChildren(BGSTerrainManager::GetRootObjectLODNode(), &reflForms, false, true, &planes);
 			if (GridCellArray* grid = Tes->gridCellArray) {
 				const UInt32 cellCount = grid->size * grid->size;
 				for (UInt32 c = 0; c < cellCount; ++c) {
