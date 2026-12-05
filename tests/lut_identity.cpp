@@ -19,8 +19,8 @@
 #include <algorithm>
 #include <random>
 
-#include "../src/effects/LUTIdentity.h"
-#include "../src/effects/LUTFile.h"
+#include "../src/effects/LUT/LUTIdentity.h"
+#include "../src/effects/LUT/LUTFile.h"
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { std::printf("FAIL: "); std::printf(__VA_ARGS__); std::printf("\n"); failures++; } else { std::printf("PASS: "); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)

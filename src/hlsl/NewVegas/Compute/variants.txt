@@ -76,3 +76,4 @@ AmbientLightApply gi -DNVR_GI_APPLY
 # confidence (RtDenoiseConfidence.frag). RRMirrorMotion: DLSS RR's guide pass writing the virtual point's motion at flat path-traced mirrors.
 RtDenoiseTemporalRgb conf -DNVR_CONFIDENCE
 DlssRRGuides mirror -DNVR_RR_MIRROR_MOTION
+DeferredLamps fast -DDL_FAST_PATH
