@@ -187,19 +187,6 @@ float EvalMicroCavity(ivec2 px, vec3 N, vec3 Nw, float camDist, float strength, 
     return cav;
 }
 
-// Preserve exact linear luminance while softening gamma-authored chromaticity exaggeration.
-vec3 PbrV2SoftenColor(vec3 linCol, float chromaExp) {
-    const vec3 c = max(linCol, vec3(0.0));
-    const float cLum = luma(c);
-    if (cLum <= 1.0e-6) return c;
-    const vec3 soft = pow(c, vec3(chromaExp));
-    const float sLum = max(luma(soft), 1.0e-6);
-    return soft * (cLum / sLum);
-}
-
-vec3 PbrV2LampColor(vec3 linCol) { return PbrV2SoftenColor(linCol, 0.62); }
-vec3 PbrV2IntDirColor(vec3 linCol) { return PbrV2SoftenColor(linCol, 0.54); }
-
 void EvalIntShadowDetail(vec3 N, vec3 Nw, vec3 V, float camDist, float metal, vec3 gradedAlbedo, bool bumped, float pixelCav,
     out float sdMul, out vec3 sdAdd)
 {
@@ -262,14 +249,11 @@ float PbrV2MicroRough(float baseRough, float pixelCav, float albLum, float metal
     const float cavDelta = (pixelCav < 1.0)
         ? (1.0 - pixelCav) * 0.28
         : (hasSpecBit ? -min(pixelCav - 1.0, 0.55) * 0.18 : 0.0);
-    const float grimeDelta = (hasSpecBit && metal < 0.25)
-        ? (1.0 - smoothstep(0.015, 0.09, albLum)) * smoothstep(0.55, 0.85, baseRough) * 0.06 * (1.0 - metal)
-        : 0.0;
-    return clamp(baseRough + cavDelta + grimeDelta, 0.04, 1.0);
+    return clamp(baseRough + cavDelta, 0.04, 1.0);
 }
 
-void EvalIntIblAt(PbrV2Pixel p, vec3 N, vec3 Nw, vec3 V, float rough, float metal, float cavityAo, float reflKeep, float localSurfLum, out float indirectMul, out vec3 indirectAdd) {
-    if (metal <= 0.01 && rough >= 0.58 && p.clearcoat <= 0.0) {
+void EvalIntIblAt(PbrV2Pixel p, vec3 N, vec3 Nw, vec3 V, float rough, float metal, float cavityAo, float reflKeep, float localSurfLum, float albLum, out float indirectMul, out vec3 indirectAdd) {
+    if (metal <= 0.01 && rough >= 0.85 && p.clearcoat <= 0.0) {
         indirectMul = 1.0;
         indirectAdd = vec3(0.0);
         return;
@@ -278,7 +262,7 @@ void EvalIntIblAt(PbrV2Pixel p, vec3 N, vec3 Nw, vec3 V, float rough, float meta
     const float hemi = 0.62 + 0.38 * clamp(R.z * 0.5 + 0.5, 0.0, 1.0);
     const vec3 cellAmb = max(cb.pbrAmb.rgb, vec3(0.0));
     const vec3 dielEnv = cellAmb * hemi;
-    const vec3 dirColor = HasFlag(kFlagInteriorDirLight) ? PbrV2IntDirColor(LinColor(cb.intDirColor.rgb)) : vec3(0.0);
+    const vec3 dirColor = HasFlag(kFlagInteriorDirLight) ? LinColor(cb.intDirColor.rgb) : vec3(0.0);
     const float metalCubeW = smoothstep(0.35, 0.85, metal);
     const vec3 metalFallback = max(cellAmb * 1.05 + dirColor * 0.12, vec3(0.0005)) * hemi;
     const vec3 fallbackEnv = mix(dielEnv, metalFallback, metalCubeW);
@@ -305,15 +289,16 @@ void EvalIntIblAt(PbrV2Pixel p, vec3 N, vec3 Nw, vec3 V, float rough, float meta
     const float ao = clamp(mix(1.0, rawAo, min(aoScale, 1.5)), 0.15, 1.0);
     const vec3 envSpecIbl = PbrV2IblEnvSpec(p, rough);
     const float envLum = max(luma(envRad), 1.0e-5);
-    const float surfOcc = clamp(localSurfLum / max(envLum * 0.35, 1.0e-5), 0.0, 1.0);
+    const float localIrrLum = localSurfLum / clamp(albLum / 0.35, 0.12, 1.0);
+    const float surfOcc = clamp(mix(localIrrLum, localSurfLum, metalCubeW) / max(envLum * 0.35, 1.0e-5), 0.0, 1.0);
     const float cavOcc = smoothstep(0.50, 1.05, cavityAo);
     const float polishedMetal = smoothstep(0.36, 0.12, rough) * smoothstep(0.35, 0.75, metal);
     const float metalGloss = mix(smoothstep(0.72, 0.22, rough), 1.0, polishedMetal);
     const float metalOcc = mix(mix(0.28, 0.55, polishedMetal), 1.0, surfOcc) * mix(0.45, 1.0, cavOcc);
     const float metalScale = cb.pbrIbl.z * reflKeep * metalGloss * metalOcc;
-    const float dielGloss = smoothstep(0.58, 0.12, rough);
-    const float dielOcc = clamp(localSurfLum / max(envLum * 0.22, 1.0e-5), 0.0, 1.0);
-    const float dielScale = cb.pbrAmb.w * reflKeep * dielGloss * mix(0.22, 0.55, dielOcc) * mix(0.40, 1.0, cavOcc);
+    const float dielGloss = smoothstep(0.85, 0.18, rough);
+    const float dielOcc = clamp(localIrrLum / max(envLum * 0.35, 1.0e-5), 0.0, 1.0);
+    const float dielScale = cb.pbrAmb.w * reflKeep * dielGloss * mix(0.35, 0.85, dielOcc) * mix(0.45, 1.0, cavOcc);
     indirectMul = mix(1.0, clamp(1.0 - luma(envSpecIbl) * dielScale, 0.0, 1.0), 1.0 - metal);
     indirectAdd = PbrV2EvalIblSpec(p, N, Nw, V, rough, metal, ao, envRad, metalScale, dielScale, coatEnvRad, PbrHorizonOcc(reflect(-V, Nw), Nw));
 }
@@ -371,62 +356,24 @@ float EvalLampAtt(float att, bool shaped, float exponent) {
     return pow(max(abs(base), 0.0), exponent);
 }
 
-// Suppress broad milky GGX glare on rough/dark indoor surfaces (concrete ceilings, painted walls,
-// rusty/dusty vault floors) while preserving crisp focused highlights on metallic parts (doors, pipes,
-// bare steel ridges) and genuinely glossy surfaces.
-float IntDirectSpecKeep(float r, float metal, float NdotV, float NdotL, float NdotH, float albLum, float pixelCav, bool hasSpecBit) {
-    const float grazing = smoothstep(0.05, 0.45, NdotV) * smoothstep(0.05, 0.38, NdotL);
-    const float cavOcc = smoothstep(0.55, 1.05, pixelCav);
-    const float dielAlbOcc = mix(smoothstep(0.008, 0.09, albLum), 1.0, smoothstep(0.32, 0.14, r));
-    const float peakFocus = smoothstep(0.84, 0.985, NdotH);
-    const float smoothSurf = smoothstep(0.34, 0.14, r);
-    const float dielGloss = smoothstep(0.62, 0.18, r);
-    float dielKeep = dielGloss * mix(0.05, 1.0, grazing) * mix(peakFocus, 1.0, smoothSurf) * dielAlbOcc * mix(0.35, 1.0, cavOcc);
-    if (!hasSpecBit) dielKeep *= 0.15;
-    const float metalPeak = smoothstep(0.80, 0.975, NdotH);
-    const float metalSmooth = smoothstep(0.38, 0.16, r);
-    const float metalGloss = smoothstep(0.74, 0.26, r);
-    const float metalKeep = mix(metalGloss * mix(0.08, 1.0, grazing) * mix(metalPeak, 1.0, metalSmooth), 1.0, metalSmooth) * mix(0.45, 1.0, cavOcc);
-    return mix(dielKeep, metalKeep, smoothstep(0.15, 0.65, metal));
-}
-
-// Evaluate interior directional fill under PbrV2 without washing out matte non-SPECULAR floors/rugs.
+// Evaluate interior directional fill under PbrV2 with full Chan 2018 rough diffuse and physical GGX specular.
 vec3 EvalPbrV2IntDir(PbrV2Pixel v2px, bool hasSpecBit, float v2Rough, float metal, vec3 gradedAlbedo, float pixelCav, vec3 N, vec3 V, vec3 Lsun, vec3 intRad) {
     if (!hasSpecBit && metal < 0.05) {
-        return gradedAlbedo * ((1.0 - metal) * shades(N, Lsun)) * intRad;
+        return PbrDiffuseOnly(gradedAlbedo, metal, v2Rough, N, V, Lsun) * intRad;
     }
-#ifndef DL_FAST_PATH
-    if (v2px.clearcoat > 0.0) {
-        return PbrV2Light(v2px, N, V, Lsun, Lsun, 1.0) * intRad;
-    }
-#endif
-    const PbrLobes lobes = PbrDirectLobes(v2px.s, N, V, Lsun, Lsun, 1.0);
-    const vec3 Hdir = PbrNormalize(V + Lsun);
-    const float NdotH = max(dot(N, Hdir), 0.0);
-    const float specKeep = IntDirectSpecKeep(v2Rough, metal, max(dot(N, V), 0.0), max(dot(N, Lsun), 0.0), NdotH, luma(gradedAlbedo), pixelCav, hasSpecBit);
-    const vec3 lambertDiff = gradedAlbedo * ((1.0 - metal) * shades(N, Lsun));
-    const vec3 diff = mix(lambertDiff, lobes.diffuse, smoothstep(0.75, 0.30, v2Rough));
-    return (diff + lobes.specular * specKeep) * intRad;
+    return PbrV2Light(v2px, N, V, Lsun, Lsun, 1.0) * intRad;
 }
 
-// Evaluate interior point-lamp lighting under PbrV2 while damping broad rough-dielectric haze on dark indoor surfaces.
+// Evaluate interior point-lamp lighting under PbrV2 with full Chan 2018 rough diffuse and physical GGX specular.
 vec3 EvalPbrV2IntLamp(PbrV2Pixel v2px, bool hasSpecBit, float v2Rough, float metal, vec3 gradedAlbedo, float pixelCav, vec3 N, vec3 V, vec3 toLamp, float toLampLen, float bulbRadius, vec3 rad) {
-#ifndef DL_FAST_PATH
-    if (v2px.clearcoat > 0.0) {
+    if (hasSpecBit || metal >= 0.05) {
         return PbrV2Lamp(v2px, N, V, toLamp, toLampLen, bulbRadius) * rad;
     }
-#endif
     const vec3 L = toLamp * (1.0 / toLampLen);
     const vec3 Lspec = PbrSphereSpecDir(N, V, toLamp, bulbRadius);
     const float areaNorm = PbrAreaNorm(v2px.s.alpha, bulbRadius / toLampLen);
     const PbrLobes lobes = PbrDirectLobes(v2px.s, N, V, L, Lspec, areaNorm);
-    const vec3 Hspec = PbrNormalize(V + Lspec);
-    const float NdotH = max(dot(N, Hspec), 0.0);
-    const float NdotL = max(dot(N, L), 0.0);
-    const float specKeep = IntDirectSpecKeep(v2Rough, metal, max(dot(N, V), 0.0), NdotL, NdotH, luma(gradedAlbedo), pixelCav, hasSpecBit);
-    const vec3 lambertDiff = gradedAlbedo * ((1.0 - metal) * NdotL);
-    const vec3 diff = mix(lambertDiff, lobes.diffuse, smoothstep(0.75, 0.30, v2Rough));
-    return (diff + lobes.specular * specKeep) * rad;
+    return (lobes.diffuse + lobes.specular * 0.45) * rad;
 }
 
 vec3 PBRDiffuse(float metal, vec3 baseColor, vec3 N, vec3 L, vec3 radiance) {
@@ -1428,8 +1375,7 @@ void main() {
             : 1.0;
 
         const vec3 rawColor = texelFetch(t_lampTable, ivec2(lampIdx * 2 + 1, 0), 0).rgb;
-        const vec3 color = (pbrV2 && HasFlag(kFlagLinearLighting) && cb.linearLighting.x > 1.0)
-            ? PbrV2LampColor(rawColor) : rawColor;
+        const vec3 color = rawColor;
 
 #ifdef DL_FAST_PATH
         if (isDeferredSkin) {
@@ -1474,12 +1420,10 @@ void main() {
         } else {
             const float fAtt = EvalLampAtt(att, fp.shaped, fp.expObj);
             const vec3 rad = color * (linScaleLight * fAtt);
-            const vec3 Hlamp = PbrNormalize(V + L);
-            const float intLampSpecKeep = inIntScene ? IntDirectSpecKeep(rough, metal, max(dot(N, V), 0.0), max(dot(N, L), 0.0), max(dot(N, Hlamp), 0.0), luma(gradedAlbedo), pixelCav, hasSpecBit) : 1.0;
             const vec3 pbrTerm = pbrV2
                 ? (inIntScene ? EvalPbrV2IntLamp(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, toLamp, toLampLen, bulbRadius, rad)
                               : (PbrV2Lamp(v2px, N, V, toLamp, toLampLen, bulbRadius) * rad))
-                : PBRFull(metal, rough, gradedAlbedo, N, V, L, rad, diffKeep, true, 0.0, 0.0, dlSpecF0, intLampSpecKeep);
+                : PBRFull(metal, rough, gradedAlbedo, N, V, L, rad, diffKeep, true, 0.0, 0.0, dlSpecF0, 1.0);
             light += pbrTerm * (sh * geomHorizon * lampMicro);
         }
 #else
@@ -1531,8 +1475,6 @@ void main() {
         } else {
             const float fAtt = EvalLampAtt(att, fp.shaped, fp.expObj);
             const vec3 rad = color * (linScaleLight * fAtt);
-            const vec3 Hlamp = PbrNormalize(V + L);
-            const float intLampSpecKeep = inIntScene ? IntDirectSpecKeep(rough, metal, max(dot(N, V), 0.0), max(dot(N, L), 0.0), max(dot(N, Hlamp), 0.0), luma(gradedAlbedo), pixelCav, hasSpecBit) : 1.0;
             vec3 pbrTerm;
             if (pbrV2 && hasVmCoat) {
                 pbrTerm = PbrV2LightDualCoat(v2px, N, smoothN, V, L, PbrSphereSpecDir(N, V, toLamp, bulbRadius), PbrAreaNorm(v2px.s.alpha, bulbRadius / toLampLen), true) * rad;
@@ -1540,7 +1482,7 @@ void main() {
                 pbrTerm = pbrV2
                     ? (inIntScene ? EvalPbrV2IntLamp(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, toLamp, toLampLen, bulbRadius, rad)
                                   : (PbrV2Lamp(v2px, N, V, toLamp, toLampLen, bulbRadius) * rad))
-                    : PBRFull(metal, rough, gradedAlbedo, N, V, L, rad, diffKeep, true, clamp(cb.spare.x, 0.0, 1.0), clamp(cb.spare.y, 0.0, 1.0), dlSpecF0, intLampSpecKeep);
+                    : PBRFull(metal, rough, gradedAlbedo, N, V, L, rad, diffKeep, true, clamp(cb.spare.x, 0.0, 1.0), clamp(cb.spare.y, 0.0, 1.0), dlSpecF0, 1.0);
             }
             if (hasVmFlake && dot(vmFlakeN, L) > 0.0) {
                 const float fRad = bulbRadius * 1.4;
@@ -1561,8 +1503,7 @@ void main() {
         const bool sunLand = abs(model - 4.0) < 0.5;
         const vec3 Lsun = cb.intDirSun.xyz;
         const vec3 rawSunLin = LinColor(cb.intDirColor.rgb) * cb.intDirSun.w;
-        const vec3 sunLin = (pbrV2 && HasFlag(kFlagLinearLighting) && cb.linearLighting.x > 1.0)
-            ? PbrV2IntDirColor(rawSunLin) : rawSunLin;
+        const vec3 sunLin = rawSunLin;
         float sunVis, specF0;
         FDSunVisDecode(norm4.a, sunVis, specF0);
         sunVis = (sunLand && cb.intDirVis.x < 0.5) ? 1.0 : sunVis;
@@ -1603,8 +1544,7 @@ void main() {
         const bool sunLand = abs(model - 4.0) < 0.5;
         const vec3 Lsun = cb.intDirSun.xyz;
         const vec3 rawSunLin = LinColor(cb.intDirColor.rgb) * cb.intDirSun.w;
-        const vec3 sunLin = (pbrV2 && HasFlag(kFlagLinearLighting) && cb.linearLighting.x > 1.0)
-            ? PbrV2IntDirColor(rawSunLin) : rawSunLin;
+        const vec3 sunLin = rawSunLin;
         float sunVis, specF0;
         FDSunVisDecode(norm4.a, sunVis, specF0);
         sunVis = (sunLand && cb.intDirVis.x < 0.5) ? 1.0 : sunVis;
@@ -1669,7 +1609,7 @@ void main() {
     const float iblRough = isLand ? (rough < 0.0 ? 1.0 : rough) : v2Rough;
     const float iblMetal = isLand ? cb.dlLand.z : metal;
     const bool hasCoatIbl = pbrV2 && !isDeferredSkin && !isLand && v2px.clearcoat > 0.0;
-    const bool activeIntIbl = wantIntIbl && (iblMetal > 0.01 || iblRough < 0.58 || hasCoatIbl);
+    const bool activeIntIbl = wantIntIbl && (iblMetal > 0.01 || iblRough < 0.85 || hasCoatIbl);
     const bool activeIntIndirect = activeIntIbl || wantIntSd;
     const bool hasDirect = dot(light, vec3(1.0)) > 1.0e-9;
     if (!hasDirect && !activeIntIndirect) return;
@@ -1705,7 +1645,7 @@ void main() {
             }
             const float localSurfLum = luma(baseLinForIbl + max(light, vec3(0.0)));
             float iMul; vec3 iAdd;
-            EvalIntIblAt(v2px, N, smoothN, V, iblRough, iblMetal, pixelCav, reflKeep, localSurfLum, iMul, iAdd);
+            EvalIntIblAt(v2px, N, smoothN, V, iblRough, iblMetal, pixelCav, reflKeep, localSurfLum, luma(isLand ? albedo4.rgb : gradedAlbedo), iMul, iAdd);
             intIndirectMul *= iMul;
             intIndirectAdd += iAdd;
         }

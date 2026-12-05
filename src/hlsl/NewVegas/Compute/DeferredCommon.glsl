@@ -218,18 +218,6 @@ PbrV2Pixel PbrV2Setup(vec3 graded, float metal, float r, float dielF0, vec3 N, v
     p.metal = metal;
     p.clearcoat = (clearcoat > 0.001 && metal > 0.05) ? clearcoat : 0.0;
     p.s = PbrSetup(graded, ReflectivityF0Rough(mix(vec3(dielF0), p.metalCol, metal), r), metal, r, NdotV);
-    {
-        const float reflScale = clamp(1.0 + cb.pbrMath.y, 0.0, 2.0);
-        const float s1 = 1.0 - clamp(r, 0.0, 1.0);
-        const float f0Max = max(p.s.f0.x, max(p.s.f0.y, p.s.f0.z));
-        const float dielF90 = max(clamp(s1 * s1 * reflScale, 0.0, 1.0), f0Max);
-        const float metalF90 = mix(f0Max, p.s.f90, s1 * s1 * smoothstep(0.03, 0.25, f0Max));
-        p.s.f90 = mix(dielF90, metalF90, metal);
-        const vec3 dfg = PbrDfg(p.s.NdotV, r);
-        p.s.envSpec = (p.s.f0 * dfg.x + vec3(p.s.f90 * dfg.y)) * p.s.specScale;
-        const vec3 kD = max(vec3(1.0) - p.s.envSpec, vec3(0.0)) * (1.0 - metal);
-        p.s.diffuse = graded * kD * dfg.z;
-    }
     return p;
 }
 
@@ -368,16 +356,6 @@ PbrV2Pixel PbrV2SetupCoat(vec3 graded, float metal, float r, float dielF0, vec3 
         PbrV2Pixel p = PbrV2Setup(mix(graded, chamBase, 0.35), metal, r, dielF0, N, V, clearcoat, 0.0);
         p.metalCol = chamBase;
         p.s = PbrSetup(mix(graded, chamBase, 0.35), ReflectivityF0Rough(mix(vec3(dielF0), p.metalCol, metal), r), metal, r, NdotV);
-        const float reflScale = clamp(1.0 + cb.pbrMath.y, 0.0, 2.0);
-        const float s1 = 1.0 - clamp(r, 0.0, 1.0);
-        const float f0Max = max(p.s.f0.x, max(p.s.f0.y, p.s.f0.z));
-        const float dielF90 = max(clamp(s1 * s1 * reflScale, 0.0, 1.0), f0Max);
-        const float metalF90 = mix(f0Max, p.s.f90, s1 * s1 * smoothstep(0.03, 0.25, f0Max));
-        p.s.f90 = mix(dielF90, metalF90, metal);
-        const vec3 dfg = PbrDfg(p.s.NdotV, r);
-        p.s.envSpec = (p.s.f0 * dfg.x + vec3(p.s.f90 * dfg.y)) * p.s.specScale;
-        const vec3 kD = max(vec3(1.0) - p.s.envSpec, vec3(0.0)) * (1.0 - metal);
-        p.s.diffuse = mix(graded, chamBase, 0.35) * kD * dfg.z;
         if (clearcoat > 0.001) p.clearcoat = clearcoat;
         return p;
     }

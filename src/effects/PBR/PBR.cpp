@@ -364,7 +364,7 @@ void PBRShaders::UpdateConstants() {
 	IblEnvCube = (cube && reflections->Cubes.Env) ? static_cast<IDirect3DBaseTexture9*>(reflections->Cubes.Env) : nullptr;
 	const bool pbrV2Live = TheSettingManager->GetSettingI("Shaders.PBR.Main", "PbrV2") != 0;
 	Constants.SharpSky.w = pbrV2Live ? 1.0f : 0.0f;
-	LinearPreDecode::SoftenAmbientChroma = pbrV2Live && !TheShaderManager->GameState.isExterior;
+	LinearPreDecode::SoftenAmbientChroma = false;
 
 	// UNOFFICIAL foliage translucency (see UpdateSettings), live.
 	Constants.Translucency.x = FoliageSettings.Translucency;
@@ -462,9 +462,6 @@ void PBRShaders::UpdateConstants() {
 		powf((std::max)(cellAmb.y, 0.0f), ambG),
 		powf((std::max)(cellAmb.z, 0.0f), ambG)
 	};
-	if (pbrV2Live && !TheShaderManager->GameState.isExterior) {
-		LinearPreDecode::SoftenChromaPreserveLuma(ambLin, 0.56f);
-	}
 	IblAmbient = D3DXVECTOR4(
 		ambLin[0] * ambScale,
 		ambLin[1] * ambScale,

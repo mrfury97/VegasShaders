@@ -478,7 +478,8 @@ void main() {
         ? cb.data4.w * 0.75 * smoothstep(0.08, 0.45, effRough)
         : cb.data4.w * (1.0 - SurfaceMirror) * (1.0 - SurfaceWetShare) * worldMetalOcc;
     if (SpecOccOn && specOcc > 0.0) {
-        float surfaceLight = luma(linearize(color.rgb));
+        float albedoDiv = albedoKnown ? mix(clamp(luma(albedoSample.rgb) / 0.35, 0.12, 1.0), 1.0, smoothstep(0.25, 0.75, SurfaceMetal)) : 1.0;
+        float surfaceLight = luma(linearize(color.rgb)) / albedoDiv;
         float reflectedLight = max(luma(reflected) * cb.layoutData.z, 1.0e-6);
         float occlusion = mix(1.0, saturate(surfaceLight / reflectedLight), specOcc);
         if (abs(DebugView - 8.0) < 0.5) { o_color = vec4(saturate(surfaceLight * 8.0), saturate(reflectedLight * 8.0), occlusion, 1.0); return; }

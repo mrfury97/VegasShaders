@@ -270,10 +270,7 @@ float PbrV2MicroRough(float baseRough, float pixelCav, float albLum, float metal
     const float cavDelta = (pixelCav < 1.0)
         ? (1.0 - pixelCav) * 0.30
         : (hasSpecBit ? -min(pixelCav - 1.0, 0.45) * 0.12 : 0.0);
-    const float grimeDelta = (hasSpecBit && metal < 0.25)
-        ? (1.0 - smoothstep(0.025, 0.15, albLum)) * 0.14 * (1.0 - metal)
-        : 0.0;
-    return clamp(baseRough + cavDelta + grimeDelta, 0.04, 1.0);
+    return clamp(baseRough + cavDelta, 0.04, 1.0);
 }
 
 vec3 GetSunLightingModel(float specular, vec3 toSun, vec3 radiance, vec3 toEye, vec3 N, vec3 baseColor, float rawR, float roughScale, float metal, float specF0Diel, float specFade, float pixelCav) {
@@ -1540,7 +1537,7 @@ void main() {
             const float intPolished = smoothstep(0.55, 0.15, rV2) * smoothstep(0.25, 0.70, effMetal);
             const float intMetalGate = mix(smoothstep(0.75, 0.28, rV2), 1.0, intPolished);
             const float metalScaleIbl = cb.pbrIbl.z * reflKeep * (isExt ? 1.0 : intMetalGate);
-            const float dielScaleIbl = cb.pbrAmb.w * reflKeep * (isExt ? 1.0 : (smoothstep(0.45, 0.12, rV2) * 0.28));
+            const float dielScaleIbl = cb.pbrAmb.w * reflKeep * (isExt ? 1.0 : (smoothstep(0.85, 0.18, rV2) * 0.65));
             indirectMul *= mix(1.0, clamp(1.0 - luma(PbrV2IblEnvSpec(v2Ibl, rV2)) * dielScaleIbl, 0.0, 1.0), nonMetal);
             indirectAdd += PbrV2EvalIblSpec(v2Ibl, N, Nw, V, rV2, effMetal, ao, envRad, metalScaleIbl, dielScaleIbl, coatEnvRad, coatHor);
             if (hasVmFlake && !land && hasSpec) {
