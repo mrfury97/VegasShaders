@@ -274,6 +274,9 @@ void main() {
         float brightest = max(colour.r, max(colour.g, colour.b));
         colour *= min(1.0, mix(4.0, 1.5, saturate(effRough * 2.0)) / max(brightest, 1.0e-4));
         reflection = vec4(Tame(colour) * confidence, confidence);
+    } else if (SurfaceProbeOnly && DebugView < 0.5) {
+        vec2 rectMaxTap = max(cb.renderScale.xy - 0.5 * LowTexel, 0.5 * LowTexel);
+        reflection = textureLod(sampler2D(t_buffer, LINEAR_S), clamp(ruv, 0.5 * LowTexel, rectMaxTap), 0.0);
     } else {
         // Depth-aware bilinear upsample (clamped to active trace sub-rect so right/bottom RenderScale borders never read stale texels).
         vec2 position = ruv / LowTexel - 0.5;
@@ -396,7 +399,10 @@ void main() {
     // REFL_SPECOCC_ON: SpecularOcclusion (world floor attenuation + roughness-aware occlusion on shadowed weapons).
     // (2026-11-26 puddle mirror) water on the surface (SurfaceWetShare: wet film, puddles) is not occluded: its darkness is the water darkening the ground
     // (2026-11-27 upstream 1.1.5 merge: upstream's weapon term 0.75 x smoothstep(0.08, 0.45), our wet share on the world)
-    float specOcc = pixelWeapon ? cb.data4.w * 0.75 * smoothstep(0.08, 0.45, effRough) : cb.data4.w * (1.0 - SurfaceMirror) * (1.0 - SurfaceWetShare);
+    float worldMetalOcc = mix(1.0, 0.55 * smoothstep(0.10, 0.55, effRough), SurfaceMetal);
+    float specOcc = pixelWeapon
+        ? cb.data4.w * 0.75 * smoothstep(0.08, 0.45, effRough)
+        : cb.data4.w * (1.0 - SurfaceMirror) * (1.0 - SurfaceWetShare) * worldMetalOcc;
     if (SpecOccOn && specOcc > 0.0) {
         float surfaceLight = luma(linearize(color.rgb));
         float reflectedLight = max(luma(reflected) * cb.layoutData.z, 1.0e-6);
@@ -421,7 +427,7 @@ void main() {
         forwardEnvSpec = WetSkyReflectionLinear(worldR) * wetRefl * saturate(reflection.a);
     }
     lin = max(lin - forwardEnvSpec, vec3(0.0));
-    if (!pixelWeapon) lin = MirrorLampHighlight(ruv, lin, surfPos, N, depth, share, effRough);
+    if (!pixelWeapon && !SurfaceProbeOnly) lin = MirrorLampHighlight(ruv, lin, surfPos, N, depth, share, effRough);
     // 2. Energy-conserving additive indirect reflection: metals keep 100% of lin (preserving direct sun & lamp GGX highlights);
     //    dielectrics attenuate only the diffuse body up to diffuseCeiling while keeping direct specular highlights un-dimmed.
     float reflectAdd = AddOn ? clamp(cb.data4.z, 0.0, 1.0) : 0.0;

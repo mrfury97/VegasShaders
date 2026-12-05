@@ -266,6 +266,11 @@ float PbrV2MicroRough(float baseRough, float pixelCav, float albLum, float metal
 }
 
 void EvalIntIblAt(PbrV2Pixel p, vec3 N, vec3 Nw, vec3 V, float rough, float metal, float cavityAo, float reflKeep, float localSurfLum, out float indirectMul, out vec3 indirectAdd) {
+    if (metal <= 0.01 && rough >= 0.58 && p.clearcoat <= 0.0) {
+        indirectMul = 1.0;
+        indirectAdd = vec3(0.0);
+        return;
+    }
     const vec3 R = PbrV2DominantDir(N, V, rough);
     const float hemi = 0.62 + 0.38 * clamp(R.z * 0.5 + 0.5, 0.0, 1.0);
     const vec3 cellAmb = max(cb.pbrAmb.rgb, vec3(0.0));
@@ -1097,7 +1102,7 @@ void main() {
         (abs(baseModel - 4.0) > 0.5 || cb.dlLand.y > 0.5) &&
         abs(baseModel - 8.0) > 0.5 && abs(baseModel - 9.0) > 0.5 && abs(baseModel - 10.0) > 0.5;
     const bool wantIntIbl = intPbrV2 && intSurfaceOk;
-    const bool wantIntSd = (cb.spare.z > 0.001 || cb.spare.w > 0.001) && intSurfaceOk &&
+    const bool wantIntSd = (cb.spare.z > 0.001) && intSurfaceOk &&
         abs(baseModel - 5.0) > 0.5 && abs(baseModel - 7.0) > 0.5 && abs(mat4v.g) <= 1.001;
     const bool wantIntIndirect = wantIntIbl || wantIntSd;
     if (!wantLamps && !wantIntDir && !wantIntIndirect) return;
@@ -1168,7 +1173,7 @@ void main() {
         (abs(baseModel - 4.0) > 0.5 || cb.dlLand.y > 0.5) &&
         abs(baseModel - 8.0) > 0.5 && abs(baseModel - 9.0) > 0.5 && abs(baseModel - 10.0) > 0.5;
     const bool wantIntIbl = intPbrV2 && intSurfaceOk;
-    const bool wantIntSd = (cb.spare.z > 0.001 || cb.spare.w > 0.001) && intSurfaceOk &&
+    const bool wantIntSd = (cb.spare.z > 0.001) && intSurfaceOk &&
         abs(baseModel - 5.0) > 0.5 && abs(baseModel - 7.0) > 0.5 && abs(mat4v.g) <= 1.001;
     const bool wantIntIndirect = wantIntIbl || wantIntSd;
     if (!wantLamps && !wantIntDir && !wantIntIndirect) return;
@@ -1318,15 +1323,7 @@ void main() {
 #endif
 
     const float objModel = FDModel(mat4v.r);
-    const float aoScale = max(cb.pbrData.x, 0.0);
-    const float cavStrength = cb.spare.w * aoScale;
-    float pixelCav = 1.0;
-    if (wantIntSd && cavStrength > 0.001) {
-        const float cavDistFade = 1.0 - smoothstep(1400.0, 3800.0, norm4.b);
-        if (cavDistFade > 0.001) {
-            pixelCav = EvalMicroCavity(px, N, smoothN, norm4.b, cavStrength, cavDistFade);
-        }
-    }
+    const float pixelCav = 1.0;
 
     // PBR v2: the pixel's surface once, for every lamp. A lamp's bulb has a size ([Shaders.PointShadows] lamp size, the one
     // its soft shadows use; 5 units, about 7 cm, when that is off), so its highlight is a small disc, not a point.
