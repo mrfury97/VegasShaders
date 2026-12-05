@@ -71,10 +71,12 @@ namespace DeferredSkin {
 		return LightFreeRecords::WantedAtStartup() &&
 			(LightFreeRecords::Eligible(name, tmpl) || (WantedAtStartup() && Eligible(name, tmpl)));
 	}
+	// Under DeferredRenderer 2, opaque wetness runs in DeferredWetness; keeping wetness on in the forward fallback
+	// pushed SLS2023/2024/2026/2027/2034/2036 over ps_3_0's 32 temp registers (X4505), stripping cloud shadows first.
 	inline const D3DXMACRO* LeanFallbackOverrides() {
 		static const D3DXMACRO overrides[] = {
 			{ "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" },
-			{ "PUDDLES_LEAN", "1" }, { "PUDDLES_NOMAP", "1" }, { NULL, NULL }
+			{ "WETNESS_OFF", "1" }, { NULL, NULL }
 		};
 		return overrides;
 	}

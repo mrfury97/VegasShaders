@@ -100,27 +100,18 @@ namespace DeferredTransparents {
 		static D3DXMACRO overrides[14] = {};
 		int n = 0;
 		for (const D3DXMACRO* o = interiorOverrides; o && o->Name && n < 12; o++) overrides[n++] = *o;
-		// (2026-11-16) outdoors: the same from the default record's overrides (none: the sun and its shadows kept)
+		// (2026-11-16) outdoors: the same from the default record's overrides, keeping the sun and cloud shadows while skipping
+		// wetness and contact hardening so SLS2034 outdoor Forward+ glass fits under ps_3_0's 32 temp registers (transparent glass carries no puddles).
 		if (!RecordsExterior.count(shader)) {
 			ShaderRecordPixel* outdoor = nullptr;
 			for (int level = 4; level <= 5 && !outdoor; level++) {
-				static D3DXMACRO o[2] = {};
+				static D3DXMACRO o[4] = {};
 				o[0] = { "LAMPS_DEFERRED", level == 4 ? "4" : "5" };
-				o[1] = { NULL, NULL };
+				o[1] = { "WETNESS_OFF", "1" };
+				o[2] = { "CONTACT_HARDENING", "0" };
+				o[3] = { NULL, NULL };
 				ShaderTemplate copy = tmpl;
 				outdoor = (ShaderRecordPixel*)ShaderRecord::LoadShader(name, NULL, copy, level == 4 ? "Deferred\\GlassExterior\\" : "Deferred\\GlassExteriorUnshadowed\\", o);
-			}
-			if (!outdoor && TheSettingManager->GetSettingI("Shaders.WetnessEffects.Status", "Enabled")) {
-				for (int level = 4; level <= 5 && !outdoor; level++) {
-					static D3DXMACRO oDry[3] = {};
-					oDry[0] = { "LAMPS_DEFERRED", level == 4 ? "4" : "5" };
-					oDry[1] = { "WETNESS_OFF", "1" };
-					oDry[2] = { NULL, NULL };
-					ShaderTemplate copy = tmpl;
-					outdoor = (ShaderRecordPixel*)ShaderRecord::LoadShader(name, NULL, copy, level == 4 ? "Deferred\\GlassExterior\\Dry\\" : "Deferred\\GlassExteriorUnshadowed\\Dry\\", oDry);
-				}
-				if (outdoor)
-					Logger::Log("UNOFFICIAL Wetness Effects: DEFERRED TRANSPARENTS outdoor record %s did not fit with the water layer: made without it (WETNESS_OFF), dry.", name);
 			}
 			if (outdoor) {
 				RecordsExterior[shader] = outdoor;
