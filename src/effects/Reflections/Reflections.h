@@ -158,6 +158,8 @@ public:
 	struct CubesStruct {
 		IDirect3DCubeTexture9*	Capture[2] = { nullptr, nullptr };
 		IDirect3DSurface9*		CaptureFace[2][6] = {};
+		IDirect3DCubeTexture9*	CaptureDepth[2] = { nullptr, nullptr };
+		IDirect3DSurface9*		CaptureDepthFace[2][6] = {};
 		IDirect3DCubeTexture9*	Env = nullptr;
 		IDirect3DSurface9*		EnvFace[MaxCubeLevels][6] = {};
 		IDirect3DCubeTexture9*	World = nullptr;
@@ -327,6 +329,8 @@ private:
 	bool		cubeFilterPending = false;	// true while faces cubeFilterFace..5 still need filtering from Cubes.Capture[captureIndex]
 	D3DXVECTOR3	cubeCamPos = D3DXVECTOR3(0.0f, 0.0f, 0.0f);	// the camera's world position at the last cube update (jump test, distance moved)
 	D3DXVECTOR3	cubeCamFwd = D3DXVECTOR3(0.0f, 1.0f, 0.0f);
+	D3DXVECTOR3	cubeCaptureFacePos[6] = {};				// camera world position each capture face was last drawn from (parallax reprojection)
+	bool		cubeCaptureFaceValid[6] = {};
 	int			cubeLastSkyFallback = -1;	// (2026-12-03) flush the capture cube immediately when SkyFallback is toggled live
 	bool		cubeWorldPending = false;	// (2026-11-28) the capture restarted before the world cube was complete: it fills the unseen directions once it is
 	UINT		cubeWorldPendingFrame = 0;	// the frame of that restart (given up after 120 frames: a world cube that comes much later does not wipe the capture)

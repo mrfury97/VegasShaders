@@ -435,8 +435,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0xDBC736BBu }, { "ReflectionsRTResolve", 0x7794EDD6u }, { "ReflectionsRayGen", 0xF1698C44u }, { "ReflectionsTemporal", 0xA1E9096Du },
-		{ "ReflectionsCapture", 0x88CF1A90u }, { "ReflectionsFilter", 0x596AF2BAu },
+		{ "ReflectionsComposite", 0x96211A34u }, { "ReflectionsRTResolve", 0xF6012979u }, { "ReflectionsRayGen", 0x5CBF4C0Fu }, { "ReflectionsTemporal", 0x2322D056u },
+		{ "ReflectionsCapture", 0x252EB0B1u }, { "ReflectionsFilter", 0x8E5E95DDu },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -753,6 +753,22 @@ void ReflectionsEffect::RegisterTextures() {
 	for (int c = 0; c < 2 && ok; c++) {
 		ok = SUCCEEDED(device->CreateCubeTexture(cubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.Capture[c], NULL));
 		for (int f = 0; f < 6 && ok; f++) ok = SUCCEEDED(Cubes.Capture[c]->GetCubeMapSurface((D3DCUBEMAP_FACES)f, 0, &Cubes.CaptureFace[c][f]));
+	}
+	if (ok) {
+		bool depthOk = true;
+		for (int c = 0; c < 2 && depthOk; c++) {
+			depthOk = SUCCEEDED(device->CreateCubeTexture(cubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R16F, D3DPOOL_DEFAULT, &Cubes.CaptureDepth[c], NULL)) ||
+				SUCCEEDED(device->CreateCubeTexture(cubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.CaptureDepth[c], NULL));
+			for (int f = 0; f < 6 && depthOk; f++)
+				depthOk = SUCCEEDED(Cubes.CaptureDepth[c]->GetCubeMapSurface((D3DCUBEMAP_FACES)f, 0, &Cubes.CaptureDepthFace[c][f]));
+		}
+		if (!depthOk) {
+			for (int c = 0; c < 2; c++) {
+				for (int f = 0; f < 6; f++) if (Cubes.CaptureDepthFace[c][f]) { Cubes.CaptureDepthFace[c][f]->Release(); Cubes.CaptureDepthFace[c][f] = nullptr; }
+				if (Cubes.CaptureDepth[c]) { Cubes.CaptureDepth[c]->Release(); Cubes.CaptureDepth[c] = nullptr; }
+			}
+			Logger::Log("UNOFFICIAL Reflections: capture depth cubemap could not be created; rolling capture runs without parallax reprojection.");
+		}
 	}
 	if (ok) ok = SUCCEEDED(device->CreateCubeTexture(cubeSize, cubeLevels, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.Env, NULL));
 	for (UINT m = 0; m < cubeLevels && ok; m++)
@@ -1458,8 +1474,8 @@ bool ReflectionsEffect::WorldCubeFaceStale(int face, const D3DXVECTOR3& pos, con
 	if (dx * dx + dy * dy + dz * dz > faceMove * faceMove) return true;
 	if (faceRefresh > 0.0f && tick - f.tick > (DWORD)(faceRefresh * 1000.0f)) return true;
 	if (D3DXVec3Dot(&now.sunDir, &f.light.sunDir) < 0.99939f) return true;	// cos 2 degrees
-	auto changed = [](float a, float b, float share) { return fabsf(a - b) > share * (std::max)(a, b) + 0.002f; };
-	for (int i = 0; i < 4; i++) if (changed(now.lum[i], f.light.lum[i], 0.08f)) return true;
+	auto changed = [](float a, float b, float share) { return fabsf(a - b) > share * (std::max)(a, b) + 0.008f; };
+	for (int i = 0; i < 4; i++) if (changed(now.lum[i], f.light.lum[i], 0.10f)) return true;
 	if (changed(now.lampLum, f.light.lampLum, 0.15f) || (now.lampSet != f.light.lampSet && (now.lampLum > 0.15f || f.light.lampLum > 0.15f) && (face < 4 || changed(now.lampLum, f.light.lampLum, 0.05f)))) return true;
 	return false;
 }
@@ -1651,6 +1667,10 @@ void ReflectionsEffect::RenderCubeCaptureAndFilterFace(IDirect3DDevice9* Device,
 	Render(Device, Cubes.CaptureFace[write][face], Cubes.CaptureFace[write][face], 5, false, nullptr);
 	ClearPassTextures();
 	Device->StretchRect(Cubes.CaptureFace[write][face], nullptr, Cubes.CaptureFace[captureIndex][face], nullptr, D3DTEXF_NONE);
+	if (Cubes.CaptureDepthFace[write][face] && Cubes.CaptureDepthFace[captureIndex][face])
+		Device->StretchRect(Cubes.CaptureDepthFace[write][face], nullptr, Cubes.CaptureDepthFace[captureIndex][face], nullptr, D3DTEXF_NONE);
+	cubeCaptureFacePos[face] = D3DXVECTOR3(TheRenderManager->CameraPosition.x, TheRenderManager->CameraPosition.y, TheRenderManager->CameraPosition.z);
+	cubeCaptureFaceValid[face] = true;
 	RenderCubeFilterFace(Device, face);
 }
 
@@ -1658,6 +1678,9 @@ void ReflectionsEffect::RenderCubeCaptureAndFilterFace(IDirect3DDevice9* Device,
 // image; then every face of every mip of the reflection cube from the new capture. The techniques
 // unbind the cube they write (Texture[n] = NoTexture), so a cube is never read and written in the same pass.
 void ReflectionsEffect::RenderCube(IDirect3DDevice9* Device, bool reset, float movedDecay, bool filterAll) {
+	if (reset) {
+		for (int f = 0; f < 6; f++) cubeCaptureFaceValid[f] = false;
+	}
 	const int write = captureIndex ^ 1;
 	Cubes.CaptureLastSlot = Cubes.Capture[captureIndex];
 	Cubes.CaptureNewSlot = Cubes.Capture[write];
@@ -1676,6 +1699,11 @@ void ReflectionsEffect::RenderCube(IDirect3DDevice9* Device, bool reset, float m
 	}
 	ClearPassTextures();
 	captureIndex = write;
+	const D3DXVECTOR3 capPos(TheRenderManager->CameraPosition.x, TheRenderManager->CameraPosition.y, TheRenderManager->CameraPosition.z);
+	for (int f = 0; f < 6; f++) {
+		cubeCaptureFacePos[f] = capPos;
+		cubeCaptureFaceValid[f] = true;
+	}
 	if (filterAll) {
 		for (int f = 0; f < 6; f++)
 			RenderCubeFilterFace(Device, f);
@@ -1713,6 +1741,8 @@ namespace {
 		D3DXVECTOR4	skySh[9];			// TESR_SkyIrradianceObjects[0..8]
 		D3DXVECTOR4	skyLowColor, sunPosition, skyData, sunAmount, sunDiskColor, sunsetColor;	// SkylightingMode 1 WetSkyReflection
 		D3DXVECTOR4	refl2;				// UNOFFICIAL 2026-11-30 unified reflections step 2: x BumpStrength, y WetWalls, z ProbeStrength * reflectivity, w TraceAllSurfaces
+		D3DXVECTOR4	worldCubeDelta;		// xyz = camNow - worldCubeFace[face].pos, w = WorldCubeReady()
+		D3DXVECTOR4	captureDelta;		// xyz = camNow - cubeCaptureFacePos[face], w = CaptureDepth ready
 	};
 	ReflUniforms ReflUploaded;	// what the uniform buffer holds (one effect instance)
 	struct ReflPush { D3DXVECTOR4 cube; UInt32 linearIndex, pointIndex, mipIndex, pass; };
@@ -1757,6 +1787,7 @@ namespace {
 	// holds (Capture includes it); moved to the first free pair, binding 32 / slot 31, also in ReflectionsCapture.frag. Upstream's
 	// technique-0 albedo / COLOR3 pushes stay dropped: bindings 30 / 31 above carry them.)
 	const UINT ReflWorldCubeSlot = 31;	// 2026-11-24 TESR_ReflectionsWorldCube (set 1, binding 32, ReflectionsCapture.frag)
+	const UINT ReflCaptureDepthSlot = 32;	// t_captureDepth (set 1, binding 33, ReflectionsCapture.frag)
 	const NVR_EXT_BINDING_DESC ReflRtUniformBinding = { 2, 1, NVR_EXT_BIND_UNIFORM_BUFFER, RtUniformSlot, NVR_EXT_VIEW_2D, FALSE, 0 };
 	struct ReflRtUniforms { D3DXVECTOR4 rt, rt2, sunDir, sunColor, rt3, rt4, lamps[24], rt5, sunAmbient; };	// ReflectionsRT.glsl RtConstants (std140)
 	ReflRtUniforms RtUploaded;
@@ -1817,10 +1848,12 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true);
 		}
 		else if (techniqueIndex == 5) {
-			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 1];
+			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 2];
 			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
 			bindings[_countof(ReflBindings)] = { 1, 32, NVR_EXT_BIND_SAMPLED_IMAGE, ReflWorldCubeSlot, NVR_EXT_VIEW_CUBE, FALSE, 0 };
-			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true);
+			bindings[_countof(ReflBindings) + 1] = { 1, 33, NVR_EXT_BIND_SAMPLED_IMAGE, ReflCaptureDepthSlot, NVR_EXT_VIEW_CUBE, FALSE, 0 };
+			const UINT captureTargets = (Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1]) ? 2u : 1u;
+			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true, captureTargets);
 		}
 		else if (techniqueIndex == 0) {
 			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 2];
@@ -2050,6 +2083,15 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	if (const D3DXVECTOR4* p = Registered("TESR_SunAmount")) uniforms.sunAmount = *p;
 	if (const D3DXVECTOR4* p = Registered("TESR_SunDiskColor")) uniforms.sunDiskColor = *p;
 	if (const D3DXVECTOR4* p = Registered("TESR_SunsetColor")) uniforms.sunsetColor = *p;
+	if (techniqueIndex == 5) {
+		const int faceIdx = std::clamp((int)(Constants.Cube.x + 0.5f), 0, 5);
+		const bool wcReady = WorldCubeReady();
+		const D3DXVECTOR3 wcPos = worldCubeFace[faceIdx].pos;
+		uniforms.worldCubeDelta = D3DXVECTOR4(cameraPosition->x - wcPos.x, cameraPosition->y - wcPos.y, cameraPosition->z - wcPos.z, wcReady ? 1.0f : 0.0f);
+		const bool cdReady = cubeCaptureFaceValid[faceIdx] && Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1];
+		const D3DXVECTOR3 ccPos = cubeCaptureFacePos[faceIdx];
+		uniforms.captureDelta = D3DXVECTOR4(cameraPosition->x - ccPos.x, cameraPosition->y - ccPos.y, cameraPosition->z - ccPos.z, cdReady ? 1.0f : 0.0f);
+	}
 	ID3D9NvrExtBuffer* buffer = extUniforms.Buffer;
 	if (!buffer || memcmp(&uniforms, &ReflUploaded, sizeof(uniforms))) {
 		buffer = ExtUniforms(extUniforms, &uniforms, sizeof(uniforms));
@@ -2098,6 +2140,9 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	if (techniqueIndex == 5) {
 		resources[resourceCount].Slot = ReflWorldCubeSlot; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
 		resources[resourceCount].pResource = Cubes.World ? (IUnknown*)Cubes.World : (IUnknown*)Cubes.Capture[captureIndex];
+		resourceCount++;
+		resources[resourceCount].Slot = ReflCaptureDepthSlot; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
+		resources[resourceCount].pResource = (Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1]) ? (IUnknown*)Cubes.CaptureDepth[captureIndex] : (IUnknown*)Cubes.Capture[captureIndex];
 		resourceCount++;
 	}
 	if (rtPass) {
@@ -2187,8 +2232,13 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		// (RayGen: its three targets, RtTrace's own; RenderTarget is the first.)
 		IDirect3DSurface9* rayGenTargets[4] = { Rt.MarchSurface, Rt.DirSurface, Rt.RaySurface, Rt.MarchHitSurface };
 		IDirect3DSurface9* resolveTargets[2] = { RenderTarget, Rt.SpreadSurface };
+		const int captureFace = std::clamp((int)(Constants.Cube.x + 0.5f), 0, 5);
+		IDirect3DSurface9* captureDepthTarget = Cubes.CaptureDepthFace[captureIndex ^ 1][captureFace];
+		IDirect3DSurface9* captureTargets[2] = { RenderTarget, captureDepthTarget };
 		const bool drawn = techniqueIndex == 8 ? ExtDrawTo(pass.Pipeline, rayGenTargets, 4, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
 			techniqueIndex == 9 ? ExtDrawTo(pass.Pipeline, resolveTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
+			(techniqueIndex == 5 && Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1] && captureDepthTarget) ?
+				ExtDrawTo(pass.Pipeline, captureTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
 			ExtDrawTo(pass.Pipeline, &RenderTarget, 1, resources, resourceCount, &push, sizeof(push), viewport, uvMode);
 		return drawn;
 	};

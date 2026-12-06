@@ -3567,7 +3567,8 @@ void RenderReflCubePass(
 	RenderPass* alphaPass,
 	RenderPass* skinnedPass,
 	bool twoSided,
-	bool skinnedAlphaTest) {
+	bool skinnedAlphaTest,
+	bool leanMode) {
 	if (!sWanted || !dev || !TheRenderManager || !psConsts) return;
 	if ((!opaquePass || opaquePass->GeometryList.empty()) &&
 		(!alphaPass || alphaPass->GeometryList.empty()) &&
@@ -3602,6 +3603,9 @@ void RenderReflCubePass(
 	UInt32 claimedCount = 0u;
 	UInt32 fallbackCount = 0u;
 	UInt32 fbVt = 0u, fbSkin = 0u, fbNoPpl = 0u, fbTex = 0u, fbMesh = 0u, fbCap = 0u;
+	UInt32 reflBudgetMeshes = 0u;
+	UInt32 reflBudgetBytes = 0u;
+	const float vpHalfW = (float)vp.Width * 0.5f;
 
 	auto processPass = [&](RenderPass* pass, bool forceAlpha, bool expectSkinned) {
 		if (!pass || pass->GeometryList.empty()) return;
@@ -3614,37 +3618,49 @@ void RenderReflCubePass(
 		}
 
 		for (NiGeometry* g : sShadowPopScratch) {
-			const UInt32 vt = *(const UInt32*)g;
-			if (vt != kVtblTriShape && vt != kVtblTriStrips) {
+			const BSShaderProperty* preShade = (const BSShaderProperty*)g->propertyState.m_spShadeProperty;
+			const bool isLandscape = preShade && (preShade->ulFlags[0] & BSShaderProperty::Landscape) != 0u;
+			const NiBound* gb = g->GetWorldBound();
+			float distSq = 0.0f;
+			bool hasDist = false;
+			if (leanMode && !isLandscape && gb && gb->Radius > 0.0f) {
+				const float dx = gb->Center.x - (float)cam[0];
+				const float dy = gb->Center.y - (float)cam[1];
+				const float dz = gb->Center.z - (float)cam[2];
+				distSq = dx * dx + dy * dy + dz * dz;
+				hasDist = distSq > 128.0f * 128.0f;
+				if (hasDist && gb->Radius * vpHalfW < 2.0f * sqrtf(distSq)) continue;
+			}
+			auto pushFallback = [&](UInt32& reasonCount) {
+				if (leanMode && !isLandscape && hasDist && gb->Radius * vpHalfW < 4.5f * sqrtf(distSq)) return;
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
-				fbVt++;
+				reasonCount++;
+			};
+
+			const UInt32 vt = *(const UInt32*)g;
+			if (vt != kVtblTriShape && vt != kVtblTriStrips) {
+				pushFallback(fbVt);
 				continue;
 			}
 			const NiGeometryData* gd = g->geomData;
 			const UInt32 dvt = gd ? *(const UInt32*)gd : 0u;
 			if (dvt != kVtblTriShapeData && dvt != kVtblTriStripsData) {
-				sShadowKeepScratch.push_back(g);
-				fallbackCount++;
-				fbVt++;
+				pushFallback(fbVt);
 				continue;
 			}
 
 			NiSkinInstance* skin = g->skinInstance;
 			const bool isSkinned = (skin != nullptr);
 			if (isSkinned != expectSkinned) {
-				sShadowKeepScratch.push_back(g);
-				fallbackCount++;
-				fbSkin++;
+				pushFallback(fbSkin);
 				continue;
 			}
 
-			const BSShaderProperty* shade = (const BSShaderProperty*)g->propertyState.m_spShadeProperty;
+			const BSShaderProperty* shade = preShade;
 			const UInt32 shadeVt = shade ? *(const UInt32*)shade : 0u;
 			if (shadeVt != kVtblPPLighting && shadeVt != 0x010B9910u) {
-				sShadowKeepScratch.push_back(g);
-				fallbackCount++;
-				fbNoPpl++;
+				pushFallback(fbNoPpl);
 				continue;
 			}
 			const BSShaderPPLightingProperty* pp = (const BSShaderPPLightingProperty*)shade;
@@ -3662,9 +3678,7 @@ void RenderReflCubePass(
 
 			UINT diffSlot = 0u;
 			if (diffuseTex && !RegisterSourceTexture(diffuseTex, diffSlot)) {
-				sShadowKeepScratch.push_back(g);
-				fallbackCount++;
-				fbTex++;
+				pushFallback(fbTex);
 				continue;
 			}
 
@@ -3672,9 +3686,7 @@ void RenderReflCubePass(
 			if ((shade->ulFlags[0] & (BSShaderProperty::Hair | BSShaderProperty::FaceGen)) == 0u && shade->uiShaderIndex != 0xEu) {
 				NiSourceTexture* glowTex = pp->ppTextures[2] ? *pp->ppTextures[2] : nullptr;
 				if (glowTex && !RegisterSourceTexture(glowTex, glowSlot)) {
-					sShadowKeepScratch.push_back(g);
-					fallbackCount++;
-					fbTex++;
+					pushFallback(fbTex);
 					continue;
 				}
 			}
@@ -3685,16 +3697,12 @@ void RenderReflCubePass(
 
 			if (!isSkinned) {
 				if (instBase + (UInt32)sShadowInstScratch.size() + 1u > kMaxShadowInstances) {
-					sShadowKeepScratch.push_back(g);
-					fallbackCount++;
-					fbCap++;
+					pushFallback(fbCap);
 					continue;
 				}
-				const CachedMesh* mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, sShadowBudgetMeshes, sShadowBudgetBytes);
+				const CachedMesh* mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, reflBudgetMeshes, reflBudgetBytes);
 				if (!mesh) {
-					sShadowKeepScratch.push_back(g);
-					fallbackCount++;
-					fbMesh++;
+					pushFallback(fbMesh);
 					continue;
 				}
 
@@ -3768,7 +3776,7 @@ void RenderReflCubePass(
 				bool meshOk = true;
 				for (UInt32 i = 0; i < skinPrep.partCount; i++) {
 					const NiSkinPartition::Partition* part = skinPrep.parts[i];
-					skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, sShadowBudgetMeshes, sShadowBudgetBytes);
+					skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, reflBudgetMeshes, reflBudgetBytes);
 					if (!skinPrep.meshes[i]) { meshOk = false; break; }
 				}
 				if (!meshOk) {

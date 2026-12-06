@@ -125,7 +125,8 @@ namespace GpuDrivenWorld {
 		RenderPass* alphaPass,
 		RenderPass* skinnedPass,
 		bool twoSided,
-		bool skinnedAlphaTest);
+		bool skinnedAlphaTest,
+		bool leanMode = false);
 	void OnFrameEnd();
 	void ReleaseResources();
 	const LiveStats& GetStats();

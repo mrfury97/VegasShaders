@@ -19,7 +19,7 @@ layout(location = 0) out vec4 o_color;
 void main() {
     vec3 albedo = vec3(0.25);
     if (v_texSlots.x != 0u) {
-        vec4 diffuse = texture(sampler2D(u_textures[nonuniformEXT(v_texSlots.x)], u_samplers[0]), v_uv);
+        vec4 diffuse = texture(sampler2D(u_textures[nonuniformEXT(v_texSlots.x)], u_samplers[0]), v_uv, 2.0);
         albedo = pow(max(diffuse.rgb, vec3(0.0)), vec3(2.2));
     }
 
@@ -44,12 +44,12 @@ void main() {
 
     vec3 glow = vec3(0.0);
     if (v_texSlots.y != 0u) {
-        glow = pow(max(texture(sampler2D(u_textures[nonuniformEXT(v_texSlots.y)], u_samplers[0]), v_uv).rgb, vec3(0.0)), vec3(2.2)) * 2.0;
+        glow = pow(max(texture(sampler2D(u_textures[nonuniformEXT(v_texSlots.y)], u_samplers[0]), v_uv, 2.0).rgb, vec3(0.0)), vec3(2.2)) * 2.0;
     }
 
     vec3 lit = albedo * (direct + hemi + lamps) + glow;
     float fogT = clamp((v_worldN_dist.w - rc.p[1].w) * rc.p[2].w, 0.0, 1.0);
     lit = mix(lit, rc.p[4].rgb, fogT * 0.85);
     lit = clamp(lit, vec3(0.0), vec3(16.0));
-    o_color = vec4(lit, 1.0);
+    o_color = vec4(lit, clamp(v_worldN_dist.w, 16.0, 16384.0));
 }

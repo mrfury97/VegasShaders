@@ -773,6 +773,7 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 	// books, apparatus) and nothing small; buildings, statics, trees, furniture, doors, terrain and LOD stay. At 128 texels a face and
 	// the reflections' blur, what goes is a few texels.
 	const bool lean = refl->Settings.CubeLean;
+	const float refCullDist = (lean && exterior) ? (std::min)(cullDist, 2560.0f) : cullDist;
 	reflForms.AlphaEnabled = true;
 	reflForms.Activators = !(lean && exterior);
 	reflForms.Actors = !lean;
@@ -845,8 +846,14 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 				const NiBound* b = refRoot->GetWorldBound();
 				if (b) {
 					const float dx = b->Center.x - camPos.x, dy = b->Center.y - camPos.y, dz = b->Center.z - camPos.z;
-					const float maxR = cullDist + b->Radius;
-					if (dx * dx + dy * dy + dz * dz > maxR * maxR) { refCounts.distant++; continue; }
+					const float distSq = dx * dx + dy * dy + dz * dz;
+					const float maxR = refCullDist + b->Radius;
+					if (distSq > maxR * maxR) { refCounts.distant++; continue; }
+					if (lean && distSq > 128.0f * 128.0f) {
+						// Skip objects projecting smaller than ~2.5 texels on this cubemap face.
+						const float minRadius = sqrtf(distSq) * (2.5f / (float)refl->worldCubeSize);
+						if (b->Radius < minRadius) { refCounts.distant++; continue; }
+					}
 				}
 				refCounts.kept++;
 				AccumChildren(refRoot, &reflForms, false, false, &planes);
@@ -878,7 +885,16 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 					}
 					if (NiNode* landRoot = cell->GetChildNode(TESObjectCELL::kCellNode_Land))
 						AccumChildren(landRoot, &reflForms, true, false, &planes);
-					accumCellRefs(cell);
+					const float refCellR = refCullDist + 512.0f;
+					bool walkRefs = true;
+					if (cell->coords) {
+						const float minX = (float)cell->coords->x * 4096.0f, maxX = minX + 4096.0f;
+						const float minY = (float)cell->coords->y * 4096.0f, maxY = minY + 4096.0f;
+						const float cx = (std::max)(minX, (std::min)(camPos.x, maxX)) - camPos.x;
+						const float cy = (std::max)(minY, (std::min)(camPos.y, maxY)) - camPos.y;
+						walkRefs = (cx * cx + cy * cy <= refCellR * refCellR);
+					}
+					if (walkRefs) accumCellRefs(cell);
 				}
 			}
 		} else {
@@ -897,7 +913,7 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 		}
 
 		GpuDrivenWorld::RenderReflCubePass(dev, fx->Constants.ShadowViewProj, psConsts, vp,
-			geometryPass, alphaPass, skinnedGeoPass, RenderPass::TwoSided, SkinnedGeoShadowRenderPass::AlphaTest);
+			geometryPass, alphaPass, skinnedGeoPass, RenderPass::TwoSided, SkinnedGeoShadowRenderPass::AlphaTest, lean);
 		RenderAccums();
 		refl->MarkWorldCubeFaceRendered(f);
 		if (dumpThis) {

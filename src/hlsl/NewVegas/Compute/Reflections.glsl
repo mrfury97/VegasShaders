@@ -101,6 +101,8 @@ layout(set = 2, binding = 0, std140) uniform Constants {
     vec4 sunDiskColor;          // TESR_SunDiskColor
     vec4 sunsetColor;           // TESR_SunsetColor
     vec4 refl2;                 // UNOFFICIAL 2026-11-30 unified reflections step 2: x BumpStrength, y WetWalls, z ProbeStrength * reflectivity, w TraceAllSurfaces
+    vec4 worldCubeDelta;        // xyz = camNow - worldCubeFace[face].pos, w = WorldCubeReady()
+    vec4 captureDelta;          // xyz = camNow - cubeCaptureFacePos[face], w = CaptureDepth ready
 } cb;
 
 layout(push_constant) uniform Push {
