@@ -119,7 +119,7 @@ namespace GpuDrivenWorld {
 	void RenderReflCubePass(
 		IDirect3DDevice9* dev,
 		const D3DXMATRIX& faceVP,
-		const D3DXVECTOR4 psConsts[13],
+		const D3DXVECTOR4 psConsts[21],
 		const D3DVIEWPORT9& vp,
 		RenderPass* opaquePass,
 		RenderPass* alphaPass,

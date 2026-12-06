@@ -889,6 +889,12 @@ float CubeLod(float roughness) {
     return roughness * CubeLastMip * mix(sharpen, 1.0, saturate((roughness - 0.2) / 0.3));
 }
 
+// Frostbite/UE4 specular dominant direction shift toward N by roughness so rough cubemap reads stay physically grounded.
+vec3 SpecularDominantDir(vec3 N, vec3 R, float roughness) {
+    float s = saturate(1.0 - roughness);
+    return normalize(mix(N, R, s * (sqrt(s) + roughness)));
+}
+
 vec4 EnvAlong(vec3 worldDir, float roughness) {
     float lod = CubeLod(roughness);
     vec4 sharp = textureLod(samplerCube(t_env, MIP_S), worldDir, lod);

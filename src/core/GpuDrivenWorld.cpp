@@ -827,7 +827,7 @@ namespace {
 		// Optional GPU-driven 3D reflection world cubemap pipelines & params buffer
 		sReflCubeReady = false;
 		if (ok) {
-			bool reflOk = createBuf(13u * 16u, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuReflCube Params", &sReflCubeParamsBuf);
+			bool reflOk = createBuf(21u * 16u, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuReflCube Params", &sReflCubeParamsBuf);
 			std::vector<char> rcVsWords, rcOpaqueWords, rcAlphaWords;
 			reflOk = reflOk &&
 				DxvkCompute::LoadSpirv("GpuReflCube.vert", rcVsWords) &&
@@ -3561,7 +3561,7 @@ void RenderCubeShadowPass(
 void RenderReflCubePass(
 	IDirect3DDevice9* dev,
 	const D3DXMATRIX& faceVP,
-	const D3DXVECTOR4 psConsts[13],
+	const D3DXVECTOR4 psConsts[21],
 	const D3DVIEWPORT9& vp,
 	RenderPass* opaquePass,
 	RenderPass* alphaPass,
@@ -3691,6 +3691,9 @@ void RenderReflCubePass(
 				}
 			}
 
+			const bool hasVColor = (shade->ulFlags[1] & BSShaderProperty::Vertex_Colors) != 0u;
+			const UInt32 vcolFlag = hasVColor ? kFlagHasVColor : 0u;
+
 			const NiStencilProperty* stencil = (const NiStencilProperty*)g->propertyState.m_spStencilProperty;
 			const bool drawBoth = stencil && stencil->GetDrawMode() == NiStencilProperty::DRAW_BOTH;
 			const bool drawCw   = stencil && stencil->GetDrawMode() == NiStencilProperty::DRAW_CW;
@@ -3723,7 +3726,7 @@ void RenderReflCubePass(
 				inst.row1[3] = (float)((double)xf.pos.y - cam[1]);
 				inst.row2[0] = r[2][0] * sc; inst.row2[1] = r[2][1] * sc; inst.row2[2] = r[2][2] * sc;
 				inst.row2[3] = (float)((double)xf.pos.z - cam[2]);
-				inst.info[0] = 0u;
+				inst.info[0] = vcolFlag;
 				inst.info[1] = diffSlot;
 				inst.info[3] = glowSlot;
 
@@ -3745,7 +3748,7 @@ void RenderReflCubePass(
 					for (UInt32 i = 0; i < cs.partCount; i++) {
 						GpuShadowInstance inst = {};
 						inst.row0[0] = 1.0f; inst.row1[1] = 1.0f; inst.row2[2] = 1.0f;
-						inst.info[0] = kFlagSkinned;
+						inst.info[0] = kFlagSkinned | vcolFlag;
 						inst.info[1] = diffSlot;
 						inst.info[2] = cs.partBoneBase[i];
 						inst.info[3] = glowSlot;
@@ -3802,7 +3805,7 @@ void RenderReflCubePass(
 
 					GpuShadowInstance inst = {};
 					inst.row0[0] = 1.0f; inst.row1[1] = 1.0f; inst.row2[2] = 1.0f;
-					inst.info[0] = kFlagSkinned;
+					inst.info[0] = kFlagSkinned | vcolFlag;
 					inst.info[1] = diffSlot;
 					inst.info[2] = partBoneBase;
 					inst.info[3] = glowSlot;
@@ -3842,7 +3845,7 @@ void RenderReflCubePass(
 				sShadowIndPackScratch.insert(sShadowIndPackScratch.end(), sShadowIndBuckets[b].begin(), sShadowIndBuckets[b].end());
 		}
 
-		bool uploadOk = SUCCEEDED(ext->UpdateBuffer(sReflCubeParamsBuf, 0u, 13u * 16u, psConsts));
+		bool uploadOk = SUCCEEDED(ext->UpdateBuffer(sReflCubeParamsBuf, 0u, 21u * 16u, psConsts));
 		if (uploadOk) {
 			uploadOk = UploadBufferChunked(ext, sShadowInstBuf,
 				instBase * (UINT)sizeof(GpuShadowInstance),

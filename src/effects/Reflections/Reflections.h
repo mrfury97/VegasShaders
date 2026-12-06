@@ -158,6 +158,7 @@ public:
 	struct CubesStruct {
 		IDirect3DCubeTexture9*	Capture[2] = { nullptr, nullptr };
 		IDirect3DSurface9*		CaptureFace[2][6] = {};
+		IDirect3DSurface9*		CaptureMipFace[2][MaxCubeLevels][6] = {};
 		IDirect3DCubeTexture9*	CaptureDepth[2] = { nullptr, nullptr };
 		IDirect3DSurface9*		CaptureDepthFace[2][6] = {};
 		IDirect3DCubeTexture9*	Env = nullptr;
@@ -174,6 +175,8 @@ public:
 	struct TexturesStruct {
 		IDirect3DTexture9* TraceTexture = nullptr;
 		IDirect3DSurface9* TraceSurface = nullptr;
+		IDirect3DTexture9* TraceDistTexture = nullptr;
+		IDirect3DSurface9* TraceDistSurface = nullptr;
 		IDirect3DTexture9* BufferTexture = nullptr;
 		IDirect3DSurface9* BufferSurface = nullptr;
 		IDirect3DTexture9* TempTexture = nullptr;
@@ -354,6 +357,7 @@ private:
 	void	GridStep();							// the light grid's constants and textures for this frame's trace
 	void	CubeStep(IDirect3DDevice9* Device);
 	void	RenderCube(IDirect3DDevice9* Device, bool reset, float movedDecay, bool filterAll = true);
+	void	DownsampleCaptureFace(IDirect3DDevice9* Device, int c, int face);
 	void	RenderCubeFilterFace(IDirect3DDevice9* Device, int face);
 	void	RenderCubeCaptureAndFilterFace(IDirect3DDevice9* Device, int face, float movedDecay);
 };

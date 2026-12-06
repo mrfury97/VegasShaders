@@ -304,7 +304,7 @@ void main() {
     if ((pixelWeapon || hasCoat) && (pc.pass & 2u) != 0u && DebugView < 4.5) {
         // Non-RT weapon reflections read the prefiltered cubemap directly at full resolution with the pixel's exact shading normal,
         // avoiding half-res temporal/16px-blur ghosting across steep weapon bevels.
-        vec3 worldR = ViewToWorldDir(reflect(V, N));
+        vec3 worldR = SpecularDominantDir(ViewToWorldDir(N), ViewToWorldDir(reflect(V, N)), effRough);
         vec4 grid = vec4(0.0), env = vec4(0.0);
         if (CubeOn > 0.0) env = EnvAlong(worldR, effRough);
         float gridFirst = smoothstep(0.15, 0.35, effRough);
@@ -339,6 +339,7 @@ void main() {
         vec2 base = floor(position);
         vec2 fraction = position - base;
         float tolerance = depth * 0.03 + 4.0;
+        vec3 centerNs = SmoothViewNormal(ruv);
         float weights = 1.0e-5;
         vec2 rectMaxTap = max(cb.renderScale.xy - 0.5 * LowTexel, 0.5 * LowTexel);
         for (int y = 0; y < 2; y++) {
@@ -349,6 +350,7 @@ void main() {
                 float weight = (x != 0 ? fraction.x : 1.0 - fraction.x) * (y != 0 ? fraction.y : 1.0 - fraction.y);
                 float zDiff = abs(tapDepth - depth);
                 weight *= exp(-zDiff / tolerance);
+                weight *= max(pow(max(dot(centerNs, SmoothViewNormal(tapPixelUV)), 0.0), 12.0), 1.0e-3);
                 if (zDiff > tolerance * 4.0) weight *= 1.0e-4;
                 if (WeaponAt(tapPixelUV) != pixelWeapon) weight *= 1.0e-4;
                 vec4 tap = textureLod(sampler2D(t_buffer, POINT_S), at, 0.0);

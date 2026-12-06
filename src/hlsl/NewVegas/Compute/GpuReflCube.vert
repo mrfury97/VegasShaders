@@ -24,6 +24,7 @@ layout(location = 0) out vec4 v_worldN_dist;
 layout(location = 1) out vec2 v_uv;
 layout(location = 2) out vec3 v_relPos;
 layout(location = 3) flat out uvec2 v_texSlots;
+layout(location = 4) out vec3 v_vcol;
 
 void main() {
     const uint instIdx = uint(gl_InstanceIndex);
@@ -34,6 +35,7 @@ void main() {
         v_uv = vec2(0.0);
         v_relPos = vec3(0.0);
         v_texSlots = uvec2(0u);
+        v_vcol = vec3(1.0);
         return;
     }
 
@@ -91,4 +93,11 @@ void main() {
     v_uv = vec2(vert.pos_u.w, vert.norm_v.w);
     v_relPos = wp;
     v_texSlots = uvec2(inst.info.y, inst.info.w);
+    if ((inst.info.x & GW_FLAG_HAS_VCOLOR) != 0u) {
+        const uint c = vert.extra.x;
+        const vec3 vc = vec3(float((c >> 16u) & 0xFFu), float((c >> 8u) & 0xFFu), float(c & 0xFFu)) / 255.0;
+        v_vcol = pow(max(vc, vec3(0.0)), vec3(2.2));
+    } else {
+        v_vcol = vec3(1.0);
+    }
 }

@@ -435,8 +435,8 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x96211A34u }, { "ReflectionsRTResolve", 0xF6012979u }, { "ReflectionsRayGen", 0x5CBF4C0Fu }, { "ReflectionsTemporal", 0x2322D056u },
-		{ "ReflectionsCapture", 0x252EB0B1u }, { "ReflectionsFilter", 0x8E5E95DDu },
+		{ "ReflectionsComposite", 0xB28958ADu }, { "ReflectionsRTResolve", 0xF6012979u }, { "ReflectionsRayGen", 0x5CBF4C0Fu }, { "ReflectionsTemporal", 0xB229C020u },
+		{ "ReflectionsCapture", 0x252EB0B1u }, { "ReflectionsFilter", 0xDFAD56ECu },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
 		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
@@ -734,6 +734,14 @@ void ReflectionsEffect::RegisterTextures() {
 	TheTextureManager->InitTexture("TESR_ReflectionsTemp", &Textures.TempTexture, &Textures.TempSurface, w, h, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("TESR_ReflectionsHistory", &Textures.HistoryTexture, &Textures.HistorySurface, w, h, D3DFMT_A16B16G16R16F);
 	Constants.Layout = D3DXVECTOR4(1.0f / w, 1.0f / h, 0.0f, 0.0f);
+	if (FAILED(TheRenderManager->device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL)) &&
+		FAILED(TheRenderManager->device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL))) {
+		Logger::Log("UNOFFICIAL Reflections: half-res trace hit-distance texture could not be created; running without raster hit-distance reprojection.");
+	} else if (FAILED(Textures.TraceDistTexture->GetSurfaceLevel(0, &Textures.TraceDistSurface))) {
+		Textures.TraceDistTexture->Release();
+		Textures.TraceDistTexture = nullptr;
+		Textures.TraceDistSurface = nullptr;
+	}
 	// UNOFFICIAL 2026-10-20 MaterialAware: the material buffer (full resolution, 8 bits a channel: r roughness, g metal, b known), only
 	// when the shaders were compiled with it.
 	if (ReflMaterial::CompiledIn() &&
@@ -751,8 +759,11 @@ void ReflectionsEffect::RegisterTextures() {
 	IDirect3DDevice9* device = TheRenderManager->device;
 	bool ok = true;
 	for (int c = 0; c < 2 && ok; c++) {
-		ok = SUCCEEDED(device->CreateCubeTexture(cubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.Capture[c], NULL));
-		for (int f = 0; f < 6 && ok; f++) ok = SUCCEEDED(Cubes.Capture[c]->GetCubeMapSurface((D3DCUBEMAP_FACES)f, 0, &Cubes.CaptureFace[c][f]));
+		ok = SUCCEEDED(device->CreateCubeTexture(cubeSize, cubeLevels, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.Capture[c], NULL));
+		for (UINT m = 0; m < cubeLevels && ok; m++)
+			for (int f = 0; f < 6 && ok; f++)
+				ok = SUCCEEDED(Cubes.Capture[c]->GetCubeMapSurface((D3DCUBEMAP_FACES)f, m, &Cubes.CaptureMipFace[c][m][f]));
+		for (int f = 0; f < 6 && ok; f++) Cubes.CaptureFace[c][f] = Cubes.CaptureMipFace[c][0][f];
 	}
 	if (ok) {
 		bool depthOk = true;
@@ -1642,7 +1653,17 @@ void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
 	cubeCamFwd = fwdNow;
 }
 
+void ReflectionsEffect::DownsampleCaptureFace(IDirect3DDevice9* Device, int c, int face) {
+	if (!Device || c < 0 || c > 1 || face < 0 || face > 5) return;
+	for (UINT m = 1; m < cubeLevels; m++) {
+		IDirect3DSurface9* src = Cubes.CaptureMipFace[c][m - 1][face];
+		IDirect3DSurface9* dst = Cubes.CaptureMipFace[c][m][face];
+		if (src && dst) Device->StretchRect(src, nullptr, dst, nullptr, D3DTEXF_LINEAR);
+	}
+}
+
 void ReflectionsEffect::RenderCubeFilterFace(IDirect3DDevice9* Device, int face) {
+	DownsampleCaptureFace(Device, captureIndex, face);
 	Cubes.CaptureLastSlot = Cubes.Capture[captureIndex];
 	Cubes.CaptureNewSlot = Cubes.Capture[captureIndex];
 	Cubes.EnvSlot = Cubes.Env;
@@ -1699,6 +1720,7 @@ void ReflectionsEffect::RenderCube(IDirect3DDevice9* Device, bool reset, float m
 	}
 	ClearPassTextures();
 	captureIndex = write;
+	for (int f = 0; f < 6; f++) DownsampleCaptureFace(Device, captureIndex, f);
 	const D3DXVECTOR3 capPos(TheRenderManager->CameraPosition.x, TheRenderManager->CameraPosition.y, TheRenderManager->CameraPosition.z);
 	for (int f = 0; f < 6; f++) {
 		cubeCaptureFacePos[f] = capPos;
@@ -1838,6 +1860,19 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 				rtTraceFailed = true;
 				Logger::Log("UNOFFICIAL Reflections: the RT pass %s could not be set up; the normal trace is used.", rtNames[techniqueIndex - 8]);
 			}
+		}
+		else if (techniqueIndex == 1) {
+			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 1];
+			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
+			bindings[_countof(ReflBindings)] = { 1, 33, NVR_EXT_BIND_SAMPLED_IMAGE, ReflCaptureDepthSlot, NVR_EXT_VIEW_CUBE, FALSE, 0 };
+			const UINT traceTargets = Textures.TraceDistSurface ? 2u : 1u;
+			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true, traceTargets);
+		}
+		else if (techniqueIndex == 3) {
+			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 1];
+			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
+			bindings[_countof(ReflBindings)] = { 1, 22, NVR_EXT_BIND_SAMPLED_IMAGE, ReflTextureCount + 5, NVR_EXT_VIEW_2D, FALSE, 0 };
+			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true);
 		}
 		else if (techniqueIndex == 2 || techniqueIndex == 4) {
 			// UNOFFICIAL 2026-10-29: the blur passes also declare RT reflections' hit-distance share (set 1, binding 22, image slot 21;
@@ -2083,6 +2118,10 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	if (const D3DXVECTOR4* p = Registered("TESR_SunAmount")) uniforms.sunAmount = *p;
 	if (const D3DXVECTOR4* p = Registered("TESR_SunDiskColor")) uniforms.sunDiskColor = *p;
 	if (const D3DXVECTOR4* p = Registered("TESR_SunsetColor")) uniforms.sunsetColor = *p;
+	if (techniqueIndex == 1) {
+		const bool cdReady = Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1] && CubeReady();
+		uniforms.captureDelta = D3DXVECTOR4(0.0f, 0.0f, 0.0f, cdReady ? 1.0f : 0.0f);
+	}
 	if (techniqueIndex == 5) {
 		const int faceIdx = std::clamp((int)(Constants.Cube.x + 0.5f), 0, 5);
 		const bool wcReady = WorldCubeReady();
@@ -2136,6 +2175,16 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		resources[resourceCount].pResource = useVmCoat ? (IUnknown*)VmCoat::FlakeTex : (IUnknown*)depth;
 		resourceCount++;
 		vmCoatComposite = useVmCoat;
+	}
+	if (techniqueIndex == 1) {
+		resources[resourceCount].Slot = ReflCaptureDepthSlot; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
+		resources[resourceCount].pResource = (Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1]) ? (IUnknown*)Cubes.CaptureDepth[captureIndex] : (IUnknown*)Cubes.Capture[captureIndex];
+		resourceCount++;
+	}
+	if (techniqueIndex == 3) {
+		resources[resourceCount].Slot = ReflTextureCount + 5; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
+		resources[resourceCount].pResource = (!rtResolved && Textures.TraceDistTexture) ? (IUnknown*)Textures.TraceDistTexture : (IUnknown*)depth;
+		resourceCount++;
 	}
 	if (techniqueIndex == 5) {
 		resources[resourceCount].Slot = ReflWorldCubeSlot; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
@@ -2193,14 +2242,16 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	push.cube = Constants.Cube;
 	push.pass = techniqueIndex == 4 ? 1u : (techniqueIndex == 0) ? ((Cubes.EnvSlot ? 1u : 0u) | (!rtResolved ? 2u : 0u) | (vmCoatComposite ? 4u : 0u)) : 0u;	// Blur Y; Composite: bit 0 = cube bound, bit 1 = non-RT full-res weapon reflections, bit 2 = VmCoat
 	if (techniqueIndex == 2 || techniqueIndex == 4) {
-		// UNOFFICIAL 2026-10-29 RT reflections: the hit-distance share (Resolve drew it this frame) and the narrowest radius share.
+		// UNOFFICIAL 2026-10-29 RT reflections: the hit-distance share (Resolve drew it this frame) and the narrowest radius share;
+		// raster SSR binds half-res TraceDist (R16F) with negative push.cube.w signaling contact-hardening scale.
 		const bool spread = rtResolved && Rt.Spread && Settings.RtContactSharpness < 1.0f;
+		const bool rasterDist = !rtResolved && Textures.TraceDistTexture != nullptr;
 		resources[resourceCount].Slot = ReflTextureCount + 5; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
-		resources[resourceCount].pResource = spread ? (IUnknown*)Rt.Spread : (IUnknown*)depth;
+		resources[resourceCount].pResource = spread ? (IUnknown*)Rt.Spread : (rasterDist ? (IUnknown*)Textures.TraceDistTexture : (IUnknown*)depth);
 		resourceCount++;
-		push.cube.w = spread ? Settings.RtContactSharpness : 0.0f;
+		push.cube.w = spread ? Settings.RtContactSharpness : (rasterDist ? -0.25f : 0.0f);
 	}
-	if (techniqueIndex == 3) push.pass = (ObjectMotion::Ready() ? 2u : 0u) | (!rtResolved ? 4u : 0u);	// bit 1 = ObjectMotion on t_ortho, bit 2 = non-RT deterministic weapon skips history
+	if (techniqueIndex == 3) push.pass = (ObjectMotion::Ready() ? 2u : 0u) | (!rtResolved ? 4u : 0u) | ((!rtResolved && Textures.TraceDistTexture) ? 8u : 0u);	// bit 1 = ObjectMotion on t_ortho, bit 2 = non-RT deterministic weapon skips history, bit 3 = TraceDistTexture bound
 	if (techniqueIndex == 10) push.pass = cloudSky ? 1 : 0;	// UNOFFICIAL 2026-10-31 SkyPanorama: the cloud probe is bound for the estimate
 
 	static GpuTimer compositeTimer("  Reflections composite");
@@ -2232,11 +2283,14 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		// (RayGen: its three targets, RtTrace's own; RenderTarget is the first.)
 		IDirect3DSurface9* rayGenTargets[4] = { Rt.MarchSurface, Rt.DirSurface, Rt.RaySurface, Rt.MarchHitSurface };
 		IDirect3DSurface9* resolveTargets[2] = { RenderTarget, Rt.SpreadSurface };
+		IDirect3DSurface9* traceTargets[2] = { RenderTarget, Textures.TraceDistSurface };
 		const int captureFace = std::clamp((int)(Constants.Cube.x + 0.5f), 0, 5);
 		IDirect3DSurface9* captureDepthTarget = Cubes.CaptureDepthFace[captureIndex ^ 1][captureFace];
 		IDirect3DSurface9* captureTargets[2] = { RenderTarget, captureDepthTarget };
 		const bool drawn = techniqueIndex == 8 ? ExtDrawTo(pass.Pipeline, rayGenTargets, 4, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
 			techniqueIndex == 9 ? ExtDrawTo(pass.Pipeline, resolveTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
+			(techniqueIndex == 1 && Textures.TraceDistSurface) ?
+				ExtDrawTo(pass.Pipeline, traceTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
 			(techniqueIndex == 5 && Cubes.CaptureDepth[0] && Cubes.CaptureDepth[1] && captureDepthTarget) ?
 				ExtDrawTo(pass.Pipeline, captureTargets, 2, resources, resourceCount, &push, sizeof(push), viewport, uvMode) :
 			ExtDrawTo(pass.Pipeline, &RenderTarget, 1, resources, resourceCount, &push, sizeof(push), viewport, uvMode);

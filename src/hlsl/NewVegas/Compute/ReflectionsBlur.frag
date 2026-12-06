@@ -30,10 +30,15 @@ void main() {
     // the old 0.5 floor blurred a perfect mirror ~6 half-res pixels each way). Rough floors keep the full radius.
     float radius = BlurRadius * saturate(0.5 + roughness * 2.0) * smoothstep(0.03, 0.15, roughness);
     if (pc.cube.w > 0.0) radius *= mix(pc.cube.w, 1.0, textureLod(sampler2D(t_rtSpread, POINT_S), uv, 0.0).r);   // RT: sharp at contact
+    else if (pc.cube.w < 0.0) {
+        float hitDist = textureLod(sampler2D(t_rtSpread, POINT_S), uv, 0.0).r;
+        if (hitDist > 0.5) radius *= mix(-pc.cube.w, 1.0, smoothstep(8.0, 220.0, hitDist));
+    }
     if (radius < 1.0) { o_color = centre; return; }
     float sigma = max(radius * 0.5, 0.5);
     float falloff = -0.5 / (sigma * sigma);
     float tolerance = depth * 0.03 + 4.0;
+    vec3 centerN = SmoothViewNormal(pixelUV);
     bool centerWeapon = WeaponAt(pixelUV);
     vec4 sum = centre;
     float weights = 1.0;
@@ -46,8 +51,16 @@ void main() {
         vec2 pb = ub - 0.5 * (LowTexel - cb.reciprocalResolution.xy);
         float da = readDepthLod(pa), db = readDepthLod(pb);
         vec4 sa = Source(ua), sb = Source(ub);
-        float wa = (sa.a >= 0.0 && WeaponAt(pa) == centerWeapon) ? gauss / (1.0 + abs(da - depth) / tolerance) : 0.0;
-        float wb = (sb.a >= 0.0 && WeaponAt(pb) == centerWeapon) ? gauss / (1.0 + abs(db - depth) / tolerance) : 0.0;
+        bool va = sa.a >= 0.0 && WeaponAt(pa) == centerWeapon;
+        bool vb = sb.a >= 0.0 && WeaponAt(pb) == centerWeapon;
+        float na = 1.0;
+        float nb = 1.0;
+        if (n <= 4) {
+            if (va) { float d = max(dot(centerN, SmoothViewNormal(pa)), 0.0); float d2 = d * d; float d4 = d2 * d2; na = d4 * d4 * d4 * d4; }
+            if (vb) { float d = max(dot(centerN, SmoothViewNormal(pb)), 0.0); float d2 = d * d; float d4 = d2 * d2; nb = d4 * d4 * d4 * d4; }
+        }
+        float wa = va ? gauss * na / (1.0 + abs(da - depth) / tolerance) : 0.0;
+        float wb = vb ? gauss * nb / (1.0 + abs(db - depth) / tolerance) : 0.0;
         sum += sa * wa + sb * wb;
         weights += wa + wb;
     }

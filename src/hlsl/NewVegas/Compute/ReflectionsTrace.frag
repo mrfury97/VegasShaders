@@ -3,16 +3,52 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "Reflections.glsl"
 
+layout(set = 1, binding = 33) uniform textureCube t_captureDepth;
+layout(location = 1) out vec4 o_hitDist;
+
+// Heitz 2018 exact GGX visible-normal distribution sampling (local space, Ve.z > 0).
+vec3 SampleGGXVNDF(vec3 Ve, float alpha, vec2 u) {
+    vec3 Vh = normalize(vec3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+    float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    vec3 T1 = lensq > 1.0e-7 ? vec3(-Vh.y, Vh.x, 0.0) * inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+    vec3 T2 = cross(Vh, T1);
+    float r = sqrt(saturate(u.x));
+    float phi = 6.2831853 * u.y;
+    float t1 = r * cos(phi);
+    float t2 = r * sin(phi);
+    float s = 0.5 * (1.0 + Vh.z);
+    t2 = mix(sqrt(max(1.0 - t1 * t1, 0.0)), t2, s);
+    vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+    return normalize(vec3(alpha * Nh.x, alpha * Nh.y, max(Nh.z, 0.0)));
+}
+
+// Smooth continuous 2-tap depth-parallax lookup into t_captureDepth (worldP relative to cubemap origin).
+vec3 ParallaxWorldDir(vec3 worldP, vec3 worldR, float roughness) {
+    if (cb.captureDelta.w < 0.5 || roughness >= 0.70) return worldR;
+    float d0 = textureLod(samplerCube(t_captureDepth, LINEAR_S), worldR, 0.0).r;
+    if (d0 <= 16.0) return worldR;
+    float pLen = length(worldP);
+    if (pLen < 4.0) return worldR;
+    vec3 pClamped = worldP * min(1.0, min(d0 * 0.45, 384.0) / pLen);
+    vec3 dir1 = normalize(pClamped + worldR * d0);
+    float d1 = textureLod(samplerCube(t_captureDepth, LINEAR_S), dir1, 0.0).r;
+    float dUse = d1 > 16.0 ? d1 : d0;
+    float t1 = max(dot(dir1 * dUse - pClamped, worldR), 16.0);
+    vec3 paraDir = normalize(pClamped + worldR * t1);
+    float fade = smoothstep(0.70, 0.25, roughness);
+    return normalize(mix(worldR, paraDir, fade));
+}
+
 void main() {
     vec2 vpos = floor(gl_FragCoord.xy);
     vec2 uv = (vpos + 0.5) * LowTexel;
     vec2 pixelUV = uv - 0.5 * (LowTexel - cb.reciprocalResolution.xy);   // a pixel centre in the block
     float depth = readDepthLod(pixelUV);
-    if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = vec4(0.0); return; }
+    if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = vec4(0.0); o_hitDist = vec4(0.0); return; }
     vec3 N = ViewNormal(pixelUV);
     float roughness;
     float amount = Reflectivity(pixelUV, depth, N, roughness);
-    if (amount <= 0.0) { o_color = vec4(0.0); return; }
+    if (amount <= 0.0) { o_color = vec4(0.0); o_hitDist = vec4(0.0); return; }
 
     // (2026-11-21, Reflections.glsl FilmWetness) damp ground's share of the reflection: no screen trace and no random spread there, the
     // cube / grid / sky along the plain mirror direction at the film's own roughness. Standing water traces as before.
@@ -29,21 +65,20 @@ void main() {
         R = reflect(V, N);
         if (!weapon) R = AboveSurface(pixelUV, position, R);
     } else {
-        // Spread the reflected direction by the roughness: a GGX half vector round the normal, a new one every frame.
-        float a = roughness * roughness;
-        float u1 = GradientNoise(vpos), u2 = GradientNoise(vpos + vec2(37.0, 17.0));
-        float cosTheta = sqrt((1.0 - u1) / (1.0 + (a * a - 1.0) * u1));
-        float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-        float phi = 6.2831853 * u2;
-        vec3 tangent = normalize(abs(N.z) < 0.999 ? cross(N, vec3(0, 0, 1)) : cross(N, vec3(1, 0, 0)));
-        vec3 bitangent = cross(N, tangent);
-        vec3 H = normalize(tangent * (sinTheta * cos(phi)) + bitangent * (sinTheta * sin(phi)) + N * cosTheta);
-        // (2026-11-06) a mirror (roughness under 0.03) traces the exact mirror ray, the same every frame (no spread, a fixed march offset
-        // below): no noise to average, so ReflectionsTemporal keeps no history there (the history smeared what mirrors show)
-        // (2026-11-21) damp ground: the plain mirror direction too. (2026-11-27 upstream 1.1.5 merge: kept inside upstream's non-weapon branch)
-        if (mirrorPixel || dampOnly) H = N;
-        R = reflect(V, H);
-        if (dot(R, N) <= 0.0) R = reflect(V, N);   // spread below the surface: the plain mirror direction
+        // Spread the reflected direction by roughness using Heitz 2018 GGX VNDF so grazing lobes stay above the horizon.
+        if (mirrorPixel || dampOnly) {
+            R = reflect(V, N);
+        } else {
+            float a = max(roughness * roughness, 0.002);
+            float u1 = GradientNoise(vpos), u2 = GradientNoise(vpos + vec2(37.0, 17.0));
+            vec3 tangent = normalize(abs(N.z) < 0.999 ? cross(N, vec3(0, 0, 1)) : cross(N, vec3(1, 0, 0)));
+            vec3 bitangent = cross(N, tangent);
+            vec3 Ve = vec3(dot(-V, tangent), dot(-V, bitangent), max(dot(-V, N), 1.0e-4));
+            vec3 Hlocal = SampleGGXVNDF(Ve, a, vec2(u1 * 0.85, u2));
+            vec3 H = normalize(tangent * Hlocal.x + bitangent * Hlocal.y + N * Hlocal.z);
+            R = reflect(V, H);
+            if (dot(R, N) <= 0.0) R = reflect(V, N);
+        }
         R = AboveSurface(pixelUV, position, R);   // (2026-11-05) never under the real surface (a tilted normal map at a low angle)
     }
 
@@ -112,7 +147,11 @@ void main() {
         float open = (1.0 - confidence) * OpenSkyShare(ViewToWorldDir(position), worldR, roughness);
         if (open > 0.0) { sum += PanoAlong(worldR) * open; confidence += open; skyShare = open; }
     }
-    if (CubeOn > 0.0 && confidence < 1.0) env = EnvAlong(worldR, roughness);
+    if (CubeOn > 0.0 && confidence < 1.0) {
+        vec3 domR = SpecularDominantDir(ViewToWorldDir(N), worldR, roughness);
+        vec3 envDir = ParallaxWorldDir(ViewToWorldDir(position), domR, roughness);
+        env = EnvAlong(envDir, roughness);
+    }
     float gridFirst = smoothstep(0.15, 0.35, roughness);
     bool gridUseful = (gridFirst > 0.0 || env.a < 1.0) && !(SkyFallback > 0.0 && RoofMaskOn < 0.5 && worldR.z >= 0.15);
     if (GridOn > 0.0 && ((confidence < 1.0 && gridUseful) || abs(DebugView - 5.0) < 0.5)) grid = GridAlong(ViewToWorldDir(position), worldR);
@@ -145,6 +184,7 @@ void main() {
         if (DebugView < 5.5) colour = grid.rgb;
         else colour = vec3(gridShare, screenShare, cubeShare) + 0.5 * skyShare;
         o_color = vec4(Tame(colour), 1.0);
+        o_hitDist = vec4(0.0);
         return;
     }
     // (2026-12-01 unified water) When planar water is still drawn (!WaterPlanarSkipped), keep only crisp screen-space hits
@@ -159,4 +199,5 @@ void main() {
     colour *= min(1.0, mix(BrightestReflection, 3.0, saturate(capRough * 2.0)) / max(brightest, 1.0e-4));
     float outAlpha = SurfaceWater ? -(1.0 + confidence) : confidence;
     o_color = vec4(Tame(colour) * confidence, outAlpha);
+    o_hitDist = vec4((hitT > 0.0 && confidence > 0.0) ? hitT : 0.0, 0.0, 0.0, 1.0);
 }
