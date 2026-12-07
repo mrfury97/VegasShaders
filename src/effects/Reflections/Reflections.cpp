@@ -6,6 +6,7 @@
 #include "../../core/ReflMaterial.h"
 #include "../../core/FlashlightLamp.h"	// UNOFFICIAL 2026-11-04
 #include "../../core/DxvkCompute.h"	// UNOFFICIAL 2026-10-25 (NVR DXVK)
+#include "../../core/MixCheck.h"
 #include "../../core/RenderRect.h"	// UNOFFICIAL 2026-10-27 RenderScale v2
 #include "../../core/ObjectMotion.h"	// UNOFFICIAL 2026-10-29 ObjectMotion (Temporal's motion input)
 #include "../../core/ViewModelMotion.h"	// UNOFFICIAL 2026-11-21 ViewModelMotion (RtDenoiser weapon reprojection)
@@ -435,7 +436,7 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0xB28958ADu }, { "ReflectionsRTResolve", 0xF6012979u }, { "ReflectionsRayGen", 0x5CBF4C0Fu }, { "ReflectionsTemporal", 0xB229C020u },
+		{ "ReflectionsComposite", 0xB28958ADu }, { "ReflectionsRTResolve", 0xF6012979u }, { "ReflectionsRayGen", 0x5CBF4C0Fu }, { "ReflectionsTemporal", 0x4AFC9813u },
 		{ "ReflectionsCapture", 0x252EB0B1u }, { "ReflectionsFilter", 0xDFAD56ECu },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
@@ -733,6 +734,7 @@ void ReflectionsEffect::RegisterTextures() {
 	TheTextureManager->InitTexture("TESR_ReflectionsBuffer", &Textures.BufferTexture, &Textures.BufferSurface, w, h, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("TESR_ReflectionsTemp", &Textures.TempTexture, &Textures.TempSurface, w, h, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("TESR_ReflectionsHistory", &Textures.HistoryTexture, &Textures.HistorySurface, w, h, D3DFMT_A16B16G16R16F);
+	TheTextureManager->InitTexture("NVR_ReflectionsMeta", &Textures.MetaTexture, &Textures.MetaSurface, w, h, D3DFMT_A16B16G16R16F);
 	Constants.Layout = D3DXVECTOR4(1.0f / w, 1.0f / h, 0.0f, 0.0f);
 	if (FAILED(TheRenderManager->device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL)) &&
 		FAILED(TheRenderManager->device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL))) {
@@ -1228,6 +1230,7 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 		// UNOFFICIAL 2026-10-26 (deep/fork-hiz): the trace on its own F10 line (inside "Reflections (SSR)"), for the HiZ A/B.
 		static GpuTimer traceTimer("  Reflections trace (half)");
 		GpuProfileScope gpu(traceTimer, Device);
+		metaValidThisFrame = false;
 		IDirect3DSurface9* traceTarget = temporal ? Textures.TraceSurface : Textures.TempSurface;
 		if (!RtTrace(Device, traceTarget)) {
 			weaponFrame = Enabled && Settings.RtWeapon > 0.0f && !TheShaderManager->GameState.isUnderwater && NonRtWeaponActive();
@@ -1259,8 +1262,105 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 		if (!logged) { logged = true; Logger::Log("UNOFFICIAL DLSS RR: Reflections: its own denoiser is skipped (RR denoises the raw signal)"); }
 	}
 	else {
-		pass(Textures.TraceSurface, 2);
-		pass(Textures.BufferSurface, 4);
+		bool blurComputeRan = false;
+		std::string nrmName("TESR_NormalsBuffer");
+		IDirect3DBaseTexture9** nrmSlot = TheTextureManager->GetTextureSlotByName(nrmName);
+		IDirect3DBaseTexture9* blurNormals = nrmSlot ? *nrmSlot : nullptr;
+		if (metaValidThisFrame && !rtResolved && !extBlurCompFailed && DxvkCompute::Available() && DxvkCompute::PassesOnRect() &&
+			Textures.TraceTexture && Textures.TraceSurface && Textures.TempTexture && Textures.BufferSurface && Textures.MetaTexture && blurNormals) {
+			D3DSURFACE_DESC td = {};
+			if (SUCCEEDED(Textures.TraceSurface->GetDesc(&td)) && td.Format == D3DFMT_A16B16G16R16F && td.MultiSampleType == D3DMULTISAMPLE_NONE) {
+				if (!extBlurCompTried) {
+					extBlurCompTried = true;
+					static const NVR_EXT_BINDING_DESC kBlurBindings[] = {
+						{ 1, 0, NVR_EXT_BIND_SAMPLED_IMAGE, 0, NVR_EXT_VIEW_2D, FALSE, 0 },
+						{ 1, 1, NVR_EXT_BIND_SAMPLED_IMAGE, 1, NVR_EXT_VIEW_2D, FALSE, 0 },
+						{ 1, 2, NVR_EXT_BIND_STORAGE_IMAGE, 2, NVR_EXT_VIEW_2D, TRUE,  0 },
+						{ 1, 3, NVR_EXT_BIND_SAMPLED_IMAGE, 3, NVR_EXT_VIEW_2D, FALSE, 0 },
+						{ 1, 4, NVR_EXT_BIND_SAMPLED_IMAGE, 4, NVR_EXT_VIEW_2D, FALSE, 0 },
+					};
+					extBlurXPipe = DxvkCompute::CreatePipeline("ReflectionsBlurX", kBlurBindings, _countof(kBlurBindings), 32, false);
+					extBlurYPipe = DxvkCompute::CreatePipeline("ReflectionsBlurY", kBlurBindings, _countof(kBlurBindings), 32, false);
+					if (!extBlurXPipe || !extBlurYPipe) {
+						DxvkCompute::Drop(extBlurXPipe);
+						DxvkCompute::Drop(extBlurYPipe);
+						extBlurCompFailed = true;
+					}
+				}
+				if (!extDummySurf) {
+					if (FAILED(Device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &extDummyTex, NULL)) ||
+						FAILED(extDummyTex->GetSurfaceLevel(0, &extDummySurf))) {
+						extBlurCompFailed = true;
+					}
+				}
+				if (!extBlurCompFailed && extBlurXPipe && extBlurYPipe && extDummySurf) {
+					const UINT aw = RenderRect::Active() ? RenderRect::Width(td.Width) : td.Width;
+					const UINT ah = RenderRect::Active() ? RenderRect::Height(td.Height) : td.Height;
+					const UINT fullW = TheRenderManager->width;
+					const UINT fullH = TheRenderManager->height;
+					const UINT fullAw = RenderRect::Active() ? RenderRect::Width(fullW) : fullW;
+					const UINT fullAh = RenderRect::Active() ? RenderRect::Height(fullH) : fullH;
+					struct BlurPush { int dims[4]; float params[4]; };
+					BlurPush bp = { { (int)aw, (int)ah, (int)fullAw, (int)fullAh }, { Settings.BlurRadius, Textures.TraceDistTexture ? -0.25f : 0.0f, 0.0f, 0.0f } };
+					IDirect3DSurface9* savedRt = nullptr;
+					Device->GetRenderTarget(0, &savedRt);
+					ID3D9NvrExt* ext = DxvkCompute::Extension();
+
+					NVR_EXT_RESOURCE_BINDING bx[] = {
+						{ 0, NVR_EXT_BIND_SAMPLED_IMAGE, Textures.TempTexture,  0, 0, 0, FALSE },
+						{ 1, NVR_EXT_BIND_SAMPLED_IMAGE, Textures.MetaTexture,  0, 0, 0, FALSE },
+						{ 2, NVR_EXT_BIND_STORAGE_IMAGE, Textures.TraceSurface, 0, 0, 0, FALSE },
+						{ 3, NVR_EXT_BIND_SAMPLED_IMAGE, Textures.TraceDistTexture ? (IUnknown*)Textures.TraceDistTexture : (IUnknown*)Textures.TraceTexture, 0, 0, 0, FALSE },
+						{ 4, NVR_EXT_BIND_SAMPLED_IMAGE, blurNormals,           0, 0, 0, FALSE },
+					};
+					NVR_EXT_DISPATCH_DESC dx = {};
+					dx.pPipeline = extBlurXPipe;
+					dx.BindingCount = _countof(bx);
+					dx.pBindings = bx;
+					dx.pPushData = &bp;
+					dx.PushDataSize = sizeof(bp);
+					dx.GroupsX = (aw + 63u) / 64u;
+					dx.GroupsY = ah;
+					dx.GroupsZ = 1u;
+
+					HRESULT hr = S_OK;
+					{
+						static GpuTimer blurXCompTimer("  Reflections blur X");
+						GpuProfileScope subGpu(blurXCompTimer, Device);
+						DxvkCompute::PreLoad(bx, _countof(bx));
+						Device->SetRenderTarget(0, extDummySurf);
+						hr = ext->Dispatch(&dx);
+					}
+					if (SUCCEEDED(hr)) {
+						static GpuTimer blurYCompTimer("  Reflections blur Y");
+						GpuProfileScope subGpu(blurYCompTimer, Device);
+						bx[0].pResource = Textures.TraceTexture;
+						bx[2].pResource = Textures.BufferSurface;
+						dx.pPipeline = extBlurYPipe;
+						dx.GroupsX = (aw + 7u) / 8u;
+						dx.GroupsY = (ah + 31u) / 32u;
+						DxvkCompute::PreLoad(bx, _countof(bx));
+						hr = ext->Dispatch(&dx);
+					}
+					Device->SetRenderTarget(0, savedRt ? savedRt : Textures.BufferSurface);
+					if (savedRt) savedRt->Release();
+					if (SUCCEEDED(hr)) {
+						blurComputeRan = true;
+						static bool sLoggedBlurComp = false;
+						if (!sLoggedBlurComp) {
+							sLoggedBlurComp = true;
+							Logger::Log("UNOFFICIAL Reflections: blur X/Y runs as LDS Vulkan compute.");
+						}
+					} else {
+						extBlurCompFailed = true;
+					}
+				}
+			}
+		}
+		if (!blurComputeRan) {
+			pass(Textures.TraceSurface, 2);
+			pass(Textures.BufferSurface, 4);
+		}
 	}
 	ClearPassTextures();
 
@@ -1865,13 +1965,14 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 1];
 			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
 			bindings[_countof(ReflBindings)] = { 1, 33, NVR_EXT_BIND_SAMPLED_IMAGE, ReflCaptureDepthSlot, NVR_EXT_VIEW_CUBE, FALSE, 0 };
-			const UINT traceTargets = Textures.TraceDistSurface ? 2u : 1u;
-			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true, traceTargets);
+			const UINT traceTargets = (Textures.MetaSurface && Textures.TraceDistSurface) ? 3u : (Textures.MetaSurface ? 2u : 1u);
+			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true, traceTargets, NVR_EXT_BLEND_NONE, false);
 		}
 		else if (techniqueIndex == 3) {
-			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 1];
+			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 2];
 			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
 			bindings[_countof(ReflBindings)] = { 1, 22, NVR_EXT_BIND_SAMPLED_IMAGE, ReflTextureCount + 5, NVR_EXT_VIEW_2D, FALSE, 0 };
+			bindings[_countof(ReflBindings) + 1] = { 1, 35, NVR_EXT_BIND_SAMPLED_IMAGE, 34, NVR_EXT_VIEW_2D, FALSE, 0 };
 			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[techniqueIndex], bindings, _countof(bindings), sizeof(ReflPush), true);
 		}
 		else if (techniqueIndex == 2 || techniqueIndex == 4) {
@@ -2251,7 +2352,12 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		resourceCount++;
 		push.cube.w = spread ? Settings.RtContactSharpness : (rasterDist ? -0.25f : 0.0f);
 	}
-	if (techniqueIndex == 3) push.pass = (ObjectMotion::Ready() ? 2u : 0u) | (!rtResolved ? 4u : 0u) | ((!rtResolved && Textures.TraceDistTexture) ? 8u : 0u);	// bit 1 = ObjectMotion on t_ortho, bit 2 = non-RT deterministic weapon skips history, bit 3 = TraceDistTexture bound
+	if (techniqueIndex == 3) {
+		resources[resourceCount].Slot = 34; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
+		resources[resourceCount].pResource = (metaValidThisFrame && Textures.MetaTexture) ? (IUnknown*)Textures.MetaTexture : (IUnknown*)depth;
+		resourceCount++;
+		push.pass = (ObjectMotion::Ready() ? 2u : 0u) | (!rtResolved ? 4u : 0u) | ((metaValidThisFrame && Textures.MetaTexture) ? 8u : 0u) | ((!rtResolved && Textures.TraceDistTexture) ? 16u : 0u);
+	}
 	if (techniqueIndex == 10) push.pass = cloudSky ? 1 : 0;	// UNOFFICIAL 2026-10-31 SkyPanorama: the cloud probe is bound for the estimate
 
 	static GpuTimer compositeTimer("  Reflections composite");
@@ -2270,9 +2376,91 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	};
 	GpuTimer* subTimer = subTimers[techniqueIndex];
 
+	if (techniqueIndex == 0 && Settings.DebugView == 0 && !extCompCompositeFailed && uniforms.mirrorLamp.x <= 0.0f && DxvkCompute::PassesOnRect()) {
+		FrameChain& chain = TheShaderManager->Chain;
+		const bool inChain = chain.Owns(RenderTarget, RenderedSurface);
+		IDirect3DSurface9* curSurface = inChain ? TheTextureManager->RenderedSurface : RenderTarget;
+		D3DSURFACE_DESC curDesc = {};
+		if ((!inChain || !chain.IsDirectFinal(this)) && curSurface && SUCCEEDED(curSurface->GetDesc(&curDesc)) &&
+			curDesc.Format == D3DFMT_A16B16G16R16F && curDesc.MultiSampleType == D3DMULTISAMPLE_NONE) {
+			if (!extCompCompositeTried) {
+				extCompCompositeTried = true;
+				NVR_EXT_BINDING_DESC cb[_countof(ReflBindings) + 3];
+				memcpy(cb, ReflBindings, sizeof(ReflBindings));
+				cb[_countof(ReflBindings) + 0] = { 1, 33, NVR_EXT_BIND_SAMPLED_IMAGE, 32, NVR_EXT_VIEW_2D, FALSE, 0 };
+				cb[_countof(ReflBindings) + 1] = { 1, 34, NVR_EXT_BIND_SAMPLED_IMAGE, 33, NVR_EXT_VIEW_2D, FALSE, 0 };
+				cb[_countof(ReflBindings) + 2] = { 1, 35, NVR_EXT_BIND_STORAGE_IMAGE, 34, NVR_EXT_VIEW_2D, FALSE, 0 };
+				extCompCompositePipe = DxvkCompute::CreatePipeline("ReflectionsCompositeCompute", cb, _countof(cb), sizeof(ReflPush), true);
+				if (!extCompCompositePipe) extCompCompositeFailed = true;
+			}
+			if (!extDummySurf) {
+				if (FAILED(Device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &extDummyTex, NULL)) ||
+					FAILED(extDummyTex->GetSurfaceLevel(0, &extDummySurf))) {
+					extCompCompositeFailed = true;
+				}
+			}
+			if (!extCompCompositeFailed && extCompCompositePipe && extDummySurf) {
+				const UINT aw = RenderRect::Active() ? RenderRect::Width(curDesc.Width) : curDesc.Width;
+				const UINT ah = RenderRect::Active() ? RenderRect::Height(curDesc.Height) : curDesc.Height;
+				NVR_EXT_RESOURCE_BINDING compRes[_countof(ReflBindings) + 8] = {};
+				memcpy(compRes, resources, resourceCount * sizeof(NVR_EXT_RESOURCE_BINDING));
+				compRes[0].pResource = depth; // never alias t_rendered with i_scene
+				compRes[resourceCount].Slot = 34;
+				compRes[resourceCount].Type = NVR_EXT_BIND_STORAGE_IMAGE;
+				compRes[resourceCount].pResource = curSurface;
+				const UINT compResCount = resourceCount + 1;
+
+				ReflPush compPush = push;
+				compPush.cube = D3DXVECTOR4((float)aw, (float)ah, (float)curDesc.Width, (float)curDesc.Height);
+				NVR_EXT_DISPATCH_DESC d = {};
+				d.pPipeline = extCompCompositePipe;
+				d.BindingCount = compResCount;
+				d.pBindings = compRes;
+				d.pPushData = &compPush;
+				d.PushDataSize = sizeof(compPush);
+				d.GroupsX = (aw + 7u) / 8u;
+				d.GroupsY = (ah + 7u) / 8u;
+				d.GroupsZ = 1u;
+
+				MixCheck::SetPass(Name);
+				HRESULT hr = S_OK;
+				{
+					GpuProfileScope subGpu(compositeTimer, Device);
+					DxvkCompute::PreLoad(compRes, compResCount);
+					Device->SetRenderTarget(0, extDummySurf);
+					hr = DxvkCompute::Extension()->Dispatch(&d);
+				}
+				Device->SetRenderTarget(0, RenderTarget);
+				if (SUCCEEDED(hr)) {
+					if (!inChain && RenderedSurface && RenderedSurface != RenderTarget) {
+						const RECT copyRect = { 0, 0, (LONG)aw, (LONG)ah };
+						Device->StretchRect(curSurface, &copyRect, RenderedSurface, &copyRect, D3DTEXF_POINT);
+					}
+					MixCheck::NoteWrite(curSurface, MixCheck::kVulkan);
+					static bool sLoggedComp = false;
+					if (!sLoggedComp) {
+						sLoggedComp = true;
+						Logger::Log("UNOFFICIAL Reflections: composite runs as in-place Vulkan compute.");
+					}
+					return true;
+				}
+				extCompCompositeFailed = true;
+			}
+		}
+	}
+
 	auto runPass = [&]() -> bool {
 		if (techniqueIndex == 0)
 			return ExtFullScreen(Device, RenderTarget, RenderedSurface, SourceBuffer, pass.Pipeline, resources, resourceCount, &push, sizeof(push));
+		if (techniqueIndex == 1 && Textures.MetaSurface) {
+			const RECT halfRect = { 0, 0, (LONG)RenderRect::Width(RtWidth()), (LONG)RenderRect::Height(RtHeight()) };
+			const RECT* viewport = RenderRect::Active() ? &halfRect : nullptr;
+			IDirect3DSurface9* traceTargets[3] = { RenderTarget, Textures.MetaSurface, Textures.TraceDistSurface };
+			const UINT traceCount = Textures.TraceDistSurface ? 3u : 2u;
+			const bool drawn = ExtDrawTo(pass.Pipeline, traceTargets, traceCount, resources, resourceCount, &push, sizeof(push), viewport, ExtUv::TexelCentre);
+			if (drawn) metaValidThisFrame = true;
+			return drawn;
+		}
 		const RECT halfRect = { 0, 0, (LONG)RenderRect::Width(RtWidth()), (LONG)RenderRect::Height(RtHeight()) };
 		const RECT fullRect = { 0, 0, (LONG)RenderRect::Width(TheRenderManager->width), (LONG)RenderRect::Height(TheRenderManager->height) };
 		const RECT* viewport = !RenderRect::Active() ? nullptr :

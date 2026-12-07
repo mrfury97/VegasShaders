@@ -138,10 +138,15 @@ namespace DeferredWetness {
 	inline void Apply(IDirect3DDevice9* d, IDirect3DSurface9* target, bool linearDepth) {
 		FilmLive = false;
 		if (!CompiledIn()) return;
-		if (!CapturedNormals::AlbedoSurface || !CapturedNormals::MaterialSurface || !CapturedNormals::Texture || !MakeTargets(d)) { StatSkipped++; return; }
-		// (review 2026-11-19) only with the exact linear view z (DeferredDepth 2, which the deferred renderer's mode 2 forces): without it the pass
-		// cannot tell where something without a G-buffer covers the land, and would paint the land's wetness over it: restore only then
 		const bool wet = target && linearDepth && WetNow();
+		if (!wet && !WetNow()) {
+			// Near-land DEFERRED_WETNESS writes 4 + GBV2_SPEC_BIT directly when TESR_WetnessFlags.x <= 0.5,
+			// so dry frames need neither the MaterialSurface copy nor the full-screen DW_RESTORE pass.
+			Done = true;
+			StatDry++;
+			return;
+		}
+		if (!CapturedNormals::AlbedoSurface || !CapturedNormals::MaterialSurface || !CapturedNormals::Texture || !MakeTargets(d)) { StatSkipped++; return; }
 		IDirect3DTexture9* frameCopy = nullptr;
 		if (wet) frameCopy = DeferredFog::FrameCopy(d, target);
 		const bool full = wet && frameCopy;	// (no frame copy: the land stays dry this frame, its code is still put back)
@@ -254,7 +259,7 @@ namespace DeferredWetness {
 	// (a frame DeferredSun skipped: no directional light, no scene target, LinearScene's span, a failed conversion), the land's height code is
 	// put back anyway, so no later reader of COLOR2 (the lamp pass, the flashlight, the path tracer, the DLSS guides) sees r = 4 + height.
 	inline void EnsureRestored(IDirect3DDevice9* d) {
-		if (CompiledIn() && !Done) Apply(d, nullptr, false);
+		if (CompiledIn() && !Done && WetNow()) Apply(d, nullptr, false);
 		Done = false;
 	}
 

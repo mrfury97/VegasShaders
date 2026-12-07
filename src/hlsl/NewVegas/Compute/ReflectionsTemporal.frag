@@ -4,6 +4,7 @@
 #include "Reflections.glsl"
 
 layout(set = 1, binding = 22) uniform texture2D t_traceDist;
+layout(set = 1, binding = 35) uniform texture2D t_meta;
 
 vec3 RgbToYCoCg(vec3 c) {
     float co = c.r - c.b;
@@ -26,15 +27,33 @@ void main() {
     vec2 uv = (vpos + 0.5) * LowTexel;
     vec4 current = textureLod(sampler2D(t_trace, POINT_S), uv, 0.0);
     if (any(isnan(current)) || any(isinf(current))) current = vec4(0.0);   // (UNOFFICIAL 2026-10-30: no non-finite value into the history)
-    if (current.a < 0.0 || SurfaceProbeOnly) { o_color = current; return; }
+    if (current.a < 0.0) { o_color = current; return; }
     vec2 pixelUV = uv - 0.5 * (LowTexel - cb.reciprocalResolution.xy);
-    float depth = readDepthLod(pixelUV);
-    if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = current; return; }
-    bool centerWeapon = WeaponAt(pixelUV);
-    vec3 centerN = ViewNormal(pixelUV);
+    const bool useMeta = (pc.pass & 8u) != 0u;
+    float depth;
+    bool centerWeapon;
     float roughness;
-    float amount = Reflectivity(pixelUV, depth, centerN, roughness);
-    if (amount <= 0.0 || roughness < 0.03 || (centerWeapon && (pc.pass & 4u) != 0u)) {
+    float amount;
+    bool probeOnly;
+    bool isVm;
+    if (useMeta) {
+        vec4 meta = textureLod(sampler2D(t_meta, POINT_S), uv, 0.0);
+        uint mf = uint(meta.a + 0.5);
+        depth = meta.r;
+        roughness = meta.g;
+        amount = meta.b;
+        centerWeapon = (mf & 1u) != 0u;
+        probeOnly = (mf & 2u) != 0u;
+        isVm = (mf & 4u) != 0u;
+    } else {
+        depth = readDepthLod(pixelUV);
+        if (depth >= farZ * 0.98 && !ViewModelAt(pixelUV)) { o_color = current; return; }
+        centerWeapon = WeaponAt(pixelUV);
+        amount = Reflectivity(pixelUV, depth, ViewNormal(pixelUV), roughness);
+        probeOnly = SurfaceProbeOnly;
+        isVm = ViewModelAt(pixelUV);
+    }
+    if (amount <= 0.0 || probeOnly || roughness < 0.03 || (centerWeapon && (pc.pass & 4u) != 0u)) {
         o_color = current;
         return;
     }
@@ -51,8 +70,10 @@ void main() {
         for (int x = -1; x <= 1; x++) {
             if (x == 0 && y == 0) continue;
             vec2 tapUV = clampToRect(uv + vec2(x, y) * LowTexel, LowTexel);
-            vec2 tapPixelUV = tapUV - 0.5 * (LowTexel - cb.reciprocalResolution.xy);
-            if (WeaponAt(tapPixelUV) != centerWeapon) continue;
+            bool tapWeapon = useMeta
+                ? ((uint(textureLod(sampler2D(t_meta, POINT_S), tapUV, 0.0).a + 0.5) & 1u) != 0u)
+                : WeaponAt(tapUV - 0.5 * (LowTexel - cb.reciprocalResolution.xy));
+            if (tapWeapon != centerWeapon) continue;
             vec4 tap = textureLod(sampler2D(t_trace, POINT_S), tapUV, 0.0);
             if (any(isnan(tap)) || any(isinf(tap)) || tap.a < 0.0) continue;   // (2026-10-30)
             lowA = min(lowA, tap.a); highA = max(highA, tap.a);
@@ -78,11 +99,12 @@ void main() {
     vec4 clip = cb.reproject * vec4(world, 1.0);
     float w = max(clip.w, 0.001);
     vec2 last = screenToRect(vec2(clip.x / w * 0.5 + 0.5, 0.5 - clip.y / w * 0.5));
-    // Virtual reflected hit-point reprojection reduces strafe/turn smearing on glossy/smooth hits.
-    if ((pc.pass & 8u) != 0u && !ViewModelAt(pixelUV) && roughness < 0.30 && dot(objMotion, objMotion) < 0.25) {
+    // Virtual reflected hit-point reprojection reduces strafe/turn smearing on glossy/smooth hits (bit 4 = 16u: TraceDist bound).
+    if ((pc.pass & 16u) != 0u && !isVm && roughness < 0.30 && dot(objMotion, objMotion) < 0.25) {
         float hitDist = textureLod(sampler2D(t_traceDist, POINT_S), uv, 0.0).r;
         if (hitDist > 1.0) {
             vec3 reflV = normalize(ViewPosition(pixelUV, depth));
+            vec3 centerN = ViewNormal(pixelUV);
             vec3 virtWorld = world + ViewToWorldDir(reflect(reflV, centerN)) * hitDist;
             vec4 vclip = cb.reproject * vec4(virtWorld, 1.0);
             if (vclip.w > 0.001) {
@@ -95,7 +117,7 @@ void main() {
         }
     }
     // UNOFFICIAL 2026-10-30 RT weapon reflections: the weapon moves with the camera: its history is where it is on the screen.
-    if (ViewModelAt(pixelUV)) last = uv;   // (2026-11-09: ViewModelAt: the hands move with the camera too)
+    if (isVm) last = uv;   // (2026-11-09: ViewModelAt: the hands move with the camera too)
     float inside = float(all(greaterThan(last, vec2(0.0))) && all(lessThan(last, cb.renderScale.xy)) && highA > 0.0);
     vec4 history = textureLod(sampler2D(t_history, LINEAR_S), clampToRect(last, LowTexel), 0.0);
     if (any(isnan(history)) || any(isinf(history))) history = current;   // (2026-10-30: a bad texel never survives)

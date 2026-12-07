@@ -2347,7 +2347,6 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.GunFX.Main", "AfterFireTrail", "After-fire barrel trail", nullptr, "Thin cigarette-like smoke wisp drifting off the barrel after you stop firing." },
 	{ "Shaders.GunFX.Main", "EjectionSmoke", "Ejection port smoke", nullptr, "Smoke puff from the chamber/ejection port, stronger when the weapon is hot." },
 	{ "Shaders.GunFX.Main", "RoomHaze", "Lingering gunsmoke haze", nullptr, "Drifting atmospheric smoke haze that builds up indoors across sustained fire." },
-	{ "Shaders.GunFX.Main", "BulletTunnels", "Bullet tunnels in haze", nullptr, "Fired bullets carve swirling turbulent voids through hanging gunsmoke haze." },
 	{ "Shaders.GunFX.Main", "FlashBounce", "Muzzle flash bounce lighting", nullptr, "Per-shot warm PBR illumination across gun metal, hands, and nearby walls/ground." },
 	{ "Shaders.GunFX.Main", "Sparks", "Powder embers & sparks", nullptr, "Hot burning powder embers launched forward with gravity and drag on gunfire." },
 	{ "Shaders.GunFX.Main", "EnergyWeapons", "Include energy weapons", nullptr, "Also run barrel glow, heat haze, and flash bounce on laser/plasma weapons." },

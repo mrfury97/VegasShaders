@@ -592,6 +592,12 @@ namespace DeferredLamps {
 				Logger::Log("[WARNING] UNOFFICIAL DeferredLamps: Compute\\DeferredLamps.spv could not be set up; using D3D9 passes");
 				return false;
 			}
+			if (FAILED(DxvkCompute::Extension()->UpdateBuffer(ComputeUbo, (UINT)offsetof(ComputeConstants, pbrDfg), (UINT)sizeof(kPbrDfgLut), kPbrDfgLut))) {
+				DxvkCompute::Drop(ComputePipeline);
+				DxvkCompute::Drop(ComputeUbo);
+				ComputeFailed = true;
+				return false;
+			}
 			Logger::Log("UNOFFICIAL DeferredLamps: Vulkan compute path ready (Compute\\DeferredLamps.spv)");
 			ComputeFastPipeline = DxvkCompute::CreatePipeline("DeferredLamps-fast", kBindings, _countof(kBindings), sizeof(ComputePush), true);
 			if (ComputeFastPipeline) Logger::Log("UNOFFICIAL DeferredLamps: lean fast-path compute ready (Compute\\DeferredLamps-fast.spv)");
@@ -888,7 +894,6 @@ namespace DeferredLamps {
 			const float gStr = TheShaderManager->Shaders.Grass->Lights.Strength;
 			cb.pbrReflHandoff[2] = (linear && gamma > 1.0f) ? powf(gStr, gamma) : gStr;
 		}
-		memcpy(cb.pbrDfg, kPbrDfgLut, sizeof(cb.pbrDfg));
 		if (TheShaderManager && TheShaderManager->Shaders.PBR) {
 			cb.spare[0] = TheShaderManager->Shaders.PBR->MetalSettings.Clearcoat;
 			cb.spare[1] = TheShaderManager->Shaders.PBR->MetalSettings.Pearlescence;
@@ -907,7 +912,7 @@ namespace DeferredLamps {
 
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (!skipComputeDispatch) {
-			if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) return false;
+			if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, (UINT)offsetof(ComputeConstants, pbrDfg), &cb))) return false;
 		}
 
 		IDirect3DBaseTexture9* atlasTex = PointShadowForward::AtlasTexture ? (IDirect3DBaseTexture9*)PointShadowForward::AtlasTexture : (IDirect3DBaseTexture9*)ManyLamps::Table;

@@ -1016,6 +1016,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	DeferredRenderer::BeginFrame();	// UNOFFICIAL 2026-11-14 full deferred renderer (before LampsInOnePass: its one-pass wish; before DeferredLamps: its live switch)
 	InteriorRecordCensus::Frame(!TheShaderManager->GameState.isExterior && Player && Player->parentCell, DeferredRenderer::Live);	// UNOFFICIAL 2026-11-16 fast-restart (log only, F10)
 	DeferredTransparents::BeginFrame();	// UNOFFICIAL 2026-11-15 forward+ for the blended list (off: nothing)
+	BloodFluid::SyncHideVanillaDecals();
 	LampsInOnePass::BeginFrame();	// UNOFFICIAL 2026-10-18 LampsInOnePass (before the scene walk builds the objects' passes)
 	ManyLamps::BeginFrame(ConstantFilter::Hooked);	// UNOFFICIAL 2026-10-27 ManyLampsOnePass (F10 statistics)
 	PointShadowForward::UpdateKeepLamps();	// UNOFFICIAL 2026-11-19: keep lamps whose radius reaches the view active indoors and outdoors even when RenderShadowMaps is skipped
@@ -2606,6 +2607,57 @@ namespace RmaosDraw {
 		return !map->Missing || !map->CoatMissing;
 	}
 
+	// Query _rmaos texture for GpuDrivenWorld bindless static batching (returns true only when ready & no coat/fade/overMaps).
+	static bool QueryForGpuWorld(const NiSourceTexture* diffuse, IDirect3DTexture9*& outTex, float& outAoStrength, bool& outMetalFromMap) {
+		outTex = nullptr;
+		outAoStrength = 0.0f;
+		outMetalFromMap = false;
+		EnsureChecked();
+		if (!Compiled || !diffuse || !diffuse->ddsPath1 || !diffuse->ddsPath1[0]) return false;
+		PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
+		if (!pbr || !pbr->RmaosSettings.On) return false;
+		if (pbr->RmaosSettings.DebugView != 0 || pbr->Constants.Data.x > 1.5f) return false;
+		Map* map = nullptr;
+		auto known = ByTexture.find(diffuse);
+		if (known != ByTexture.end() && (LeanHooks::On ? LeanHooks::TexSame(known->second.Tag, known->second.Path, diffuse->ddsPath1) : known->second.Path == diffuse->ddsPath1)) {
+			map = known->second.Found;
+		} else {
+			Forget();
+			map = Find(MaterialRules::Normalize(diffuse->ddsPath1), pbr->RmaosSettings.LogMatches);
+			ByTexture[diffuse] = { std::string(diffuse->ddsPath1), map };
+		}
+		if (!map) return false;
+		map->LastSeenMs = FrameNowMs;
+		if (!map->CoatMissing) {
+			if (!map->CoatTexture && !map->CoatQueued) {
+				map->CoatQueued = true;
+				std::lock_guard<std::mutex> hold(Lock);
+				if (!WorkerStarted) { WorkerStarted = true; std::thread(Worker).detach(); }
+				ToRead.push_back({ map, map->CoatFile, {}, {}, true });
+				Wake.notify_one();
+			}
+			return false; // Coat textures stay on D3D9 until CoatMissing is confirmed
+		}
+		if (map->Missing) return false;
+		if (!map->Texture) {
+			if (!map->Queued) {
+				map->Queued = true;
+				std::lock_guard<std::mutex> hold(Lock);
+				if (!WorkerStarted) { WorkerStarted = true; std::thread(Worker).detach(); }
+				ToRead.push_back({ map, map->File, {} });
+				Wake.notify_one();
+			}
+			return false; // Streaming in; wait until uploaded
+		}
+		if (FadeSeconds > 0.0f && (FrameNowMs - map->ArrivedMs) < 1000.0 * (double)FadeSeconds) return false;
+		map->LastDrawMs = BudgetClockMs;
+		BudgetDraws++;
+		outTex = map->Texture;
+		outAoStrength = pbr->RmaosSettings.OcclusionNow;
+		outMetalFromMap = pbr->RmaosSettings.MetalFromMap;
+		return true;
+	}
+
 	int LoadedCount() { return Loaded; }
 }
 
@@ -3706,6 +3758,7 @@ namespace GrassFirst {
 	// BSBatchRenderer::RenderPassImmediately: while the early grass call runs, each grass pass is recorded, and drawn now (near
 	// tufts) only if its vertex shader is NVR's.
 	static void __cdecl RenderPassImmediatelyHook(void* pass, UInt32 passId, UInt32 a3, UInt32 a4, UInt32 a5) {
+		if (ShaderSplit::CurrentContext == ShaderSplit::World && BloodFluid::ShouldHideVanillaDecal(pass, DeferredDistant::InDecalGroup)) return;
 		if (ShaderSplit::CurrentContext == ShaderSplit::World && GpuDrivenWorld::ShouldSkipPass(pass)) {
 			if (MainListProf::InBatches) MainListProf::SkippedSum++;
 			return;
@@ -4315,6 +4368,7 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 		//DWNode::AddNode(Name, Geometry->m_parent, Geometry);
 	}
 	FlashlightLamp::OnBind(PixelShader ? PixelShader->ShaderHandle : nullptr);	// UNOFFICIAL 2026-11-04 its c28-c30 only for a shader that reads them
+	EnvLightFade::OnBind(PixelShader ? PixelShader->Name : nullptr);	// UNOFFICIAL: prevent stale c28 from leaking into SLS2057/SLS2058 when EnvLightFade is inactive
 	// UNOFFICIAL 2026-11-13 [Main.Main.Misc] GameShaderPairCheck / GameShaderPairRepair (core/GameShaderPairs.h): a pair with a half that is
 	// not this mod's, whose pixel shader reads coordinates its vertex shader does not write (loose shader files of two other mods), is named
 	// once in the log; with the repair on it is bound as a pair that fits, for the length of the game's bind.
@@ -5037,29 +5091,48 @@ static bool MaterialWFor(const void* Pass, float& w, bool inSpan, int ruleHint) 
 	return MaterialWForToday(Pass, w, inSpan);
 }
 static bool GpuWorldSkipMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse) {
+	const bool plantBlock = PlantWind::StaticsOn || (ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows);
 	if (diffuse) {
 		if (RmaosDraw::HasSidecarMap(diffuse)) return true;
-		auto cloth = ClothWind::ByTexture.find(diffuse);
-		if (cloth != ClothWind::ByTexture.end() && cloth->second.second) return true;
-		if (TreeFoliagePass(diffuse)) return true;
+		if (ClothWind::S.On && ClothWind::S.CompiledIn) {
+			auto cloth = ClothWind::ByTexture.find(diffuse);
+			if (cloth != ClothWind::ByTexture.end() && cloth->second.second) return true;
+		}
+		if (plantBlock && TreeFoliagePass(diffuse)) return true;
 	}
-	if (PlantPass(geometry)) return true;
+	if (plantBlock && PlantPass(geometry)) return true;
 	return MaterialRulesDraw::SssModelFor(geometry, -1) > 0;
 }
 static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse, bool hangsOnSkeleton, GpuDrivenWorld::MaterialInfo& out) {
 	out = {};
 	out.matClass = (hangsOnSkeleton || (geometry && geometry->skinInstance)) ? 2u : 1u;
+	bool lockedClass = false;
+	const bool plantBlock = PlantWind::StaticsOn || (ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows);
 	if (diffuse) {
-		if (RmaosDraw::HasSidecarMap(diffuse)) { out.skip = true; return; }
+		if (RmaosDraw::HasSidecarMap(diffuse)) {
+			if (!RmaosDraw::QueryForGpuWorld(diffuse, out.rmaosTex, out.rmaosAoStrength, out.rmaosMetalFromMap)) {
+				out.skip = true; out.skipSub = 1u; return;
+			}
+		}
 		auto cloth = ClothWind::ByTexture.find(diffuse);
-		if (cloth != ClothWind::ByTexture.end() && cloth->second.second) { out.skip = true; return; }
-		if (TreeFoliagePass(diffuse)) { out.skip = true; return; }
+		if (cloth != ClothWind::ByTexture.end() && cloth->second.second) {
+			if (ClothWind::S.On && ClothWind::S.CompiledIn) { out.skip = true; out.skipSub = 2u; return; }
+			out.matClass = 3u;
+			lockedClass = true;
+		}
+		if (TreeFoliagePass(diffuse)) {
+			if (plantBlock) { out.skip = true; out.skipSub = 3u; return; }
+			if (!lockedClass && (!geometry || !geometry->skinInstance)) { out.matClass = 5u; lockedClass = true; }
+		}
 	}
-	if (PlantPass(geometry)) { out.skip = true; return; }
-	if (geometry && geometry->skinInstance && PipboyFit::S.On && PipboyFit::S.ThirdPerson && !PipboyFit::InPowerArmor && PipboyFit::OnPlayer(geometry)) { out.skip = true; return; }
+	if (PlantPass(geometry)) {
+		if (plantBlock) { out.skip = true; out.skipSub = 4u; return; }
+		if (!lockedClass && (!geometry || !geometry->skinInstance)) { out.matClass = 5u; lockedClass = true; }
+	}
+	if (geometry && geometry->skinInstance && PipboyFit::S.On && PipboyFit::S.ThirdPerson && !PipboyFit::InPowerArmor && PipboyFit::OnPlayer(geometry)) { out.skip = true; out.skipSub = 5u; return; }
 
 	PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
-	if (pbr && pbr->MaterialRulesSettings.DebugView) { out.skip = true; return; }
+	if (pbr && pbr->MaterialRulesSettings.DebugView) { out.skip = true; out.skipSub = 6u; return; }
 
 	RmaosDraw::EnsureChecked();
 	out.envLive = RmaosDraw::EnvData::Compiled && RmaosDraw::EnvData::Live;
@@ -5069,9 +5142,10 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
 	const int ruleIdx = MaterialRulesDraw::RuleFor(geometry, false);
 	if (ruleIdx > 0) {
+		out.hasRule = true;
 		const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
 		const int sssModel = MaterialRules::SssModelId(rule.Sss);
-		if (sssModel > 0 && sssModel <= 15) out.matClass = (UInt8)sssModel;
+		if (!lockedClass && sssModel > 0 && sssModel <= 15) out.matClass = (UInt8)sssModel;
 		if (pbr && pbr->MaterialRulesSettings.Enabled) {
 			if (pbr->MaterialRulesSettings.MetalOn && rule.Metal != MaterialRules::MetalOff)
 				out.metal = rule.Strength;
@@ -5559,6 +5633,20 @@ namespace SandstormGlass {
 			bool hasAlpha = (mat && mat->fAlpha < 0.99f);
 			BSShaderProperty* bss = (BSShaderProperty*)shade;
 			if (bss && bss->fAlpha < 0.99f) hasAlpha = true;
+			const bool meshTranslucent = hasAlpha;
+			if (glassMask && bss && (bss->ulFlags[0] & ((1u << BSSP_DECAL) | (1u << BSSP_DYNAMIC_DECAL)))) return false;
+			if (glassMask && !meshTranslucent) {
+				const bool glassFlag = bss && (bss->ulFlags[0] & ((1u << BSSP_WINDOW_ENVIRONMENT_MAPPING) | (1u << BSSP_REFRACTION))) != 0;
+				if (!glassFlag) {
+					if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
+					const int ruleIdx = MaterialRulesDraw::RuleFor(geometry, false);
+					if (ruleIdx) {
+						const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
+						const bool isGlassRule = _stricmp(rule.Name.c_str(), "glass") == 0 || strstr(rule.Name.c_str(), "glass") != nullptr;
+						if (!isGlassRule && rule.RoughMin >= 0.35f) return false;
+					}
+				}
+			}
 			if (!hasAlpha && bss && (bss->ulFlags[1] & BSShaderProperty::Vertex_Colors) &&
 				geometry->geomData && geometry->geomData->m_pkColor && geometry->geomData->m_usVertices > 0) {
 				const UInt16 n = geometry->geomData->m_usVertices;

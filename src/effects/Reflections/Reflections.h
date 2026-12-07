@@ -183,6 +183,8 @@ public:
 		IDirect3DSurface9* TempSurface = nullptr;
 		IDirect3DTexture9* HistoryTexture = nullptr;
 		IDirect3DSurface9* HistorySurface = nullptr;
+		IDirect3DTexture9* MetaTexture = nullptr;
+		IDirect3DSurface9* MetaSurface = nullptr;
 		IDirect3DTexture9* MaterialTexture = nullptr;	// UNOFFICIAL 2026-10-20 MaterialAware: full resolution, made only when compiled in
 		IDirect3DSurface9* MaterialSurface = nullptr;
 	};
@@ -233,6 +235,14 @@ private:
 	bool				rtTraceFailed = false;	// a pipeline or an image could not be made: the normal trace for the session
 	UINT				rtTraceFrames = 0, rtFallbackFrames = 0;	// for the log: frames traced with RT / RT wanted but the helper had nothing
 	ExtUniformBuffer	extRtUniforms;		// the RtConstants block
+	ID3D9NvrExtPipeline* extBlurXPipe = nullptr;
+	ID3D9NvrExtPipeline* extBlurYPipe = nullptr;
+	bool				extBlurCompTried = false, extBlurCompFailed = false;
+	ID3D9NvrExtPipeline* extCompCompositePipe = nullptr;
+	bool				extCompCompositeTried = false, extCompCompositeFailed = false;
+	IDirect3DTexture9*	extDummyTex = nullptr;
+	IDirect3DSurface9*	extDummySurf = nullptr;
+	bool				metaValidThisFrame = false;
 public:	// (the RT core user in Reflections.cpp reads the images)
 	// UNOFFICIAL 2026-11-02 (the reference path tracer, core/RtPathTrace.cpp): the sky panorama written last (SkyPanorama), null when it
 	// was not written in the last few frames (Reflections off, indoors, SkyPanorama off)
