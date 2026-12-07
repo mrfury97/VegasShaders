@@ -22,7 +22,7 @@ layout(location = 2) flat out uint v_texSlot;
 void main() {
     const uint visIdx = uint(gl_InstanceIndex);
     const uint vtxIdx = uint(gl_VertexIndex);
-    if (visIdx >= pc.meta.x || vtxIdx >= 2097152u) {
+    if (visIdx >= pc.meta.x || vtxIdx >= 4194304u) {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
         v_uv = vec2(0.0); v_depthAndFade = vec2(1.0, 0.0); v_texSlot = 0u;
         return;

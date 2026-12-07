@@ -9,6 +9,7 @@
 #include "LinearScene.h"
 #include "Occlusion.h"
 #include "DeferredFog.h"
+#include "DeferredWetness.h"
 #include "PassSort.h"
 #include "OnePassDepth.h"
 #include "HiddenObjectCulling.h"
@@ -303,6 +304,9 @@ namespace {
 	bool   sTwoPass              = true;
 	int    sDebugMode            = 0;
 	bool   sGpuGrassWanted       = false;
+	bool   sTerrainMacroOn       = true;
+	bool   sVanillaBridgeOn      = true;
+	float  sVanillaBridgeDielMax = 1.0f;
 	bool   sOuterTickedThisFrame = false;
 
 	void RefreshSettings();
@@ -391,7 +395,7 @@ namespace {
 
 	// Zero-per-frame-allocation flat open-addressing pointer set (O(1) generation-stamped Clear).
 	struct FlatPtrSet {
-		static constexpr UInt32 kCap  = 32768u;
+		static constexpr UInt32 kCap  = 131072u;
 		static constexpr UInt32 kMask = kCap - 1u;
 		struct Slot { const void* key; UInt32 gen; };
 		std::vector<Slot> slots;
@@ -529,6 +533,7 @@ namespace {
 	std::vector<DrawIndexedIndirectCmd> sShadowIndPackScratch;
 	std::vector<NiGeometry*>     sShadowPopScratch;
 	std::vector<NiGeometry*>     sShadowKeepScratch;
+	std::vector<NiGeometry*>     sShadowOrigScratch[3];
 	struct CachedShadowSkin {
 		UInt32            partCount = 0u;
 		const CachedMesh* meshes[16] = {};
@@ -661,6 +666,10 @@ namespace {
 		sTwoPass = !TheSettingManager->Config.FillNode(&node, "Main.Main.Performance", "GpuDrivenWorldTwoPass") || node.BoolValue;
 		sDebugMode = TheSettingManager->Config.FillNode(&node, "Main.Main.Performance", "GpuDrivenWorldDebug") ? (int)node.IntValue : 0;
 		sGpuGrassWanted = TheSettingManager->Config.FillNode(&node, "Shaders.Grass.GPUGrass", "Enabled") && node.BoolValue;
+		sTerrainMacroOn = !TheSettingManager->Config.FillNode(&node, "Shaders.Terrain.Macro", "Enabled") || node.BoolValue;
+		sVanillaBridgeOn = !TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "VanillaBridge") || node.BoolValue;
+		const float vbRawMax = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "VanillaBridgeDielectricMax") ? node.FloatValue : 1.0f;
+		sVanillaBridgeDielMax = (vbRawMax > 0.0f && vbRawMax < 1.0f) ? (std::max)(vbRawMax, 0.01f) : 1.0f;
 
 		if (sPrevWantedInit && prevWanted != sWanted) {
 			if (!sWanted) {
@@ -1271,7 +1280,7 @@ namespace {
 		for (UInt32 v = 0; v < vc; v++) {
 			float pos[3] = {};
 			const UInt8* pPtr = locks[vl.pos.stream].base + v * locks[vl.pos.stream].stride + vl.pos.offset;
-			if (!DecodeFloatN(pPtr, vl.pos.type, 3, pos)) return nullptr;
+			if (!DecodeFloatN(pPtr, vl.pos.type, 3, pos)) return failMesh();
 			for (int k = 0; k < 3; k++) {
 				bmin[k] = (std::min)(bmin[k], pos[k]);
 				bmax[k] = (std::max)(bmax[k], pos[k]);
@@ -1312,7 +1321,7 @@ namespace {
 				} else {
 					const UInt8* bwPtr = locks[vl.blendWt.stream].base + v * locks[vl.blendWt.stream].stride + vl.blendWt.offset;
 					const int readN = (std::min)(wtAvail, (int)bpv);
-					if (!DecodeFloatN(bwPtr, vl.blendWt.type, readN, bw)) return nullptr;
+					if (!DecodeFloatN(bwPtr, vl.blendWt.type, readN, bw)) return failMesh();
 					if (wtAvail < 4 && (int)bpv > wtAvail) {
 						float explicitSum = 0.0f;
 						for (int k = 0; k < wtAvail; k++) explicitSum += bw[k];
@@ -1333,7 +1342,7 @@ namespace {
 				UInt32 wBytes[4] = {};
 				for (UInt32 k = 0; k < 4u; k++) {
 					if (bw[k] > 0.0f) {
-						if ((UInt32)bi[k] >= maxBones) return nullptr;
+						if ((UInt32)bi[k] >= maxBones) return failMesh();
 					} else {
 						bi[k] = 0u;
 					}
@@ -1406,7 +1415,7 @@ namespace {
 		}
 		data->IB->Unlock();
 
-		if (rangeBad || sTmpIndices.empty()) return nullptr;
+		if (rangeBad || sTmpIndices.empty()) return failMesh();
 
 		const UInt32 ic = (UInt32)sTmpIndices.size();
 		if (sVertexCursor + vc > kMaxVertices || sIndexCursor + ic > kMaxIndices) {
@@ -1464,6 +1473,11 @@ namespace {
 		return false;
 	}
 
+	inline void UpdateLiveTexSlots() {
+		sTextureSlots = (UInt32)(sSourceTexSlots.size() + sGrassNormalTexSlots.size());
+		Stats.textureSlots = sTextureSlots;
+	}
+
 	bool RegisterSourceTexture(NiSourceTexture* tex, UINT& outSlot) {
 		outSlot = 0;
 		if (!tex) return false;
@@ -1482,10 +1496,7 @@ namespace {
 		}
 		sFrameTexCache.Insert(tex, outSlot);
 		sSourceTexSlots[rd->dTexture] = outSlot;
-		if (outSlot > sTextureSlots) {
-			sTextureSlots = outSlot;
-			Stats.textureSlots = sTextureSlots;
-		}
+		UpdateLiveTexSlots();
 		return true;
 	}
 
@@ -1501,14 +1512,10 @@ namespace {
 		if (FAILED(hr) || outSlot == 0u) {
 			outSlot = 0u;
 			if (hr == D3DERR_OUTOFVIDEOMEMORY) sPoolHitFull = true;
-			else sGrassNormalTexSlots.emplace(tex, 0u);
 			return false;
 		}
 		sGrassNormalTexSlots.emplace(tex, outSlot);
-		if (outSlot > sTextureSlots) {
-			sTextureSlots = outSlot;
-			Stats.textureSlots = sTextureSlots;
-		}
+		UpdateLiveTexSlots();
 		return true;
 	}
 
@@ -2136,7 +2143,7 @@ namespace {
 		inst.tex[3] = envMaskSlot;
 
 		inst.matParams[0] = matInfo.roughMin;
-		if (hasRmaos) {
+		if (hasRmaos && matInfo.rmaosMetalFromMap) {
 			inst.matParams[1] = (matInfo.hasRule && matInfo.metal <= 0.0f) ? -1.0f : 0.0f;
 		} else {
 			inst.matParams[1] = useEnvMap ? (std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount) : matInfo.metal;
@@ -2297,7 +2304,7 @@ namespace {
 		}
 	}
 
-	bool UploadGrassFrameAndBatches(bool forceFrameUpload = false) {
+	bool UploadGrassFrameAndBatches(bool forceFrameUpload = false, UINT vpW = 0u, UINT vpH = 0u) {
 		if (!sGrassActive || sGrassBatches.empty() || !sGrassReady) return false;
 		if (!forceFrameUpload && sGrassUploadedThisFrame) return true;
 		if (!TheRenderManager || !TheShaderManager || !TheShaderManager->Shaders.Grass || !WorldSceneGraph || !WorldSceneGraph->camera)
@@ -2480,6 +2487,8 @@ namespace {
 		}
 
 		frame.hizFwd[3] = cam->Frustum.Near;
+		frame.hizDim[2] = (float)vpW;
+		frame.hizDim[3] = (float)vpH;
 
 		frame.limits[0] = kMaxGrassVisPerBucket;
 		frame.limits[1] = batchCount;
@@ -2881,7 +2890,7 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	const UINT activeY = sceneVp.Y;
 	const UINT activeW = sceneVp.Width  ? sceneVp.Width  : d0.Width;
 	const UINT activeH = sceneVp.Height ? sceneVp.Height : d0.Height;
-	if (!activeW || !activeH) return;
+	if (!activeW || !activeH) { Active = false; sClaimedPasses.Clear(); return; }
 
 	const bool reversed = TheRenderManager->IsReversedDepth();
 	NiCamera* cam = WorldSceneGraph ? WorldSceneGraph->camera : nullptr;
@@ -3046,8 +3055,7 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		frame.terrainData[1] = ter->Constants.Data.y;              // RoughnessScale
 		frame.terrainData[2] = linScale(ter->Constants.SkyData.x); // SkylightingScale
 		frame.terrainData[3] = ter->Constants.ExtraData.y;         // TerrainSaturation
-		const bool macroOn = !TheSettingManager || TheSettingManager->GetSettingI("Shaders.Terrain.Macro", "Enabled") != 0;
-		frame.terrainMacro[0] = macroOn ? ter->Constants.MacroData.x : 0.0f;
+		frame.terrainMacro[0] = sTerrainMacroOn ? ter->Constants.MacroData.x : 0.0f;
 		frame.terrainMacro[1] = ter->Constants.MacroData.y;
 		frame.terrainMacro[2] = ter->Constants.MacroData.z;
 		frame.terrainMacro[3] = ter->Constants.MacroData.w;
@@ -3078,15 +3086,14 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	const float liveGrassRange = (sGrassFadeRange > 100.0f) ? sGrassFadeRange : (sIniGrassRange ? sIniGrassRange->fValue : 1500.0f);
 	OuterRingLod::GetOuterGrassFade(liveGrassStart, liveGrassRange, frame.outerGrassFade);
 
-	const bool vbOn = TheSettingManager->GetSettingI("Shaders.PBR.Main", "VanillaBridge") != 0;
-	const float vbDielectricMaxRaw = TheSettingManager->GetSettingF("Shaders.PBR.Main", "VanillaBridgeDielectricMax");
-	const float vbDielectricMax = (vbDielectricMaxRaw > 0.0f && vbDielectricMaxRaw < 1.0f) ? (std::max)(vbDielectricMaxRaw, 0.01f) : 1.0f;
+	const bool vbOn = sVanillaBridgeOn;
+	const float vbDielectricMax = sVanillaBridgeDielMax;
 	const float vbRaw = (vbOn && pbr) ? pbr->Constants.Data.x : 0.0f;
 	const bool vbOverMaps = vbRaw > 1.5f;
 	frame.vanillaBridge[0] = vbOn ? std::clamp(vbOverMaps ? (vbRaw - 2.0f) : vbRaw, 0.0f, 1.0f) : 0.0f;
 	frame.vanillaBridge[1] = vbOverMaps ? 1.0f : 0.0f;
 	frame.vanillaBridge[2] = vbDielectricMax;
-	frame.vanillaBridge[3] = 0.0f;
+	frame.vanillaBridge[3] = (DeferredWetness::CompiledIn() && DeferredWetness::WetNow()) ? 1.0f : 0.0f;
 
 	ID3D9NvrExt* ext = DxvkCompute::Extension();
 	const UInt32 zeros[kStatsBytes / 4] = {};
@@ -3436,7 +3443,18 @@ namespace {
 		const bool checkCloth = ClothWind::S.On && ClothWind::S.CompiledIn;
 		const bool checkPlant = !isCube && PlantWind::StaticsOn;
 
-		auto processPass = [&](RenderPass* pass, bool forceAlpha, bool expectSkinned) {
+		for (int i = 0; i < 3; i++) sShadowOrigScratch[i].clear();
+		auto restoreShadowPasses = [&]() {
+			RenderPass* passes[3] = { opaquePass, alphaPass, skinnedPass };
+			for (int i = 0; i < 3; i++) {
+				if (!passes[i] || sShadowOrigScratch[i].empty()) continue;
+				while (!passes[i]->GeometryList.empty()) passes[i]->GeometryList.pop();
+				for (auto it = sShadowOrigScratch[i].rbegin(); it != sShadowOrigScratch[i].rend(); ++it)
+					passes[i]->GeometryList.push(*it);
+			}
+		};
+
+		auto processPass = [&](int passSlot, RenderPass* pass, bool forceAlpha, bool expectSkinned) {
 			if (!pass || pass->GeometryList.empty()) return;
 			sShadowPopScratch.clear();
 			sShadowKeepScratch.clear();
@@ -3445,6 +3463,7 @@ namespace {
 				pass->GeometryList.pop();
 				if (g) sShadowPopScratch.push_back(g);
 			}
+			sShadowOrigScratch[passSlot] = sShadowPopScratch;
 
 			for (NiGeometry* g : sShadowPopScratch) {
 				const UInt32 vt = *(const UInt32*)g;
@@ -3651,9 +3670,9 @@ namespace {
 				pass->GeometryList.push(*it);
 		};
 
-		processPass(opaquePass,  false, false);
-		processPass(alphaPass,   true,  false);
-		processPass(skinnedPass, false, true);
+		processPass(0, opaquePass,  false, false);
+		processPass(1, alphaPass,   true,  false);
+		processPass(2, skinnedPass, false, true);
 
 		UINT bucketOffset[4] = {};
 		UINT bucketCount[4]  = {};
@@ -3709,7 +3728,7 @@ namespace {
 						sunPc.vpRows[c][3] = lightVP.m[3][c];
 					}
 					sunPc.meta[0] = sShadowInstCursor;
-					sunPc.meta[1] = 2097152u;
+					sunPc.meta[1] = kMaxVertices;
 					pushPtr = &sunPc;
 					pushSize = sizeof(sunPc);
 				} else {
@@ -3756,6 +3775,7 @@ namespace {
 				drawDesc.pPushData          = pushPtr;
 				drawDesc.PushDataSize       = pushSize;
 
+				bool anyDrawn = false;
 				for (int b = 0; b < 4; b++) {
 					if (bucketCount[b] == 0u) continue;
 					drawDesc.pPipeline      = (b < 2) ? opaquePipe : alphaPipe;
@@ -3769,15 +3789,21 @@ namespace {
 							sWarnedShadowDraw = true;
 							Logger::Log("[WARNING] GpuDrivenWorld: shadow DrawBindlessIndirectCount failed (hr=0x%08lX)", hrDraw);
 						}
+					} else {
+						anyDrawn = true;
 					}
 				}
+				if (!anyDrawn) restoreShadowPasses();
 			} else {
+				restoreShadowPasses();
 				static bool sWarnedShadowUpload = false;
 				if (!sWarnedShadowUpload) {
 					sWarnedShadowUpload = true;
 					Logger::Log("[WARNING] GpuDrivenWorld: shadow buffer upload failed");
 				}
 			}
+		} else if (totalCmds > 0u) {
+			restoreShadowPasses();
 		}
 
 		if (wantOuterSun && sShadowInstCursor < kMaxShadowInstances && sShadowIndCursor < kMaxShadowInstances) {
@@ -3988,7 +4014,18 @@ void RenderReflCubePass(
 	UInt32 reflBudgetBytes = 0u;
 	const float vpHalfW = (float)vp.Width * 0.5f;
 
-	auto processPass = [&](RenderPass* pass, bool forceAlpha, bool expectSkinned) {
+	for (int i = 0; i < 3; i++) sShadowOrigScratch[i].clear();
+	auto restoreReflPasses = [&]() {
+		RenderPass* passes[3] = { opaquePass, alphaPass, skinnedPass };
+		for (int i = 0; i < 3; i++) {
+			if (!passes[i] || sShadowOrigScratch[i].empty()) continue;
+			while (!passes[i]->GeometryList.empty()) passes[i]->GeometryList.pop();
+			for (auto it = sShadowOrigScratch[i].rbegin(); it != sShadowOrigScratch[i].rend(); ++it)
+				passes[i]->GeometryList.push(*it);
+		}
+	};
+
+	auto processPass = [&](int passSlot, RenderPass* pass, bool forceAlpha, bool expectSkinned) {
 		if (!pass || pass->GeometryList.empty()) return;
 		sShadowPopScratch.clear();
 		sShadowKeepScratch.clear();
@@ -3997,6 +4034,7 @@ void RenderReflCubePass(
 			pass->GeometryList.pop();
 			if (g) sShadowPopScratch.push_back(g);
 		}
+		sShadowOrigScratch[passSlot] = sShadowPopScratch;
 
 		for (NiGeometry* g : sShadowPopScratch) {
 			const BSShaderProperty* preShade = (const BSShaderProperty*)g->propertyState.m_spShadeProperty;
@@ -4012,8 +4050,8 @@ void RenderReflCubePass(
 				hasDist = distSq > 128.0f * 128.0f;
 				if (hasDist && gb->Radius * vpHalfW < 2.0f * sqrtf(distSq)) continue;
 			}
-			auto pushFallback = [&](UInt32& reasonCount) {
-				if (leanMode && !isLandscape && hasDist && gb->Radius * vpHalfW < 4.5f * sqrtf(distSq)) return;
+			auto pushFallback = [&](UInt32& reasonCount, bool allowLeanDrop = true) {
+				if (allowLeanDrop && leanMode && !isLandscape && hasDist && gb->Radius * vpHalfW < 4.5f * sqrtf(distSq)) return;
 				sShadowKeepScratch.push_back(g);
 				fallbackCount++;
 				reasonCount++;
@@ -4084,9 +4122,10 @@ void RenderReflCubePass(
 					pushFallback(fbCap);
 					continue;
 				}
+				const bool hitReflBudget = (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
 				const CachedMesh* mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, reflBudgetMeshes, reflBudgetBytes);
 				if (!mesh) {
-					pushFallback(fbMesh);
+					pushFallback(fbMesh, !hitReflBudget);
 					continue;
 				}
 
@@ -4121,9 +4160,7 @@ void RenderReflCubePass(
 				if (cachedIt != sFrameShadowSkinCache.end()) {
 					const CachedShadowSkin& cs = cachedIt->second;
 					if (instBase + (UInt32)sShadowInstScratch.size() + cs.partCount > kMaxShadowInstances) {
-						sShadowKeepScratch.push_back(g);
-						fallbackCount++;
-						fbCap++;
+						pushFallback(fbCap, false);
 						continue;
 					}
 					for (UInt32 i = 0; i < cs.partCount; i++) {
@@ -4144,19 +4181,16 @@ void RenderReflCubePass(
 				SkinnedPrep skinPrep;
 				if (!PrepareSkinnedPartitions(skin, cam, false, skinPrep)) {
 					if (!skinPrep.unrenderable) {
-						sShadowKeepScratch.push_back(g);
-						fallbackCount++;
-						fbSkin++;
+						pushFallback(fbSkin);
 					}
 					continue;
 				}
 				if (instBase + (UInt32)sShadowInstScratch.size() + skinPrep.partCount > kMaxShadowInstances ||
 					boneBase + (UInt32)(sShadowBoneScratch.size() / 12u) + skinPrep.totalBones > kMaxShadowBones) {
-					sShadowKeepScratch.push_back(g);
-					fallbackCount++;
-					fbCap++;
+					pushFallback(fbCap, false);
 					continue;
 				}
+				const bool hitSkinBudget = (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
 				bool meshOk = true;
 				for (UInt32 i = 0; i < skinPrep.partCount; i++) {
 					const NiSkinPartition::Partition* part = skinPrep.parts[i];
@@ -4164,7 +4198,7 @@ void RenderReflCubePass(
 					if (!skinPrep.meshes[i]) { meshOk = false; break; }
 				}
 				if (!meshOk) {
-					pushFallback(fbMesh);
+					pushFallback(fbMesh, !hitSkinBudget);
 					continue;
 				}
 
@@ -4202,9 +4236,9 @@ void RenderReflCubePass(
 			pass->GeometryList.push(*it);
 	};
 
-	processPass(opaquePass,  false, false);
-	processPass(alphaPass,   true,  false);
-	processPass(skinnedPass, false, true);
+	processPass(0, opaquePass,  false, false);
+	processPass(1, alphaPass,   true,  false);
+	processPass(2, skinnedPass, false, true);
 
 	UINT bucketOffset[4] = {};
 	UINT bucketCount[4]  = {};
@@ -4314,14 +4348,19 @@ void RenderReflCubePass(
 					Logger::Log("UNOFFICIAL GpuDrivenWorld: ReflCube pass active (claimed=%u fallback=%u cmds=%u | vt=%u skin=%u noPpl=%u tex=%u mesh=%u cap=%u)",
 						claimedCount, fallbackCount, totalCmds, fbVt, fbSkin, fbNoPpl, fbTex, fbMesh, fbCap);
 				}
+			} else {
+				restoreReflPasses();
 			}
 		} else {
+			restoreReflPasses();
 			static bool sWarnedReflUpload = false;
 			if (!sWarnedReflUpload) {
 				sWarnedReflUpload = true;
 				Logger::Log("[WARNING] GpuDrivenWorld: ReflCube buffer upload failed");
 			}
 		}
+	} else if (totalCmds > 0u) {
+		restoreReflPasses();
 	}
 }
 
@@ -4622,7 +4661,7 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 	const UINT activeH = sceneVp.Height ? sceneVp.Height : d0.Height;
 	if (!activeW || !activeH) return;
 
-	if (!UploadGrassFrameAndBatches(true)) return;
+	if (!UploadGrassFrameAndBatches(true, activeW, activeH)) return;
 
 	ID3D9NvrExt* ext = DxvkCompute::Extension();
 	const UINT batchCount = (UINT)sGrassBatches.size();
@@ -4898,6 +4937,7 @@ void ForgetRawTexture(IDirect3DTexture9* tex) {
 	if (it == sGrassNormalTexSlots.end()) return;
 	const UINT slot = it->second;
 	sGrassNormalTexSlots.erase(it);
+	UpdateLiveTexSlots();
 	if (slot != 0u && sAssetExt)
 		sAssetExt->UnregisterBindlessSlot(slot);
 }
@@ -4908,6 +4948,8 @@ void ForgetSourceTexture(IDirect3DBaseTexture9* dTex) {
 	if (it == sSourceTexSlots.end()) return;
 	const UINT slot = it->second;
 	sSourceTexSlots.erase(it);
+	sFrameTexCache.Clear();
+	UpdateLiveTexSlots();
 	if (slot != 0u && sAssetExt)
 		sAssetExt->UnregisterBindlessSlot(slot);
 }

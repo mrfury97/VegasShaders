@@ -31,7 +31,7 @@ float FoliageTranslucency(vec3 N, vec3 lback, vec3 pt, vec3 lsun) {
 void main() {
     const uint visIdx = uint(gl_InstanceIndex);
     const uint vtxIdx = uint(gl_VertexIndex);
-    if (visIdx >= (f.limits.x * 2u) || vtxIdx >= 2097152u) {
+    if (visIdx >= (f.limits.x * 2u) || vtxIdx >= 4194304u) {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
         v_worldPos = vec3(0.0); v_lightNormal = vec3(0.0, 0.0, 1.0);
         v_uv = vec2(0.0); v_color = vec4(1.0); v_amount = vec4(0.0);
@@ -66,7 +66,12 @@ void main() {
         dot(f.vpRows[2].xyz, wp) + f.vpRows[2].w,
         dot(f.vpRows[3].xyz, wp) + f.vpRows[3].w);
 
-    gl_Position = vec4(clip.x, -clip.y, clip.z, clip.w);
+    if (f.hizDim.z > 0.5 && f.hizDim.w > 0.5) {
+        const vec2 halfPxClip = vec2(1.0 / f.hizDim.z, 1.0 / f.hizDim.w) * clip.w;
+        gl_Position = vec4(clip.x + halfPxClip.x, -clip.y + halfPxClip.y, clip.z, clip.w);
+    } else {
+        gl_Position = vec4(clip.x, -clip.y, clip.z, clip.w);
+    }
 
     const vec3 sunDir = f.sunDir.xyz;
     float ndotl = clamp(dot(sunDir, lightN), 0.0, 1.0);
@@ -78,9 +83,10 @@ void main() {
 
     float fogAmt = 0.0;
     if (f.fogColor.w > 0.5) {
-        const float dist = length(vec3(clip.xy, clip.w - clip.z));
+        const float fogDepth = (f.limits.z != 0u) ? (clip.w - clip.z) : clip.z;
+        const float dist = length(vec3(clip.xy, fogDepth));
         const float rawFog = clamp((dist - f.fogParams.x) * f.fogParams.y, 0.0, 1.0);
-        fogAmt = pow(rawFog, max(f.fogParams.z, 1.0e-4));
+        fogAmt = (rawFog > 0.0) ? pow(rawFog, max(f.fogParams.z, 1.0e-4)) : 0.0;
     }
 
     const float addlX = f.sunDir.w;

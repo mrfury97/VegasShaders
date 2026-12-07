@@ -28,7 +28,7 @@ layout(location = 2) flat out uint v_texSlot;
 void main() {
     const uint instIdx = uint(gl_InstanceIndex);
     const uint vtxIdx  = uint(gl_VertexIndex);
-    if (instIdx >= pc.meta.x || vtxIdx >= 2097152u) {
+    if (instIdx >= pc.meta.x || vtxIdx >= 4194304u) {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         v_toLight = vec3(0.0);
         v_uv = vec2(0.0);

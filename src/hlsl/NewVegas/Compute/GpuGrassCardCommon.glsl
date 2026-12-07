@@ -29,7 +29,7 @@ struct GpuGrassFrame {
     vec4  hizSide;            // xyz = prevView.side * fu, w = Ou
     vec4  hizUp;              // xyz = prevView.up * (-fv), w = Ow
     vec4  hizFwd;             // xyz = prevView.fwd, w = prevView.n
-    vec4  hizDim;             // x = prevW0, y = prevH0, z = 0, w = 0
+    vec4  hizDim;             // x = prevW0, y = prevH0, z = activeW, w = activeH
     uvec4 prevHizLvl[6];      // x = off, y = w, z = h, w = 0
     uvec4 limits;             // x = maxVisiblePerBucket, y = batchCount, z = reversedDepth, w = 0
     vec4  alphaHash;          // AlphaHash::Constant (x=mode, y=offset, z=width+16*style, w=farCoverage)

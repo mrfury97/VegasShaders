@@ -249,7 +249,7 @@ void main() {
         const float waterRough = mix(0.055, 0.14, smoothstep(6000.0, 36000.0, dist));
 
         o_color    = vec4(outColor, 1.0);
-        o_albedo   = vec4(waterBody * (1.0 - fresnel), 1.0 + fogKeep);
+        o_albedo   = vec4(waterBody * (1.0 - fresnel), 1.0);
         o_material = vec4(1.0 + 16.0, shadeOct.x, waterRough, shadeOct.y);
         o_normal   = vec4(smoothOct.x, smoothOct.y, min(dist, 65000.0), 1.0 + (48.0 * 3.0) / 1024.0);
         return;
@@ -407,7 +407,7 @@ void main() {
     if (!isTerrainSplat && hasGlow && inst.tex.z != 0u) {
         const vec3 glowTex = sampleBindless(inst.tex.z, smpIdx, v_uv, mipBias).rgb;
         const vec3 glowRaw = glowTex * emitCol;
-        const float glowScale = f.pbrEnv.x;
+        const float glowScale = max(f.pbrEnv.x - 1.0e-4, 0.0);
         glowDecouple = (glowScale > 0.0) ? clamp(max(glowRaw.r, max(glowRaw.g, glowRaw.b)), 0.0, 1.0) : 0.0;
         const vec3 glowLin = (gamma > 1.0) ? pow(max(glowRaw, vec3(0.0)), vec3(gamma)) : glowRaw;
         lighting = lighting * (1.0 - glowDecouple) + baseColor * glowLin * (glowScale > 0.0 ? glowScale : 1.0);
@@ -486,8 +486,14 @@ void main() {
                 rough = clamp(mix(rough, bridgeRough, bridgeTMap), 0.02, 1.0);
             }
             const bool metalFromMap = (-inst.matParams2.y - 1.0) >= 7.5;
-            if (metalFromMap)
-                metal = clamp(rmaos.g, 0.0, 1.0) * f.pbrEnv.w;
+            if (metalFromMap) {
+                metal = clamp(rmaos.g, 0.0, 1.0);
+            } else if (isEnvMapped) {
+                const float envMaskVal = (inst.tex.w != 0u) ? sampleBindless(inst.tex.w, smpIdx, v_uv, mipBias).g : mix(gloss, 1.0, 0.0);
+                metal = clamp(inst.matParams.y * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
+            } else if (inst.matParams.y > 0.0) {
+                metal = clamp(inst.matParams.y, 0.0, 1.0) * f.pbrEnv.w;
+            }
         } else if (isEnvMapped) {
             const float envMaskVal = (inst.tex.w != 0u)
                 ? sampleBindless(inst.tex.w, smpIdx, v_uv, mipBias).g
@@ -520,7 +526,7 @@ void main() {
     rough = mix(rough, 1.0, glowDecouple);
     metal *= (1.0 - glowDecouple);
 
-    const float gbv2Rough = noHighlight ? (-2.0 - rough) : rough;
+    const float gbv2Rough = (noHighlight && metal <= 0.0) ? (-2.0 - rough) : rough;
 
     const float matClass = float((flags >> 8u) & 0xFu);
     const float specBit  = outSpecBit ? 16.0 : 0.0;
@@ -528,17 +534,22 @@ void main() {
     const vec2 shadeOct  = encodeNormal(shadeN);
     const vec2 smoothOct = encodeNormal(smoothN);
 
-    float normAlpha = 1.0;
+    const bool isActorGear = (matClass > 1.5 && matClass < 2.5) || ((flags & GW_FLAG_SKINNED) != 0u);
+    float sCode = 0.0;
     if (!isTerrainSplat && (hasRmaos || bridgeT > 0.001)) {
         const float plainF0 = hasRmaos ? (0.04 * rmaos.a) : 0.04;
         const float cappedBridgeF0 = min(bridgeF0, f.vanillaBridge.z);
         const float f0 = mix(plainF0, cappedBridgeF0, bridgeT) * (1.0 - glowDecouple);
-        const float s = 1.0 + floor(clamp(f0 * 12.5, 0.0, 1.0) * 8.0 + 0.5);
-        normAlpha = 1.0 + (48.0 * s) / 1024.0;
+        sCode = 1.0 + floor(clamp(f0 * 12.5, 0.0, 1.0) * 8.0 + 0.5);
     }
+    const float normAlpha = isActorGear
+        ? ((sCode > 0.0) ? (2.0 - (48.0 * sCode) / 1024.0) : 2.0)
+        : ((sCode > 0.0) ? (1.0 + (48.0 * sCode) / 1024.0) : 1.0);
+    const bool outerWetLand = isTerrainSplat && (f.vanillaBridge.w > 0.5);
+    const float matR = outerWetLand ? 4.5 : (matClass + specBit + farLandMark + 0.49 * metal);
 
     o_color    = vec4(outColor, 1.0);
     o_albedo   = vec4(outAlbedo, (hasSun ? 1.0 : 3.0) + fogKeep);
-    o_material = vec4(matClass + specBit + farLandMark + 0.49 * metal, shadeOct.x, gbv2Rough, shadeOct.y);
+    o_material = vec4(matR, shadeOct.x, gbv2Rough, shadeOct.y);
     o_normal   = vec4(smoothOct.x, smoothOct.y, min(length(v_worldPos), 65000.0), normAlpha);
 }

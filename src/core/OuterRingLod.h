@@ -62,6 +62,7 @@ namespace detail {
 		uint32_t flags;
 		float    pos[3];
 		float    rot[3];
+		float    mat[9];
 		float    scale;
 		float    alphaRef;
 		float    bmin[3];
@@ -158,6 +159,7 @@ namespace detail {
 	inline std::vector<RetiredSlot>                 RetiredGrassSlots;
 	inline uint32_t                                 TickCounter = 0;
 	inline std::unordered_map<uint64_t, OuterMatResolved> MatCache;
+	inline uint32_t                                 MatCacheRev = 0xFFFFFFFFu;
 	inline std::vector<std::pair<int64_t, int32_t>> ActiveOuterKeys;
 	inline std::vector<std::pair<int64_t, int32_t>> ActiveTerrainKeys;
 	inline std::vector<std::pair<int64_t, int32_t>> ActiveGrassKeys;
@@ -807,7 +809,9 @@ namespace detail {
 				const uint8_t* bulk = AssetBank::GetBulkPtr() + slotOff;
 				NvrOuterCellHeader hdr = {};
 				memcpy(&hdr, bulk, sizeof(hdr));
-				if (hdr.totalBytes <= cc.comp.bufferSize && hdr.texTableOffset >= sizeof(hdr)) {
+				if (hdr.totalBytes <= cc.comp.bufferSize && hdr.texTableOffset >= sizeof(hdr) &&
+				    hdr.texTableOffset <= hdr.totalBytes &&
+				    sizeof(NvrOuterCellHeader) + (uint64_t)hdr.instCount * sizeof(NvrOuterSubmeshInst) <= hdr.texTableOffset) {
 					std::vector<int32_t> localTexMap(hdr.texCount, -1);
 					const char* tp = (const char*)(bulk + hdr.texTableOffset);
 					const char* tend = (const char*)(bulk + hdr.totalBytes);
@@ -832,6 +836,13 @@ namespace detail {
 						memcpy(ci.pos, s.pos, 12);
 						memcpy(ci.rot, s.rot, 12);
 						ci.scale        = s.scale;
+						{
+							float r[3][3];
+							detail::EulerXYZ(s.rot[0], s.rot[1], s.rot[2], r);
+							for (int row = 0; row < 3; row++)
+								for (int col = 0; col < 3; col++)
+									ci.mat[row * 3 + col] = r[row][col] * s.scale;
+						}
 						ci.alphaRef     = s.alphaRef;
 						memcpy(ci.bmin, s.bmin, 12);
 						memcpy(ci.bmax, s.bmax, 12);
@@ -1433,6 +1444,10 @@ namespace detail {
 			if (fl > 1.0e-4) { fwdX = fx / fl; fwdY = fy / fl; fwdZ = fz / fl; hasFwd = true; }
 		}
 
+		if (TheSettingManager && detail::MatCacheRev != TheSettingManager->SettingsRevision) {
+			detail::MatCache.clear();
+			detail::MatCacheRev = TheSettingManager->SettingsRevision;
+		}
 		uint32_t bushEmitted = 0;
 		uint32_t waterEmitted = 0;
 		uint32_t grassEmitted = 0;
@@ -1544,16 +1559,12 @@ namespace detail {
 				UINT normSlot = resolveSlot(src.normTexId);
 				UINT glowSlot = resolveSlot(src.glowTexId);
 
-				float r[3][3];
-				detail::EulerXYZ(src.rot[0], src.rot[1], src.rot[2], r);
-				const float sc = src.scale;
-
 				typename Vec::value_type inst = {};
-				inst.row0[0] = r[0][0] * sc; inst.row0[1] = r[0][1] * sc; inst.row0[2] = r[0][2] * sc;
+				inst.row0[0] = src.mat[0]; inst.row0[1] = src.mat[1]; inst.row0[2] = src.mat[2];
 				inst.row0[3] = (float)((double)src.pos[0] - camOrigin[0]);
-				inst.row1[0] = r[1][0] * sc; inst.row1[1] = r[1][1] * sc; inst.row1[2] = r[1][2] * sc;
+				inst.row1[0] = src.mat[3]; inst.row1[1] = src.mat[4]; inst.row1[2] = src.mat[5];
 				inst.row1[3] = (float)((double)src.pos[1] - camOrigin[1]);
-				inst.row2[0] = r[2][0] * sc; inst.row2[1] = r[2][1] * sc; inst.row2[2] = r[2][2] * sc;
+				inst.row2[0] = src.mat[6]; inst.row2[1] = src.mat[7]; inst.row2[2] = src.mat[8];
 				inst.row2[3] = (float)((double)src.pos[2] - camOrigin[2]) - ((isOuterWater && cellCheb <= detail::LastRIn) ? 2.0f : 0.0f);
 
 				inst.bmin[0] = src.bmin[0]; inst.bmin[1] = src.bmin[1]; inst.bmin[2] = src.bmin[2];
@@ -1614,8 +1625,12 @@ namespace detail {
 
 					OuterMatResolved mr = {};
 					if (!isOuterGrass && detail::MatResolver && src.diffTexId >= 0 && (size_t)src.diffTexId < detail::Textures.size()) {
-						const uint64_t mkey = ((uint64_t)(uint32_t)src.diffTexId << 16)
-							| (uint64_t)(fl & 0xC004u)
+						const uint64_t spBits = (uint64_t)(uint32_t)(std::clamp(src.specPower, 0.0f, 4096.0f) * 16.0f + 0.5f);
+						const uint64_t evBits = (uint64_t)(uint32_t)(std::clamp(src.envMapScale, 0.0f, 16.0f) * 256.0f + 0.5f);
+						const uint64_t mkey = ((uint64_t)(uint32_t)src.diffTexId << 32)
+							| ((spBits & 0xFFFFull) << 16)
+							| ((evBits & 0x3FFFull) << 2)
+							| ((uint64_t)(fl & 0xC004u) * 0x9E3779B1ull)
 							| (hasEnvMask ? 1ull : 0ull)
 							| (isEmissive ? 2ull : 0ull);
 						auto mit = detail::MatCache.find(mkey);
@@ -1647,7 +1662,10 @@ namespace detail {
 					const float packedShine = mr.replaceAuthored ? -baseShine : baseShine;
 					if (rmaosSlot != 0u) {
 						inst.matParams[0]  = mr.roughMin;
-						inst.matParams[1]  = (mr.hasRule && mr.metal <= 0.0f) ? -1.0f : 0.0f;
+						if (mr.rmaosMetalFromMap)
+							inst.matParams[1] = (mr.hasRule && mr.metal <= 0.0f) ? -1.0f : 0.0f;
+						else
+							inst.matParams[1] = useEnvMap ? (std::clamp(src.envMapScale, 0.0f, 4.0f) * mr.envAmount) : mr.metal;
 						inst.matParams[2]  = src.emit[0];
 						inst.matParams[3]  = src.emit[1];
 						inst.matParams2[0] = src.emit[2];
@@ -1839,8 +1857,6 @@ namespace detail {
 					const float rz = (float)((double)src.pos[2] - camOrigin[2]) - (isTerrain ? landDrop : 0.0f);
 					if (!isTerrain && cellCheb > detail::LastRIn && (rx * rx + ry * ry) > objMaxDist * objMaxDist) continue;
 
-					float r[3][3];
-					detail::EulerXYZ(src.rot[0], src.rot[1], src.rot[2], r);
 					const float sc = src.scale;
 
 					const float dxL = src.bmax[0] - src.bmin[0];
@@ -1855,7 +1871,7 @@ namespace detail {
 					float wb1[3] = { rx, ry, rz };
 					for (int row = 0; row < 3; row++) {
 						for (int col = 0; col < 3; col++) {
-							const float m = r[row][col] * sc;
+							const float m = src.mat[row * 3 + col];
 							const float a = m * src.bmin[col];
 							const float b = m * src.bmax[col];
 							if (a < b) { wb0[row] += a; wb1[row] += b; }
@@ -1877,9 +1893,9 @@ namespace detail {
 					const int bucket = (wantAlpha ? 2 : 0) + (instTwoSided ? 1 : 0);
 
 					typename ShadowInstVec::value_type inst = {};
-					inst.row0[0] = r[0][0] * sc; inst.row0[1] = r[0][1] * sc; inst.row0[2] = r[0][2] * sc; inst.row0[3] = rx;
-					inst.row1[0] = r[1][0] * sc; inst.row1[1] = r[1][1] * sc; inst.row1[2] = r[1][2] * sc; inst.row1[3] = ry;
-					inst.row2[0] = r[2][0] * sc; inst.row2[1] = r[2][1] * sc; inst.row2[2] = r[2][2] * sc; inst.row2[3] = rz;
+					inst.row0[0] = src.mat[0]; inst.row0[1] = src.mat[1]; inst.row0[2] = src.mat[2]; inst.row0[3] = rx;
+					inst.row1[0] = src.mat[3]; inst.row1[1] = src.mat[4]; inst.row1[2] = src.mat[5]; inst.row1[3] = ry;
+					inst.row2[0] = src.mat[6]; inst.row2[1] = src.mat[7]; inst.row2[2] = src.mat[8]; inst.row2[3] = rz;
 					inst.info[0] = 0u;
 					inst.info[1] = diffSlot;
 

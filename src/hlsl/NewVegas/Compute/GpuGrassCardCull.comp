@@ -105,7 +105,7 @@ void main() {
             dot(pc.shadowVpRows[3].xyz, relPos) + pc.shadowVpRows[3].w);
         const float sw = max(abs(sclip.w), 1.0e-4);
         const float margin = 1.25 * sw + 96.0 * (abs(pc.shadowVpRows[0].x) + abs(pc.shadowVpRows[0].y));
-        if (abs(sclip.x) > sw + 0.35 || abs(sclip.y) > sw + 0.35) return;
+        if (abs(sclip.x) > margin || abs(sclip.y) > margin) return;
 
         const uint localSlot = atomicAdd(cmds[batchIdx].instanceCount, 1u);
         const uint outIdx = cmds[batchIdx].firstInstance + localSlot;

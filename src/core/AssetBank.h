@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,6 +50,7 @@ namespace AssetBank {
 		inline uint64_t                  LastWaitedTimeline = 0;
 		inline std::unordered_map<uint64_t, CompletionItem> Completed;
 		inline std::unordered_set<uint64_t> CancelledReqIds;
+		inline std::deque<uint64_t>         CancelledReqFifo;
 		inline std::vector<void(*)()>    ShutdownCallbacks;
 		inline std::unordered_set<std::string> BsaSidecars;
 		inline std::mutex                ReqMutex;
@@ -126,6 +128,7 @@ namespace AssetBank {
 
 			char docs[MAX_PATH] = {};
 			if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_MYDOCUMENTS, nullptr, SHGFP_TYPE_CURRENT, docs))) {
+				parseIniArchiveList(std::string(docs) + "\\My Games\\FalloutNV\\FalloutCustom.ini");
 				parseIniArchiveList(std::string(docs) + "\\My Games\\FalloutNV\\Fallout.ini");
 			}
 			parseIniArchiveList(WideToUtf8(GameDirW()) + "\\Fallout_default.ini");
@@ -295,8 +298,13 @@ namespace AssetBank {
 			detail::Completed.erase(it);
 			return;
 		}
-		if (detail::CancelledReqIds.size() < 8192u)
-			detail::CancelledReqIds.insert(reqId);
+		if (detail::CancelledReqIds.insert(reqId).second) {
+			detail::CancelledReqFifo.push_back(reqId);
+			while (detail::CancelledReqFifo.size() > 8192u) {
+				detail::CancelledReqIds.erase(detail::CancelledReqFifo.front());
+				detail::CancelledReqFifo.pop_front();
+			}
+		}
 	}
 
 	inline void PollCompletions() {
@@ -342,7 +350,7 @@ namespace AssetBank {
 						item.comp.status = (int32_t)hr;
 						Logger::Log("[WARNING] AssetBank: ImportSharedImage failed (hr=0x%08lX, %ux%u fmt=%u mips=%u)",
 							hr, c.width, c.height, c.vkFormat, c.mipLevels);
-						if (c.resourceId) ReleaseRemoteResource(c.resourceId);
+						if (c.resourceId) { ReleaseRemoteResource(c.resourceId); item.comp.resourceId = 0u; }
 					} else if (c.timelineVal > maxTimelineToWait) {
 						maxTimelineToWait = c.timelineVal;
 					}
@@ -362,7 +370,7 @@ namespace AssetBank {
 						item.comp.status = (int32_t)hr;
 						Logger::Log("[WARNING] AssetBank: ImportSharedBuffer failed (hr=0x%08lX, size=%llu)",
 							hr, (unsigned long long)c.bufferSize);
-						if (c.resourceId) ReleaseRemoteResource(c.resourceId);
+						if (c.resourceId) { ReleaseRemoteResource(c.resourceId); item.comp.resourceId = 0u; }
 					} else if (c.timelineVal > maxTimelineToWait) {
 						maxTimelineToWait = c.timelineVal;
 					}

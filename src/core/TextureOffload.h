@@ -196,12 +196,15 @@ namespace detail {
 		if (p.empty() || p.size() >= 256u) return false;
 		// UI / menus / fonts / Pip-Boy / map
 		if (HasAnySubstr(p, {
-			"interface\\", "menus\\", "fonts\\", "pipboy", "loading", "hud\\", "cursor", "shared\\", "map\\"
+			"interface\\", "menus\\", "fonts\\", "pipboy", "\\loading", "hud\\", "cursor", "shared\\", "map\\"
 		})) return false;
 		// FaceGen / characters / actors / creatures / skin / hair / eyes / gear
 		if (HasAnySubstr(p, {
-			"characters\\", "actors\\", "creatures\\", "facegen", "\\head", "eyes", "hair",
-			"skin", "armor\\", "clothes", "hand", "body", "face", "beard", "brow", "teeth", "mouth"
+			"characters\\", "actors\\", "creatures\\", "facegen",
+			"\\head", "\\eyes", "_eyes", "\\hair", "_hair",
+			"\\skin", "_skin", "armor\\", "clothes",
+			"\\hand", "_hand", "\\body", "_body", "\\face", "_face",
+			"\\beard", "_beard", "\\brow", "_brow", "\\teeth", "_teeth", "\\mouth", "_mouth"
 		})) return false;
 		// Landscape / terrain / LOD / sky / water / FX / decals / particles / PBR sidecars
 		if (HasAnySubstr(p, {
@@ -408,8 +411,8 @@ namespace detail {
 
 			detail::OffloadLease* lease = new detail::OffloadLease(ri.image, ri.remoteId, stub, ri.vramBytes);
 			if (FAILED(stub->SetPrivateData(detail::kOffloadLeaseGuid, static_cast<IUnknown*>(lease), sizeof(IUnknown*), D3DSPD_IUNKNOWN))) {
-				lease->Release();
 				stub->Release();
+				lease->Release();
 				detail::ReadyByPath.erase(rit);
 				detail::FailedPaths.insert(normPath);
 				return;
@@ -420,7 +423,10 @@ namespace detail {
 			lease->Release(); // DXVK ComPrivateData now owns its reference on the stub
 
 			detail::ClearTextureFromStages(dev, orig);
-			GpuDrivenWorld::ForgetSourceTexture(orig);
+			{
+				std::lock_guard<std::mutex> lk(detail::ForgetMutex);
+				detail::PendingForgetStubs.push_back(orig);
+			}
 
 			// Swap rendererData->dTexture in place while preserving rd->width / rd->height / rd->Levels
 			rd->dTexture = stub;

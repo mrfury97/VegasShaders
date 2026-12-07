@@ -54,6 +54,7 @@ while read -r out src env defs; do
 done <<'CUSTOM_VARIANTS'
 GpuWorldCullPass1        GpuWorldCull.comp           vulkan1.2
 GpuWorldCullPass2        GpuWorldCull.comp           vulkan1.2 -DPASS2
+GpuWorldOpaque.frag      GpuWorld.frag               vulkan1.2 -DGPU_WORLD_OPAQUE
 GpuWorldHizBase          GpuWorldHizBuild.comp       vulkan1.1
 GpuWorldHizMip           GpuWorldHizBuild.comp       vulkan1.1 -DMIP_PASS
 GpuGrassNearVS           GpuGrass.vert               vulkan1.1 -DGG_FAR=0
