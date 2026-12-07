@@ -84,6 +84,10 @@ void main() {
         // Push handing-off outer terrain & outer objects slightly further from camera so newly loaded inner 5x5 geometry wins Z cleanly without fighting
         const float zNudge = (f.terrainAmbient.w > 0.5) ? -2.5e-5 : 2.5e-5;
         finalZ += zNudge * clip.w;
+    } else if (f.camWorldPos.w <= 0.5 && (inst.geom.w & (GW_FLAG_SKINNED | GW_FLAG_PLANT_WIND)) == 0u && (inst.geom.w & GW_FLAG_DECAL) != 0u) {
+        // Match Gamebryo BSSP_DECAL polygon offset toward camera so static decals never Z-fight
+        const float decalNudge = (f.terrainAmbient.w > 0.5) ? 4.0e-5 : -4.0e-5;
+        finalZ += decalNudge * clip.w;
     }
     gl_Position = vec4(clip.x + halfPxClip.x, -clip.y + halfPxClip.y, finalZ, clip.w);
 

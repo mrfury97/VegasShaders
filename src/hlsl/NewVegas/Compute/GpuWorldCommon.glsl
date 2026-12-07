@@ -57,7 +57,14 @@ struct GpuWorldFrame {
     vec4  outerObjClip;    // x = outerObjRadius (0 off), y = invFeather, z = ditherFrameOff, w = active
     vec4  outerTerClip;    // x = outerTerRadius (0 off), y = invFeather, z = ditherFrameOff, w = active
     vec4  outerGrassFade;  // x = innerStart, y = innerEnd, z = outerStart, w = outerEnd
-    vec4  vanillaBridge;   // x = amount (0..1, 0 off), y = overMaps (0/1), z = dielectricMax, w = unused
+    vec4  vanillaBridge;   // x = amount (0..1, 0 off), y = overMaps (0/1), z = dielectricMax, w = wetNow (0/1)
+    vec4  dustData;        // TESR_DustData: x=amount (0 off), y=1/size, z=upFrom, w=upFull
+    vec4  dustColor;       // TESR_DustColor: rgb=linear dust color, w=patchiness
+    vec4  dustOrigin;      // TESR_DustOrigin: xyz=camWorldPos, w=variation
+    vec4  microShadow;     // TESR_MicroShadow: x=strength, y=bounce, z=flags (<1.5 microShadow on), w=parallaxShadowOff
+    vec4  terrainVarData;  // TESR_TerrainVariationData: x=latticeScale (0 off), y=heightInfluence, z=startDist, w=fadeRange
+    vec4  terrainVarExtra; // TESR_TerrainVariationExtra: x=normalMapsOn
+    vec4  parallaxData;    // TESR_ParallaxData: x=heightScale (0 off), y=pbrOn, z=0, w=parallaxLite
 };
 
 // geom.w flags:
@@ -77,7 +84,7 @@ struct GpuWorldFrame {
 // bit 16: skinned (BonesBuf palette)
 // bits 17..30: boneBase when skinned (0..16383, 14-bit)
 // rigid outer pass: bits 17..19 = outerGrass/outerBush/outerWater
-// rigid near pass: bit 30 = GW_FLAG_PLANT_WIND (bits 17..29 = windSlot, vec4Base = windSlot * 6), bit 31 = GW_FLAG_MODEL_SPACE_NORM
+// rigid near pass: bit 28 = GW_FLAG_DECAL, bit 29 = GW_FLAG_PARALLAX, bit 30 = GW_FLAG_PLANT_WIND (bits 17..29 = windSlot, vec4Base = windSlot * 6), bit 31 = GW_FLAG_MODEL_SPACE_NORM
 #define GW_FLAG_TWO_SIDED        0x0001u
 #define GW_FLAG_ALPHA_TEST       0x0002u
 #define GW_FLAG_SPECULAR         0x0004u
@@ -94,6 +101,8 @@ struct GpuWorldFrame {
 #define GW_FLAG_OUTER_GRASS      0x00020000u
 #define GW_FLAG_OUTER_BUSH       0x00040000u
 #define GW_FLAG_OUTER_WATER      0x00080000u
+#define GW_FLAG_DECAL            0x10000000u
+#define GW_FLAG_PARALLAX         0x20000000u
 #define GW_FLAG_PLANT_WIND       0x40000000u
 #define GW_FLAG_MODEL_SPACE_NORM 0x80000000u
 

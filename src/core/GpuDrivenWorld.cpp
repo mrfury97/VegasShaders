@@ -23,6 +23,7 @@
 #include "../effects/Grass/Grass.h"
 #include "../effects/PBR/PBR.h"
 #include "../effects/ShadowsExteriors/ShadowsExterior.h"
+#include "../effects/POM/POM.h"
 #include "../effects/Terrain/Terrain.h"
 #include "../effects/Water/Water.h"
 #include "AlphaHash.h"
@@ -86,6 +87,8 @@ namespace {
 	constexpr UInt32 kFlagEnvMapped       = 0x4000u;
 	constexpr UInt32 kFlagHasGlow         = 0x8000u;
 	constexpr UInt32 kFlagSkinned         = 0x00010000u;
+	constexpr UInt32 kFlagDecal           = 0x10000000u;
+	constexpr UInt32 kFlagParallax        = 0x20000000u;
 	constexpr UInt32 kFlagPlantWind       = 0x40000000u;
 	constexpr UInt32 kFlagModelSpaceNorm  = 0x80000000u;
 
@@ -170,8 +173,15 @@ namespace {
 		float  outerTerClip[4];
 		float  outerGrassFade[4];
 		float  vanillaBridge[4];
+		float  dustData[4];
+		float  dustColor[4];
+		float  dustOrigin[4];
+		float  microShadow[4];
+		float  terrainVarData[4];
+		float  terrainVarExtra[4];
+		float  parallaxData[4];
 	};
-	static_assert(sizeof(GpuWorldFrame) == 1008, "GpuWorldFrame must match GpuWorldCommon.glsl (1008 bytes)");
+	static_assert(sizeof(GpuWorldFrame) == 1120, "GpuWorldFrame must match GpuWorldCommon.glsl (1120 bytes)");
 
 	struct alignas(16) GpuGrassFrame {
 		float  vpRows[4][4];
@@ -309,6 +319,7 @@ namespace {
 	int    sDebugMode            = 0;
 	bool   sGpuGrassWanted       = false;
 	bool   sTerrainMacroOn       = true;
+	bool   sTerrainVarOn         = false;
 	bool   sVanillaBridgeOn      = true;
 	float  sVanillaBridgeDielMax = 1.0f;
 	bool   sOuterTickedThisFrame = false;
@@ -673,6 +684,7 @@ namespace {
 		sDebugMode = TheSettingManager->Config.FillNode(&node, "Main.Main.Performance", "GpuDrivenWorldDebug") ? (int)node.IntValue : 0;
 		sGpuGrassWanted = TheSettingManager->Config.FillNode(&node, "Shaders.Grass.GPUGrass", "Enabled") && node.BoolValue;
 		sTerrainMacroOn = !TheSettingManager->Config.FillNode(&node, "Shaders.Terrain.Macro", "Enabled") || node.BoolValue;
+		sTerrainVarOn = TheSettingManager->Config.FillNode(&node, "Shaders.Terrain.Variation", "Enabled") && node.BoolValue;
 		sVanillaBridgeOn = !TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "VanillaBridge") || node.BoolValue;
 		const float vbRawMax = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "VanillaBridgeDielectricMax") ? node.FloatValue : 1.0f;
 		sVanillaBridgeDielMax = (vbRawMax > 0.0f && vbRawMax < 1.0f) ? (std::max)(vbRawMax, 0.01f) : 1.0f;
@@ -1469,7 +1481,7 @@ namespace {
 	bool IsClaimablePassId(UInt16 id) {
 		if (id == 0xFCu || id == 0xFDu) return true;
 		if (id >= 0xC3u && id <= 0xFAu) return true;
-		if ((id >= 0x95u && id <= 0xC2u) || id == 0xFBu || (id >= 0xFEu && id <= 0x12Bu && id != 0x102u)) return true;
+		if ((id >= 0x95u && id <= 0xC2u) || id == 0xFBu || (id >= 0xFEu && id <= 0x12Bu)) return true;
 		if (id >= 0x17Fu && id <= 0x1BAu) return true;
 		return false;
 	}
@@ -1996,8 +2008,12 @@ namespace {
 			0x00000002u | 0x00000008u | 0x00080000u |
 			(1u << BSSP_REFRACTION) | (1u << BSSP_FIRE_REFRACTION);
 		if (fl0 & kSpecialEnv) return FailPass(FbEnvMap);
-		if (fl0 & kParallax)   return FailPass(FbParallax);
-		if (fl0 & kDecal)      return FailPass(FbDecal);
+		const bool wantParallax = (fl0 & kParallax) != 0u;
+		const bool isDynDecal = (fl0 & (1u << BSSP_DYNAMIC_DECAL)) != 0u;
+		const bool hasDecal = (fl0 & (1u << BSSP_DECAL)) != 0u;
+		if (isDynDecal || (isSkinned && hasDecal)) return FailPass(FbDecal);
+		const bool isStaticDecal = !isSkinned && hasDecal;
+		if (wantParallax && (isSkinned || isStaticDecal)) return FailPass(FbParallax);
 		const UInt32 otherSkip0 = isSkinned
 			? (kOtherSkipFlags0 & ~0x00000002u)
 			: (kOtherSkipFlags0 & ~BSShaderProperty::Model_Space_Normals);
@@ -2038,7 +2054,7 @@ namespace {
 			}
 			return FailPass(FbShaderProp);
 		}
-		if ((tex[3] && *tex[3]) || (!isEnvMapped && ((tex[4] && *tex[4]) || (tex[5] && *tex[5])))) return FailPass(FbMultiTex);
+		if (((tex[3] && *tex[3]) && !wantParallax) || (!isEnvMapped && ((tex[4] && *tex[4]) || (tex[5] && *tex[5])))) return FailPass(FbMultiTex);
 
 		NiSourceTexture* diffuseTex = *tex[0];
 		NiSourceTexture* rawNormTex = (tex[1] && *tex[1]) ? *tex[1] : nullptr;
@@ -2089,9 +2105,13 @@ namespace {
 
 		const bool hasRmaos = (matInfo.rmaosTex != nullptr);
 		const bool useEnvMap = !hasRmaos && isEnvMapped && matInfo.envLive;
+		const bool isParallax = wantParallax && !isSkinned && !isStaticDecal && !hasRmaos && !useEnvMap && (tex[3] && *tex[3]);
+		if (wantParallax && !isParallax) return FailPass(FbParallax);
 		UINT envMaskSlot = 0;
 		if (hasRmaos) {
 			if (!RegisterRawTexture(matInfo.rmaosTex, envMaskSlot)) return FailPass(FbTexReg);
+		} else if (isParallax) {
+			if (!RegisterSourceTexture(*tex[3], envMaskSlot)) return FailPass(FbTexReg);
 		} else if (useEnvMap && tex[5] && *tex[5]) {
 			RegisterSourceTexture(*tex[5], envMaskSlot);
 		}
@@ -2147,6 +2167,8 @@ namespace {
 		if (isExterior)      baseFlags |= kFlagIsExterior;
 		if (useEnvMap)       baseFlags |= kFlagEnvMapped;
 		if (glowSlot)        baseFlags |= kFlagHasGlow;
+		if (isParallax)      baseFlags |= kFlagParallax;
+		if (isStaticDecal)   baseFlags |= kFlagDecal;
 		if (isModelSpaceNorm)baseFlags |= kFlagModelSpaceNorm;
 		baseFlags |= ((UInt32)(matInfo.matClass & 0xFu) << 8u);
 
@@ -2186,7 +2208,7 @@ namespace {
 		inst.matParams2[3] = matInfo.roughMax;
 
 		float plantC[24] = {};
-		const bool hasPlantWind = (!isSkinned && matInfo.plantWind) ? PlantWind::ComputeParams(g, diffuseTex, plantC) : false;
+		const bool hasPlantWind = (!isSkinned && !isParallax && !isStaticDecal && matInfo.plantWind) ? PlantWind::ComputeParams(g, diffuseTex, plantC) : false;
 		const UInt32 curBones = (UInt32)(sBones.size() / 12u);
 		const UInt32 alignedBones = (curBones + 1u) & ~1u;
 		if (hasPlantWind && (alignedBones + 2u > kMaxBones || (alignedBones >> 1u) > 0x1FFFu))
@@ -3140,6 +3162,31 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	frame.vanillaBridge[1] = vbOverMaps ? 1.0f : 0.0f;
 	frame.vanillaBridge[2] = vbDielectricMax;
 	frame.vanillaBridge[3] = (DeferredWetness::CompiledIn() && DeferredWetness::WetNow()) ? 1.0f : 0.0f;
+
+	if (pbr) {
+		frame.dustData[0] = pbr->DustData.x; frame.dustData[1] = pbr->DustData.y;
+		frame.dustData[2] = pbr->DustData.z; frame.dustData[3] = pbr->DustData.w;
+		frame.dustColor[0] = pbr->DustColor.x; frame.dustColor[1] = pbr->DustColor.y;
+		frame.dustColor[2] = pbr->DustColor.z; frame.dustColor[3] = pbr->DustColor.w;
+		frame.dustOrigin[0] = pbr->DustOrigin.x; frame.dustOrigin[1] = pbr->DustOrigin.y;
+		frame.dustOrigin[2] = pbr->DustOrigin.z; frame.dustOrigin[3] = pbr->DustOrigin.w;
+		frame.microShadow[0] = pbr->MicroShadow.x; frame.microShadow[1] = pbr->MicroShadow.y;
+		frame.microShadow[2] = pbr->MicroShadow.z; frame.microShadow[3] = pbr->MicroShadow.w;
+	}
+	if (ter && sTerrainVarOn) {
+		frame.terrainVarData[0] = ter->Constants.VariationData.x;
+		frame.terrainVarData[1] = ter->Constants.VariationData.y;
+		frame.terrainVarData[2] = ter->Constants.VariationData.z;
+		frame.terrainVarData[3] = ter->Constants.VariationData.w;
+		frame.terrainVarExtra[0] = ter->Constants.VariationExtra.x;
+	}
+	const POMShaders* pom = TheShaderManager ? TheShaderManager->Shaders.POM : nullptr;
+	if (pom) {
+		frame.parallaxData[0] = pom->Constants.Data.x;
+		frame.parallaxData[1] = pom->Constants.Data.y;
+		frame.parallaxData[2] = pom->Constants.Data.z;
+		frame.parallaxData[3] = pom->Constants.Data.w;
+	}
 
 	ID3D9NvrExt* ext = DxvkCompute::Extension();
 	const UInt32 zeros[kStatsBytes / 4] = {};
@@ -4306,8 +4353,16 @@ void RenderReflCubePass(
 		totalCmds += bucketCount[b];
 	}
 
-	if (totalCmds > 0u && sShadowIndCursor + totalCmds <= kMaxShadowInstances) {
-		ID3D9NvrExt* ext = DxvkCompute::Extension();
+	ID3D9NvrExt* ext = DxvkCompute::Extension();
+	const bool wantOuterRefl = sWanted && TheShaderManager && TheShaderManager->GameState.isExterior &&
+		OuterRingLod::HasRenderableData() && OuterRingLod::GetVertexBuffer() && OuterRingLod::GetIndexBuffer();
+	const bool hasNearRefl = (totalCmds > 0u && sShadowIndCursor + totalCmds <= kMaxShadowInstances);
+	bool reflParamsUploaded = false;
+	if (hasNearRefl || wantOuterRefl) {
+		reflParamsUploaded = SUCCEEDED(ext->UpdateBuffer(sReflCubeParamsBuf, 0u, 21u * 16u, psConsts));
+	}
+
+	if (hasNearRefl) {
 		sShadowIndPackScratch.clear();
 		if (sShadowIndPackScratch.capacity() < totalCmds) sShadowIndPackScratch.reserve(totalCmds);
 		for (int b = 0; b < 4; b++) {
@@ -4315,7 +4370,7 @@ void RenderReflCubePass(
 				sShadowIndPackScratch.insert(sShadowIndPackScratch.end(), sShadowIndBuckets[b].begin(), sShadowIndBuckets[b].end());
 		}
 
-		bool uploadOk = SUCCEEDED(ext->UpdateBuffer(sReflCubeParamsBuf, 0u, 21u * 16u, psConsts));
+		bool uploadOk = reflParamsUploaded;
 		if (uploadOk) {
 			uploadOk = UploadBufferChunked(ext, sShadowInstBuf,
 				instBase * (UINT)sizeof(GpuShadowInstance),
@@ -4350,6 +4405,7 @@ void RenderReflCubePass(
 				pc.vpRows[c][3] = faceVP.m[3][c];
 			}
 			pc.meta[0] = sShadowInstCursor;
+			pc.meta[1] = kMaxVertices;
 
 			NVR_EXT_DEPTH_STENCIL dsDesc = {};
 			dsDesc.pResource        = ds.ptr;
@@ -4418,6 +4474,99 @@ void RenderReflCubePass(
 		}
 	} else if (totalCmds > 0u) {
 		restoreReflPasses();
+	}
+
+	if (wantOuterRefl && reflParamsUploaded && sShadowInstCursor < kMaxShadowInstances && sShadowIndCursor < kMaxShadowInstances) {
+		ID3D9NvrExtBuffer* outerVB = OuterRingLod::GetVertexBuffer();
+		ID3D9NvrExtBuffer* outerIB = OuterRingLod::GetIndexBuffer();
+		const UInt32 outerInstBase = sShadowInstCursor;
+		const UInt32 outerIndBase  = sShadowIndCursor;
+		const UInt32 remain = (std::min)(kMaxShadowInstances - outerInstBase, kMaxShadowInstances - outerIndBase);
+		float vpRows[4][4];
+		for (int c = 0; c < 4; c++) {
+			vpRows[c][0] = faceVP.m[0][c];
+			vpRows[c][1] = faceVP.m[1][c];
+			vpRows[c][2] = faceVP.m[2][c];
+			vpRows[c][3] = faceVP.m[3][c];
+		}
+		sShadowInstScratch.clear();
+		for (auto& b : sShadowIndBuckets) b.clear();
+		OuterRingLod::BuildReflCubeInstances(cam, vpRows, twoSided, outerInstBase, remain, sShadowInstScratch, sShadowIndBuckets);
+
+		UINT outerBucketOffset[4] = {};
+		UINT outerBucketCount[4]  = {};
+		UINT outerCmds = 0u;
+		for (int b = 0; b < 4; b++) {
+			outerBucketOffset[b] = outerIndBase + outerCmds;
+			outerBucketCount[b]  = (UINT)sShadowIndBuckets[b].size();
+			outerCmds += outerBucketCount[b];
+		}
+		if (outerCmds > 0u && outerIndBase + outerCmds <= kMaxShadowInstances) {
+			sShadowIndPackScratch.clear();
+			if (sShadowIndPackScratch.capacity() < outerCmds) sShadowIndPackScratch.reserve(outerCmds);
+			for (int b = 0; b < 4; b++) {
+				if (!sShadowIndBuckets[b].empty())
+					sShadowIndPackScratch.insert(sShadowIndPackScratch.end(), sShadowIndBuckets[b].begin(), sShadowIndBuckets[b].end());
+			}
+			bool upOk = UploadBufferChunked(ext, sShadowInstBuf,
+				outerInstBase * (UINT)sizeof(GpuShadowInstance),
+				sShadowInstScratch.data(),
+				(UINT)(sShadowInstScratch.size() * sizeof(GpuShadowInstance)));
+			if (upOk) {
+				upOk = UploadBufferChunked(ext, sShadowIndBuf,
+					outerIndBase * (UINT)sizeof(DrawIndexedIndirectCmd),
+					sShadowIndPackScratch.data(),
+					outerCmds * (UINT)sizeof(DrawIndexedIndirectCmd));
+			}
+			if (upOk) {
+				sShadowInstCursor += (UInt32)sShadowInstScratch.size();
+				sShadowIndCursor  += outerCmds;
+				claimedCount += outerCmds;
+
+				ShadowPushData outerPc = {};
+				std::memcpy(outerPc.vpRows, vpRows, sizeof(vpRows));
+				outerPc.meta[0] = sShadowInstCursor;
+				outerPc.meta[1] = 8388608u;
+
+				NVR_EXT_DEPTH_STENCIL odsDesc = {};
+				odsDesc.pResource        = ds.ptr;
+				odsDesc.DepthTest        = TRUE;
+				odsDesc.DepthWrite       = TRUE;
+				odsDesc.DepthCompare     = NVR_EXT_COMPARE_LESS_EQUAL;
+				odsDesc.StencilReadMask  = 0xFFu;
+				odsDesc.StencilWriteMask = 0xFFu;
+
+				NVR_EXT_BINDLESS_DRAW_DESC odrawDesc = {};
+				odrawDesc.TargetCount        = 1u;
+				odrawDesc.Targets[0]         = { rt0.ptr, 0, 0, FALSE };
+				odrawDesc.pDepthStencil      = &odsDesc;
+				odrawDesc.ViewportX          = (INT)vp.X;
+				odrawDesc.ViewportY          = (INT)vp.Y;
+				odrawDesc.ViewportWidth      = vp.Width;
+				odrawDesc.ViewportHeight     = vp.Height;
+				odrawDesc.Multisample        = (d0.MultiSampleType != D3DMULTISAMPLE_NONE) ? TRUE : FALSE;
+				odrawDesc.StorageBufferCount = 4u;
+				odrawDesc.pStorageBuffers[0] = sShadowInstBuf;
+				odrawDesc.pStorageBuffers[1] = outerVB;
+				odrawDesc.pStorageBuffers[2] = sShadowBoneBuf;
+				odrawDesc.pStorageBuffers[3] = sReflCubeParamsBuf;
+				odrawDesc.pIndexBuffer       = outerIB;
+				odrawDesc.pIndirectArgs      = sShadowIndBuf;
+				odrawDesc.IndirectStride     = sizeof(DrawIndexedIndirectCmd);
+				odrawDesc.pCountBuffer       = nullptr;
+				odrawDesc.pPushData          = &outerPc;
+				odrawDesc.PushDataSize       = sizeof(outerPc);
+
+				for (int b = 0; b < 4; b++) {
+					if (outerBucketCount[b] == 0u) continue;
+					odrawDesc.pPipeline      = (b < 2) ? sReflCubeOpaquePipe : sReflCubeAlphaPipe;
+					odrawDesc.CullMode       = (b & 1) ? NVR_EXT_CULL_NONE : NVR_EXT_CULL_BACK;
+					odrawDesc.IndirectOffset = outerBucketOffset[b] * (UINT)sizeof(DrawIndexedIndirectCmd);
+					odrawDesc.MaxDrawCount   = outerBucketCount[b];
+					sBindless->DrawBindlessIndirectCount(&odrawDesc);
+				}
+			}
+		}
 	}
 }
 

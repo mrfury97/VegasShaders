@@ -38,6 +38,164 @@ vec4 sampleBindless(uint texSlot, uint smpIdx, vec2 uv, float bias) {
     return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[3]), uv, bias);
 }
 
+vec4 sampleBindlessGrad(uint texSlot, uint smpIdx, vec2 uv, vec2 gx, vec2 gy) {
+    if (smpIdx == 0u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[0]), uv, gx, gy);
+    if (smpIdx == 1u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[1]), uv, gx, gy);
+    if (smpIdx == 2u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[2]), uv, gx, gy);
+    return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[3]), uv, gx, gy);
+}
+
+float dustHash(vec2 p) {
+    vec3 p3 = fract(p.xyx * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float dustNoise(vec2 p) {
+    const vec2 i = floor(p);
+    const vec2 f = fract(p);
+    const vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dustHash(i), dustHash(i + vec2(1.0, 0.0)), u.x),
+               mix(dustHash(i + vec2(0.0, 1.0)), dustHash(i + vec2(1.0)), u.x), u.y);
+}
+
+vec3 dustCover(vec3 albedo, vec3 worldN, vec3 camRelPos) {
+    if (f.dustData.x <= 0.0 || worldN.z <= f.dustData.z) return albedo;
+    const float up = smoothstep(f.dustData.z, f.dustData.w, worldN.z);
+    float patches = 1.0;
+    if (f.dustColor.w > 0.0) {
+        const vec2 w = (camRelPos.xy + f.dustOrigin.xy) * f.dustData.y;
+        float noise = dustNoise(w) * 0.7 + dustNoise(w * 4.3 + 11.7) * 0.3;
+        if (f.dustOrigin.w > 0.0)
+            noise *= mix(1.0, mix(0.3, 1.5, dustNoise(w * 0.19 + 5.3)), f.dustOrigin.w);
+        patches = mix(1.0, clamp(noise * 2.4 - 0.7, 0.0, 1.0), f.dustColor.w);
+    }
+    const float cover = clamp(up * patches * f.dustData.x, 0.0, 1.0);
+    const float aLum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+    const float dLum = max(dot(f.dustColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 1.0e-3);
+    const float detail = aLum / dLum;
+    return mix(albedo, f.dustColor.rgb * mix(1.0, clamp(detail, 0.25, 2.0), 0.33), cover);
+}
+
+vec2 terVarHash(vec2 s) {
+    s = fract(s * vec2(1271.5151, 3337.8237));
+    s += dot(s, s.yx + 19.19);
+    return fract((s.xx + s.yy) * s.yx);
+}
+
+struct TerVarOffsets {
+    vec2 off1;
+    vec2 off2;
+    float tap1W;
+};
+
+TerVarOffsets computeTerVarOffsets(vec2 uv, float scale) {
+    const vec2 uvs = uv * scale;
+    const vec2 skewUV = vec2(uvs.x - 0.57735027 * uvs.y, 1.15470054 * uvs.y);
+    const vec2 vxID = floor(skewUV);
+    const vec2 fr = fract(skewUV);
+    const float bz = 1.0 - fr.x - fr.y;
+    vec3 c0, c1, c2;
+    if (bz > 0.0) {
+        c0 = vec3(vxID, bz);
+        c1 = vec3(vxID + vec2(0.0, 1.0), fr.y);
+        c2 = vec3(vxID + vec2(1.0, 0.0), fr.x);
+    } else {
+        c0 = vec3(vxID + 1.0, -bz);
+        c1 = vec3(vxID + vec2(1.0, 0.0), 1.0 - fr.y);
+        c2 = vec3(vxID + vec2(0.0, 1.0), 1.0 - fr.x);
+    }
+    vec3 tmp;
+    if (c1.z > c0.z) { tmp = c0; c0 = c1; c1 = tmp; }
+    if (c2.z > c0.z) { tmp = c0; c0 = c2; c2 = tmp; }
+    if (c2.z > c1.z) { tmp = c1; c1 = c2; c2 = tmp; }
+    float w1 = clamp(c0.z, 0.0, 1.0);
+    w1 *= w1;
+    float w2 = clamp(c1.z, 0.0, 1.0);
+    w2 *= w2;
+    const float rankFade = smoothstep(0.0, 0.1, c1.z - c2.z);
+    const float domGuard = smoothstep(0.0, 0.02, c0.z - c1.z);
+    w2 *= mix(1.0, rankFade, domGuard);
+    TerVarOffsets o;
+    o.off1 = terVarHash(c0.xy);
+    o.off2 = terVarHash(c1.xy);
+    o.tap1W = w1 / max(w1 + w2, 1.0e-8);
+    return o;
+}
+
+float terVarWeight(vec4 s1, vec4 s2, float tap1W) {
+    const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+    const float h1 = mix(dot(s1.rgb, kLuma), s1.a, step(0.001, s1.a));
+    const float h2 = mix(dot(s2.rgb, kLuma), s2.a, step(0.001, s2.a));
+    const float inf = f.terrainVarData.y;
+    const float w1 = tap1W * (1.0 + inf * h1);
+    const float w2 = (1.0 - tap1W) * (1.0 + inf * h2);
+    return w1 / max(w1 + w2, 1.0e-8);
+}
+
+vec2 objectLiteParallax(float viewDist, vec2 uv0, vec2 gx, vec2 gy, vec3 eyeTS, uint hSlot, uint smpIdx) {
+    const float farness = clamp(viewDist / 2048.0, 0.0, 1.0);
+    if (farness >= 1.0) return uv0;
+    const float strength = (1.0 - farness * farness) * (1.0 - smoothstep(0.75, 1.0, farness));
+    eyeTS = normalize(eyeTS);
+    const float fullDepth = 0.1 * f.parallaxData.x;
+    const float L = sqrt(min(dot(gx, gx), dot(gy, gy)));
+    const float spanUV = length(eyeTS.xy) * fullDepth * strength;
+    if (spanUV < 1.25 * L) return uv0;
+    const float halfDepth = fullDepth * 0.5;
+    int stepsLeft = int((8.0 * (1.0 - farness)) + 0.5);
+    stepsLeft = clamp(((stepsLeft + 3) / 4) * 4, 4, 8);
+    if (spanUV < 6.0 * L) stepsLeft = 4;
+    const float layerH = 1.0 / float(stepsLeft);
+    const vec2 uvPerLayer = eyeTS.xy * fullDepth * layerH;
+    vec2 lastUV = eyeTS.xy * halfDepth + uv0;
+    float lastRay = 1.0;
+    float lastSurf = 1.0;
+    vec2 ptHit = vec2(0.0);
+    vec2 ptPrev = vec2(0.0);
+    bool hit = false;
+    while (stepsLeft > 0 && !hit) {
+        const vec2 uv1 = lastUV - uvPerLayer;
+        const vec2 uv2 = lastUV - 2.0 * uvPerLayer;
+        const vec2 uv3 = lastUV - 3.0 * uvPerLayer;
+        const vec2 uv4 = lastUV - 4.0 * uvPerLayer;
+        const vec4 rayAt = vec4(lastRay) - vec4(1.0, 2.0, 3.0, 4.0) * layerH;
+        const vec4 surfAt = vec4(
+            sampleBindlessGrad(hSlot, smpIdx, uv1, gx, gy).r,
+            sampleBindlessGrad(hSlot, smpIdx, uv2, gx, gy).r,
+            sampleBindlessGrad(hSlot, smpIdx, uv3, gx, gy).r,
+            sampleBindlessGrad(hSlot, smpIdx, uv4, gx, gy).r);
+        const bvec4 hits = greaterThanEqual(surfAt, rayAt);
+        if (any(hits)) {
+            if (hits.w) { ptHit = vec2(rayAt.w, surfAt.w); ptPrev = vec2(rayAt.z, surfAt.z); }
+            if (hits.z) { ptHit = vec2(rayAt.z, surfAt.z); ptPrev = vec2(rayAt.y, surfAt.y); }
+            if (hits.y) { ptHit = vec2(rayAt.y, surfAt.y); ptPrev = vec2(rayAt.x, surfAt.x); }
+            if (hits.x) { ptHit = vec2(rayAt.x, surfAt.x); ptPrev = vec2(lastRay, lastSurf); }
+            hit = true;
+        } else {
+            lastUV = uv4;
+            lastRay = rayAt.w;
+            lastSurf = surfAt.w;
+            stepsLeft -= 4;
+        }
+    }
+    if (hit) {
+        const float gapA = ptPrev.x - ptPrev.y;
+        const float gapB = ptHit.x - ptHit.y;
+        const float gapSpan = gapA - gapB;
+        const float xing = (gapSpan == 0.0) ? ptHit.x : (ptHit.x * gapA - ptPrev.x * gapB) / gapSpan;
+        const float xingSurf = sampleBindlessGrad(hSlot, smpIdx, eyeTS.xy * ((1.0 - xing) * -fullDepth + halfDepth) + uv0, gx, gy).r;
+        if (xingSurf >= xing) ptHit = vec2(xing, xingSurf);
+        else ptPrev = vec2(xing, xingSurf);
+    }
+    const float gapAbove = ptPrev.x - ptPrev.y;
+    const float gapBelow = ptHit.x - ptHit.y;
+    const float span = gapAbove - gapBelow;
+    const float depthT = (span == 0.0) ? 0.0 : (ptHit.x * gapAbove - ptPrev.x * gapBelow) / span;
+    const float shift = (1.0 - depthT) * -fullDepth + halfDepth;
+    return mix(uv0, eyeTS.xy * shift + uv0, strength);
+}
+
 vec2 encodeNormal(vec3 n) {
     n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-6);
     vec2 e = n.xy;
@@ -259,6 +417,21 @@ void main() {
     vec4 normSample = vec4(0.5, 0.5, 1.0, 0.0);
     bool hasNormTex = false;
 
+    // Compute triangle-flipped smooth normal up front (used by Parallax tangent frame, ObjectDust, and GBuffer)
+    const vec3 faceN = cross(dp1, dp2);
+    const float lenN2 = dot(v_smoothNormal, v_smoothNormal);
+    vec3 smoothN = lenN2 >= 1.0e-6 ? (v_smoothNormal * inversesqrt(lenN2)) : normalize(faceN * (dot(faceN, v_worldPos) > 0.0 ? -1.0 : 1.0));
+    if (lenN2 >= 1.0e-6) {
+        smoothN *= triangleFlip(smoothN, v_worldPos, faceN);
+    }
+
+    const bool isParallax = !isTerrainSplat && ((flags & (GW_FLAG_SKINNED | GW_FLAG_PLANT_WIND)) == 0u) &&
+                            ((flags & GW_FLAG_PARALLAX) != 0u) && (inst.tex.w != 0u) && (f.parallaxData.x > 0.0);
+    vec2 objUV = v_uv;
+    const float objGradScale = exp2(mipBias);
+    const vec2 objGx = duv1 * objGradScale;
+    const vec2 objGy = duv2 * objGradScale;
+
     if (isTerrainSplat) {
         vec4 w = max(v_splat, vec4(0.0));
         const float wSum = w.x + w.y + w.z + w.w;
@@ -267,25 +440,51 @@ void main() {
         const uvec4 nSlots = floatBitsToUint(inst.matParams);
 
         const float terBias = mipBias - 1.0;
+        const float terScale = exp2(terBias);
+        const vec2 tgx = duv1 * terScale;
+        const vec2 tgy = duv2 * terScale;
+        const float varDist = length(v_worldPos);
+        const float varBlend = (f.terrainVarData.x > 0.0)
+            ? clamp((varDist - f.terrainVarData.z) / max(f.terrainVarData.w, 1.0), 0.0, 1.0)
+            : 0.0;
+        TerVarOffsets so;
+        if (varBlend > 0.01) so = computeTerVarOffsets(v_uv, f.terrainVarData.x);
+
         vec3 dAccum = vec3(0.0);
         vec4 nAccum = vec4(0.0);
         float dW = 0.0;
         float nW = 0.0;
-        if (w.x > 0.004 && dSlots.x != 0u) {
-            dAccum += sampleBindless(dSlots.x, 0u, v_uv, terBias).rgb * w.x; dW += w.x;
-            if (nSlots.x != 0u) { nAccum += sampleBindless(nSlots.x, 0u, v_uv, terBias) * w.x; nW += w.x; }
-        }
-        if (w.y > 0.004 && dSlots.y != 0u) {
-            dAccum += sampleBindless(dSlots.y, 0u, v_uv, terBias).rgb * w.y; dW += w.y;
-            if (nSlots.y != 0u) { nAccum += sampleBindless(nSlots.y, 0u, v_uv, terBias) * w.y; nW += w.y; }
-        }
-        if (w.z > 0.004 && dSlots.z != 0u) {
-            dAccum += sampleBindless(dSlots.z, 0u, v_uv, terBias).rgb * w.z; dW += w.z;
-            if (nSlots.z != 0u) { nAccum += sampleBindless(nSlots.z, 0u, v_uv, terBias) * w.z; nW += w.z; }
-        }
-        if (w.w > 0.004 && dSlots.w != 0u) {
-            dAccum += sampleBindless(dSlots.w, 0u, v_uv, terBias).rgb * w.w; dW += w.w;
-            if (nSlots.w != 0u) { nAccum += sampleBindless(nSlots.w, 0u, v_uv, terBias) * w.w; nW += w.w; }
+        for (int li = 0; li < 4; li++) {
+            const float wi = w[li];
+            const uint ds = dSlots[li];
+            if (wi <= 0.004 || ds == 0u) continue;
+            const uint ns = nSlots[li];
+            vec3 dc;
+            float sw = 1.0;
+            if (varBlend > 0.01) {
+                const vec4 s1 = sampleBindlessGrad(ds, 0u, v_uv + so.off1, tgx, tgy);
+                const vec4 s2 = sampleBindlessGrad(ds, 0u, v_uv + so.off2, tgx, tgy);
+                sw = terVarWeight(s1, s2, so.tap1W);
+                const vec3 dStoch = mix(s2.rgb, s1.rgb, sw);
+                dc = (varBlend < 0.99) ? mix(sampleBindless(ds, 0u, v_uv, terBias).rgb, dStoch, varBlend) : dStoch;
+            } else {
+                dc = sampleBindless(ds, 0u, v_uv, terBias).rgb;
+            }
+            dAccum += dc * wi;
+            dW += wi;
+            if (ns != 0u) {
+                vec4 nc;
+                if (f.terrainVarExtra.x > 0.5 && varBlend > 0.01) {
+                    const vec4 n1 = sampleBindlessGrad(ns, 0u, v_uv + so.off1, tgx, tgy);
+                    const vec4 n2 = sampleBindlessGrad(ns, 0u, v_uv + so.off2, tgx, tgy);
+                    const vec4 nStoch = mix(n2, n1, sw);
+                    nc = (varBlend < 0.99) ? mix(sampleBindless(ns, 0u, v_uv, terBias), nStoch, varBlend) : nStoch;
+                } else {
+                    nc = sampleBindless(ns, 0u, v_uv, terBias);
+                }
+                nAccum += nc * wi;
+                nW += wi;
+            }
         }
         diffSample = vec4(dW > 1.0e-5 ? (dAccum / dW) : vec3(0.45, 0.39, 0.31), 1.0);
         if (nW > 1.0e-5) {
@@ -293,8 +492,20 @@ void main() {
             hasNormTex = true;
         }
     } else {
+        if (isParallax) {
+            const vec3 dp2perp = cross(dp2, smoothN);
+            const vec3 dp1perp = cross(smoothN, dp1);
+            const vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+            const vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+            const float invmax = inversesqrt(max(max(dot(t, t), dot(b, b)), 1.0e-30));
+            const vec3 eyeW = normalize(-v_worldPos);
+            const vec3 eyeTS = vec3(-dot(eyeW, t) * invmax, -dot(eyeW, b) * invmax, dot(eyeW, smoothN));
+            if (eyeTS.z > 0.05) {
+                objUV = objectLiteParallax(length(v_worldPos), v_uv, objGx, objGy, eyeTS, inst.tex.w, smpIdx);
+            }
+        }
         if (inst.tex.x != 0u)
-            diffSample = sampleBindless(inst.tex.x, smpIdx, v_uv, mipBias);
+            diffSample = isParallax ? sampleBindlessGrad(inst.tex.x, smpIdx, objUV, objGx, objGy) : sampleBindless(inst.tex.x, smpIdx, v_uv, mipBias);
 
 #ifndef GPU_WORLD_OPAQUE
         const float alphaFw = fwidth(diffSample.a);
@@ -335,7 +546,7 @@ void main() {
 #endif
 
         if (inst.tex.y != 0u) {
-            normSample = sampleBindless(inst.tex.y, smpIdx, v_uv, mipBias);
+            normSample = isParallax ? sampleBindlessGrad(inst.tex.y, smpIdx, objUV, objGx, objGy) : sampleBindless(inst.tex.y, smpIdx, v_uv, mipBias);
             hasNormTex = true;
         }
     }
@@ -344,16 +555,12 @@ void main() {
     const float gamma = f.ambientColor.w;
     const float invGamma = f.fogParams.w;
     vec3 baseColor = (gamma > 1.0) ? pow(max(albedoStored, vec3(0.0)), vec3(gamma)) : albedoStored;
-    if (isTerrainSplat)
+    const float matClassPre = float((flags >> 8u) & 0xFu);
+    const bool isActorGear = (matClassPre > 1.5 && matClassPre < 2.5) || ((flags & GW_FLAG_SKINNED) != 0u);
+    if (isTerrainSplat) {
         baseColor = macroVary(baseColor, v_worldPos.xy + f.camWorldPos.xy);
-
-    // Smooth normal (CapturedNormalOutTri: triangle-side flip)
-    const vec3 faceN = cross(dp1, dp2);
-
-    float lenN2 = dot(v_smoothNormal, v_smoothNormal);
-    vec3 smoothN = lenN2 >= 1.0e-6 ? (v_smoothNormal * inversesqrt(lenN2)) : normalize(faceN * (dot(faceN, v_worldPos) > 0.0 ? -1.0 : 1.0));
-    if (lenN2 >= 1.0e-6) {
-        smoothN *= triangleFlip(smoothN, v_worldPos, faceN);
+    } else if (!isActorGear && !isOuterGrass && !isOuterBush && !isOuterWater && f.dustData.x > 0.0) {
+        baseColor = dustCover(baseColor, smoothN, v_worldPos);
     }
 
     // Normal-mapped shading normal (object-space MSN when flagged, else tangent-space CapturedDerivFrame)
@@ -383,7 +590,7 @@ void main() {
     vec4 rmaos = vec4(1.0, 0.0, 1.0, 1.0);
     float rmaosAmb = 1.0;
     if (hasRmaos && inst.tex.w != 0u) {
-        rmaos = sampleBindless(inst.tex.w, smpIdx, v_uv, mipBias);
+        rmaos = sampleBindless(inst.tex.w, smpIdx, objUV, mipBias);
         if (inst.matParams.y < -0.5) {
             if (rmaos.g > 0.10 && rmaos.g < 0.62 && inst.matParams.x > 0.0)
                 rmaos.r = max(rmaos.r, inst.matParams.x * 0.85);
@@ -417,7 +624,7 @@ void main() {
     const vec3 emitCol = isTerrainSplat ? vec3(0.0) : vec3(inst.matParams.z, inst.matParams.w, inst.matParams2.x);
     float glowDecouple = 0.0;
     if (!isTerrainSplat && hasGlow && inst.tex.z != 0u) {
-        const vec3 glowTex = sampleBindless(inst.tex.z, smpIdx, v_uv, mipBias).rgb;
+        const vec3 glowTex = isParallax ? sampleBindlessGrad(inst.tex.z, smpIdx, objUV, objGx, objGy).rgb : sampleBindless(inst.tex.z, smpIdx, v_uv, mipBias).rgb;
         const vec3 glowRaw = glowTex * emitCol;
         const float glowScale = max(f.pbrEnv.x - 1.0e-4, 0.0);
         glowDecouple = (glowScale > 0.0) ? clamp(max(glowRaw.r, max(glowRaw.g, glowRaw.b)), 0.0, 1.0) : 0.0;
@@ -540,13 +747,12 @@ void main() {
 
     const float gbv2Rough = (noHighlight && metal <= 0.0) ? (-2.0 - rough) : rough;
 
-    const float matClass = float((flags >> 8u) & 0xFu);
+    const float matClass = matClassPre;
     const float specBit  = outSpecBit ? 16.0 : 0.0;
     const float farLandMark = 0.0;
     const vec2 shadeOct  = encodeNormal(shadeN);
     const vec2 smoothOct = encodeNormal(smoothN);
 
-    const bool isActorGear = (matClass > 1.5 && matClass < 2.5) || ((flags & GW_FLAG_SKINNED) != 0u);
     float sCode = 0.0;
     if (!isTerrainSplat && (hasRmaos || bridgeT > 0.001)) {
         const float plainF0 = hasRmaos ? (0.04 * rmaos.a) : 0.04;
@@ -554,9 +760,22 @@ void main() {
         const float f0 = mix(plainF0, cappedBridgeF0, bridgeT) * (1.0 - glowDecouple);
         sCode = 1.0 + floor(clamp(f0 * 12.5, 0.0, 1.0) * 8.0 + 0.5);
     }
+    float sunVis = 1.0;
+    if (!isTerrainSplat && hasRmaos && f.microShadow.x > 0.0 && f.microShadow.z < 1.5) {
+        const float aoRawMs = -inst.matParams2.y - 1.0;
+        const float aoStrMs = (aoRawMs >= 7.5) ? (aoRawMs - 8.0) : aoRawMs;
+        const float msAO = clamp(1.0 - (1.0 - rmaos.b) * f.microShadow.x * max(aoStrMs, 0.0), 0.0, 1.0);
+        if (msAO < 1.0) {
+            const vec3 Lsun = normalize(f.sunDir.xyz);
+            const float msShade = clamp(abs(dot(shadeN, Lsun)) + 2.0 * msAO * msAO - 1.0, 0.0, 1.0);
+            sunVis *= msShade + (1.0 - msShade) * f.microShadow.y;
+        }
+    }
+    const float vCode = floor((1.0 - clamp(sunVis, 0.0, 1.0)) * 47.0 + 0.5);
+    const float qCode = 48.0 * sCode + vCode;
     const float normAlpha = isActorGear
-        ? ((sCode > 0.0) ? (2.0 - (48.0 * sCode) / 1024.0) : 2.0)
-        : ((sCode > 0.0) ? (1.0 + (48.0 * sCode) / 1024.0) : 1.0);
+        ? ((qCode > 0.0) ? (2.0 - qCode / 1024.0) : 2.0)
+        : ((qCode > 0.0) ? (1.0 + qCode / 1024.0) : 1.0);
     const bool outerWetLand = isTerrainSplat && (f.vanillaBridge.w > 0.5);
     const float matR = outerWetLand ? 4.5 : (matClass + specBit + farLandMark + 0.49 * metal);
 

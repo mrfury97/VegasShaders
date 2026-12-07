@@ -17,7 +17,7 @@ layout(set = 1, binding = 2, std430) readonly buffer ShadowBonesBuf     { vec4 b
 
 layout(push_constant) uniform ReflCubePush {
     vec4  vpRows[4]; // transposed faceView * faceProj
-    uvec4 meta;      // x = maxInstances
+    uvec4 meta;      // x = maxInstances, y = maxVertices (0 -> 4194304)
 } pc;
 
 layout(location = 0) out vec4 v_worldN_dist;
@@ -29,7 +29,8 @@ layout(location = 4) out vec3 v_vcol;
 void main() {
     const uint instIdx = uint(gl_InstanceIndex);
     const uint vtxIdx  = uint(gl_VertexIndex);
-    if (instIdx >= pc.meta.x || vtxIdx >= 4194304u) {
+    const uint maxVerts = (pc.meta.y != 0u) ? pc.meta.y : 4194304u;
+    if (instIdx >= pc.meta.x || vtxIdx >= maxVerts) {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         v_worldN_dist = vec4(0.0, 0.0, 1.0, 0.0);
         v_uv = vec2(0.0);
