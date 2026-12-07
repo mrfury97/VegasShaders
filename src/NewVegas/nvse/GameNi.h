@@ -706,7 +706,7 @@ public:
 	UInt32		pad18;
 	NiColor		spec;		// +0x1C
 	NiColor		emit;		// +0x28
-	UInt32		pad34;
+	const NiColor*	pExternalEmittance;	// +0x34
 	float		fShine;		// +0x38
 	float		fAlpha;		// +0x3C
 	float		fEmitMult;	// +0x40

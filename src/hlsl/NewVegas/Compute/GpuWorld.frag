@@ -773,9 +773,10 @@ void main() {
     }
     const float vCode = floor((1.0 - clamp(sunVis, 0.0, 1.0)) * 47.0 + 0.5);
     const float qCode = 48.0 * sCode + vCode;
-    const float normAlpha = isActorGear
-        ? ((qCode > 0.0) ? (2.0 - qCode / 1024.0) : 2.0)
-        : ((qCode > 0.0) ? (1.0 + qCode / 1024.0) : 1.0);
+    // All GDW geometry (including actor gear / weapons / skinned actors) is 100% deferred:
+    // keep normAlpha < 1.5 so DeferredLamps lights it (DeferredLamps clips norm4.a >= 1.5 as forward-lit).
+    // Actor gear exclusion for dust/wetness/puddles/snow stays handled via !isActorGear and matClass == 2 in o_material.r.
+    const float normAlpha = (qCode > 0.0) ? (1.0 + qCode / 1024.0) : 1.0;
     const bool outerWetLand = isTerrainSplat && (f.vanillaBridge.w > 0.5);
     const float matR = outerWetLand ? 4.5 : (matClass + specBit + farLandMark + 0.49 * metal);
 

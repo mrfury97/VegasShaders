@@ -5655,19 +5655,27 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 		DeferredRenderer::BeforeDraw(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot), TheRenderManager->device);	// UNOFFICIAL 2026-11-14 fd-fixes: a blended draw takes the forward record
 		if (DeferredRenderer::SwappedFrom) RmaosDraw::AfterBind();
 		if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry, false, (int)ShaderSplit::CurrentContext);
+		bool appliedOuterClip = false;
 		{
 			const PointShadowForward::RenderPassView* rpv = (const PointShadowForward::RenderPassView*)Pass;
 			const BSShaderProperty* bss = (ShaderSplit::CurrentContext == ShaderSplit::World && rpv && rpv->geometry)
 				? static_cast<const BSShaderProperty*>(rpv->geometry->GetProperty(NiProperty::PropertyType::kType_Shade))
 				: nullptr;
 			float clipBox[4] = {};
-			const bool clipObjLod = bss && (bss->ulFlags[1] & 0x4u) && GpuDrivenWorld::IsOuterActive() &&
+			const bool outerActive = GpuDrivenWorld::IsOuterActive();
+			const bool isObjLodFlag = bss && (bss->ulFlags[1] & 0x4u) != 0u;
+			// Imposter REFRs (XSRF extra data, e.g. Strip animated neon) get ulFlags[1] |= 0x4 from TESObjectREFR,
+			// but hang under a BSFadeNode with a linked TESObjectREFR* (real BGSDistantObjectBlock Object LOD has refFid == 0).
+			const bool clipObjLod = outerActive && isObjLodFlag &&
+			    GpuDrivenWorld::ResolveGeometryRefFid(rpv->geometry) == 0u &&
 			    OuterRingLod::GetActiveLodClipParams(OuterLodDitherOffset(), clipBox);
-			const bool clipTreeLod = !clipObjLod && bss && (bss->ulFlags[0] & BSShaderProperty::Tree_Billboard) && GpuDrivenWorld::IsOuterActive() &&
+			const bool clipTreeLod = !clipObjLod && outerActive && bss &&
+			    (bss->ulFlags[0] & BSShaderProperty::Tree_Billboard) != 0u &&
 			    OuterRingLod::GetActiveTreeBillboardClipParams(OuterLodDitherOffset(), clipBox);
 			if (clipObjLod || clipTreeLod) {
 				TheRenderManager->device->SetPixelShaderConstantF(95, clipBox, 1);
 				sOuterLodClipSet = true;
+				appliedOuterClip = true;
 				static bool sLoggedClip = false;
 				if (!sLoggedClip && clipObjLod) {
 					sLoggedClip = true;
@@ -5701,6 +5709,11 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 		}
 		if (MergeCopies::InList) MergeCopies::Entry(Pass, Arg2, Arg3, Arg4, RenderPassStandard);
 		else RenderPassStandard(Pass, Arg2, Arg3, Arg4);
+		if (appliedOuterClip) {
+			static constexpr float kZeroClip[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			TheRenderManager->device->SetPixelShaderConstantF(95, kZeroClip, 1);
+			sOuterLodClipSet = false;
+		}
 	}
 	DeferredRenderer::AfterDraw(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot));	// UNOFFICIAL 2026-11-14 full deferred renderer: mark / count
 	DeferredTransparents::AfterDraw(Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-11-15 forward+: mark / count

@@ -523,6 +523,8 @@ namespace {
 	FlatPtrSet                   sClaimedL30Geom;
 	FrameTexCache                sFrameTexCache;
 	double                       sCamOrigin[3] = {};
+	bool                         sUseHdr       = false;
+	float                        sHdrEmitScale = 1.0f;
 	UInt32                       sClaimedCount  = 0;
 	bool                         sHasSunClaimed = false;
 	UInt32                       sSkinnedClaimed = 0;
@@ -2196,9 +2198,12 @@ namespace {
 		const float baseShine = std::clamp(mat ? mat->fShine : 10.0f, 2.0f, 2048.0f);
 		const float packedShine = matInfo.replaceAuthored ? -baseShine : baseShine;
 		if (mat) {
-			inst.matParams[2]  = mat->emit.r * mat->fEmitMult;
-			inst.matParams[3]  = mat->emit.g * mat->fEmitMult;
-			inst.matParams2[0] = mat->emit.b * mat->fEmitMult;
+			const NiColor* extEmit = mat->pExternalEmittance;
+			const NiColor baseEmit = (extEmit && (uintptr_t)extEmit > 0x10000u) ? *extEmit : mat->emit;
+			const float emitScale = sUseHdr ? (sHdrEmitScale * mat->fEmitMult) : (glowSlot ? 1.0f : (std::min)(mat->fEmitMult, 1.0f));
+			inst.matParams[2]  = baseEmit.r * emitScale;
+			inst.matParams[3]  = baseEmit.g * emitScale;
+			inst.matParams2[0] = baseEmit.b * emitScale;
 			inst.matParams2[1] = rmaosPacked;
 			inst.matParams2[2] = packedShine;
 		} else {
@@ -2684,6 +2689,20 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	sCamOrigin[0] = camPos.x;
 	sCamOrigin[1] = camPos.y;
 	sCamOrigin[2] = camPos.z;
+
+	sUseHdr = (*(const UInt8*)0x011F941E) != 0;
+	sHdrEmitScale = 1.0f;
+	if (sUseHdr) {
+		// ShadowLightShader::SetEmitConstant (0x00C03180): ImageSpaceManager (0x011F91AC) -> +0x08 -> +0x04 -> +0x6C -> +0x0C (fEmissiveMult)
+		const UInt8* ism = *(const UInt8* const*)0x011F91AC;
+		const UInt8* grp = ism ? *(const UInt8* const*)(ism + 0x08) : nullptr;
+		const UInt8* m0  = grp ? *(const UInt8* const*)(grp + 0x04) : nullptr;
+		const UInt8* cfg = m0  ? *(const UInt8* const*)(m0  + 0x6C) : nullptr;
+		if (cfg) {
+			const float s = *(const float*)(cfg + 0x0C);
+			if (std::isfinite(s) && s >= 0.0f && s <= 100.0f) sHdrEmitScale = s;
+		}
+	}
 
 	UInt32 budgetMeshes = 0;
 	UInt32 budgetBytes  = 0;
