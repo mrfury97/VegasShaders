@@ -75,20 +75,39 @@ struct GpuWorldFrame {
 // bit 14: envMapped (FromGameData)
 // bit 15: hasGlow (tex[2])
 // bit 16: skinned (BonesBuf palette)
-// bits 17..31: boneBase (15-bit starting bone index in BonesBuf, 0..32767)
-#define GW_FLAG_TWO_SIDED      0x0001u
-#define GW_FLAG_ALPHA_TEST     0x0002u
-#define GW_FLAG_SPECULAR       0x0004u
-#define GW_FLAG_HAS_SUN        0x0008u
-#define GW_FLAG_CLAMP_U        0x0010u
-#define GW_FLAG_CLAMP_V        0x0020u
-#define GW_FLAG_HAS_TANGENT    0x0040u
-#define GW_FLAG_NO_HIGHLIGHT   0x0080u
-#define GW_FLAG_HAS_VCOLOR     0x1000u
-#define GW_FLAG_IS_EXTERIOR    0x2000u
-#define GW_FLAG_ENV_MAPPED     0x4000u
-#define GW_FLAG_HAS_GLOW       0x8000u
-#define GW_FLAG_SKINNED        0x00010000u
-#define GW_FLAG_OUTER_GRASS    0x00020000u
-#define GW_FLAG_OUTER_BUSH     0x00040000u
-#define GW_FLAG_OUTER_WATER    0x00080000u
+// bits 17..30: boneBase when skinned (0..16383, 14-bit)
+// rigid outer pass: bits 17..19 = outerGrass/outerBush/outerWater
+// rigid near pass: bit 30 = GW_FLAG_PLANT_WIND (bits 17..29 = windSlot, vec4Base = windSlot * 6), bit 31 = GW_FLAG_MODEL_SPACE_NORM
+#define GW_FLAG_TWO_SIDED        0x0001u
+#define GW_FLAG_ALPHA_TEST       0x0002u
+#define GW_FLAG_SPECULAR         0x0004u
+#define GW_FLAG_HAS_SUN          0x0008u
+#define GW_FLAG_CLAMP_U          0x0010u
+#define GW_FLAG_CLAMP_V          0x0020u
+#define GW_FLAG_HAS_TANGENT      0x0040u
+#define GW_FLAG_NO_HIGHLIGHT     0x0080u
+#define GW_FLAG_HAS_VCOLOR       0x1000u
+#define GW_FLAG_IS_EXTERIOR      0x2000u
+#define GW_FLAG_ENV_MAPPED       0x4000u
+#define GW_FLAG_HAS_GLOW         0x8000u
+#define GW_FLAG_SKINNED          0x00010000u
+#define GW_FLAG_OUTER_GRASS      0x00020000u
+#define GW_FLAG_OUTER_BUSH       0x00040000u
+#define GW_FLAG_OUTER_WATER      0x00080000u
+#define GW_FLAG_PLANT_WIND       0x40000000u
+#define GW_FLAG_MODEL_SPACE_NORM 0x80000000u
+
+vec3 plantWindMove(vec3 p, vec4 pA, vec4 pB, vec4 pC, vec4 pD, vec4 pE, vec4 pF) {
+    const float h = dot(p, pE.xyz) + pE.w;
+    float w = clamp(h * pA.w, 0.0, 1.0);
+    w *= w;
+    const float front = 0.5 + 0.5 * sin(pB.w - dot(p, pB.xyz));
+    const float patchW = 0.75 + 0.25 * sin(pC.w - dot(p, pC.xyz));
+    const float flPhase = pD.w + dot(p, pD.xyz);
+    const float along = (pA.y * front * front * patchW + pA.z * sin(flPhase)) * w;
+    const float across = pA.z * 0.5 * cos(flPhase) * w;
+    const float s2 = max(dot(pE.xyz, pE.xyz), 1.0e-8);
+    const vec3 side = cross(pE.xyz, pF.xyz) * inversesqrt(s2);
+    const float drop = min((along * along + across * across) * 0.5 / max(h, 1.0), max(h, 0.0));
+    return pF.xyz * along + side * across - pE.xyz * (drop / s2);
+}

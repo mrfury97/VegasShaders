@@ -269,6 +269,16 @@ namespace ClothWind {
 		for (const std::string& x : Excluded) if (!x.empty() && p.find(x) != std::string::npos) return false;
 		return !IsForcedOff(p) && !ExcludedPart(p);
 	}
+	inline bool ClassifyTexture(const NiSourceTexture* diffuse) {
+		if (!diffuse || !diffuse->ddsPath1) return false;
+		auto known = ByTexture.find(diffuse);
+		if (known != ByTexture.end() && (LeanHooks::On ? LeanHooks::TexSame(known->second.Tag, known->second.first, diffuse->ddsPath1) : known->second.first == diffuse->ddsPath1))
+			return known->second.second;
+		if (ByTexture.size() >= 4096) ByTexture.clear();
+		const bool cloth = IsClothTexture(diffuse->ddsPath1);
+		ByTexture[diffuse] = { std::string(diffuse->ddsPath1), cloth };
+		return cloth;
+	}
 	// The FILE name's words name a body part (ExcludeParts: a hat or gloves sharing the garment's folder, a body's skin).
 	inline bool ExcludedPart(const std::string& p) {
 		const size_t slash = p.find_last_of('\\');

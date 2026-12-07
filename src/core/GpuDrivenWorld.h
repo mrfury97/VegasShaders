@@ -158,6 +158,7 @@ namespace GpuDrivenWorld {
 		float              rmaosAoStrength = 0.0f;   // _rmaos AO strength
 		bool               rmaosMetalFromMap = false;// _rmaos MetalFromMap switch
 		bool               replaceAuthored = false;  // MaterialRule authored=replace
+		bool               plantWind = false;        // static PlantWind animation in vertex shader
 	};
 
 	// Optional callbacks populated by Render.cpp for Render-module helpers (ClothWind/PlantPass/MaterialRules/EnvData/SpecFade/ObjectMotion).

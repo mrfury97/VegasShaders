@@ -51,6 +51,8 @@ namespace {
 	constexpr UInt32 kVtblTriStripsData   = 0x0109D8ACu;
 	constexpr UInt32 kVtblPPLighting      = 0x010AE0D0u;
 	constexpr UInt32 kVtblShadowLight     = 0x010AF2F8u;
+	constexpr UInt32 kVtblLighting30Prop  = 0x010B9910u;
+	constexpr UInt32 kVtblLighting30Shader= 0x010BA0F8u;
 	constexpr UInt32 kDefaultNormalMap    = 0x011F9510u;
 	constexpr UInt32 kDefaultNormalGloss  = 0x011F9518u;
 
@@ -84,6 +86,8 @@ namespace {
 	constexpr UInt32 kFlagEnvMapped       = 0x4000u;
 	constexpr UInt32 kFlagHasGlow         = 0x8000u;
 	constexpr UInt32 kFlagSkinned         = 0x00010000u;
+	constexpr UInt32 kFlagPlantWind       = 0x40000000u;
+	constexpr UInt32 kFlagModelSpaceNorm  = 0x80000000u;
 
 	struct alignas(16) GpuWorldVertex {
 		float  posU[4];
@@ -504,6 +508,8 @@ namespace {
 	std::vector<float>           sBones;
 	std::vector<float>           sTmpSkinBones;
 	FlatPtrSet                   sClaimedPasses;
+	FlatPtrSet                   sClaimedAdGeom;
+	FlatPtrSet                   sClaimedL30Geom;
 	FrameTexCache                sFrameTexCache;
 	double                       sCamOrigin[3] = {};
 	UInt32                       sClaimedCount  = 0;
@@ -1458,12 +1464,13 @@ namespace {
 		return false;
 	}
 
-	// Claims ONLY Opt (0xFC/0xFD), Lit (0x95..0xC2, 0xFB, 0xFE..0x12B except 0x102), and non-glow many-lamp (0xC3..0xD6).
-	// NEVER claims light-only AD passes (0xD7..0xFA).
+	// Claims Opt (0xFC/0xFD), Lit (0x95..0xC2, 0xFB, 0xFE..0x12B except 0x102), many-lamp (0xC3..0xD6),
+	// light-only AD base passes (0xD7..0xFA), and Lighting30Shader passes (0x17F..0x1BA).
 	bool IsClaimablePassId(UInt16 id) {
 		if (id == 0xFCu || id == 0xFDu) return true;
-		if (id >= 0xC3u && id <= 0xD6u) return true;
+		if (id >= 0xC3u && id <= 0xFAu) return true;
 		if ((id >= 0x95u && id <= 0xC2u) || id == 0xFBu || (id >= 0xFEu && id <= 0x12Bu && id != 0x102u)) return true;
+		if (id >= 0x17Fu && id <= 0x1BAu) return true;
 		return false;
 	}
 
@@ -1950,14 +1957,16 @@ namespace {
 		if (dvt != kVtblTriShapeData && dvt != kVtblTriStripsData) return FailPass(FbGeomType);
 
 		const UInt8* prop = (const UInt8*)g->propertyState.m_spShadeProperty;
-		if (!prop || *(const UInt32*)prop != kVtblPPLighting || !g->shader || *(const UInt32*)g->shader != kVtblShadowLight) {
+		const UInt32 propVt = prop ? *(const UInt32*)prop : 0u;
+		const UInt32 shaderVt = g->shader ? *(const UInt32*)g->shader : 0u;
+		const bool okShadowLight = (propVt == kVtblPPLighting && shaderVt == kVtblShadowLight);
+		const bool okLighting30  = (propVt == kVtblLighting30Prop && shaderVt == kVtblLighting30Shader);
+		if (!okShadowLight && !okLighting30) {
 			static UInt32 sLoggedShaderSamples = 0;
 			if (sLoggedShaderSamples < 12u) {
 				sLoggedShaderSamples++;
 				Logger::Log("GPU DRIVEN WORLD shaderSample: '%s' pass=0x%X prop=0x%08X shader=0x%08X",
-					g->m_pcName ? g->m_pcName : "?", (unsigned)passId,
-					prop ? *(const UInt32*)prop : 0u,
-					g->shader ? *(const UInt32*)g->shader : 0u);
+					g->m_pcName ? g->m_pcName : "?", (unsigned)passId, propVt, shaderVt);
 			}
 			return FailPass(FbShaderProp);
 		}
@@ -1989,7 +1998,9 @@ namespace {
 		if (fl0 & kSpecialEnv) return FailPass(FbEnvMap);
 		if (fl0 & kParallax)   return FailPass(FbParallax);
 		if (fl0 & kDecal)      return FailPass(FbDecal);
-		const UInt32 otherSkip0 = isSkinned ? (kOtherSkipFlags0 & ~0x00000002u) : kOtherSkipFlags0;
+		const UInt32 otherSkip0 = isSkinned
+			? (kOtherSkipFlags0 & ~0x00000002u)
+			: (kOtherSkipFlags0 & ~BSShaderProperty::Model_Space_Normals);
 		if (fl0 & otherSkip0) {
 			const UInt32 hit0 = fl0 & otherSkip0;
 			RecordSkipFlagBits(hit0, sSkipFl0Bits);
@@ -2005,13 +2016,16 @@ namespace {
 			return FailPass(FbOtherFlags);
 		}
 
-		constexpr UInt32 kSkipFlags1 = 0x00000002u | 0x00000004u | 0x00000040u | 0x00100000u;
+		constexpr UInt32 kSkipFlags1 = 0x00000002u | 0x00000004u;
 		if (fl1 & kSkipFlags1) {
 			RecordSkipFlagBits(fl1 & kSkipFlags1, sSkipFl1Bits);
 			return FailPass(FbOtherFlags);
 		}
 
 		const bool isEnvMapped = (fl0 & (1u << BSSP_ENVIRONMENT_MAPPING)) != 0u;
+		const bool skipNorm = (fl1 & BSShaderProperty::Skip_Normal_Maps) != 0u;
+		const bool hasVAlpha = (fl1 & 0x00000040u) != 0u;
+		const bool isModelSpaceNorm = !isSkinned && !skipNorm && ((fl0 & BSShaderProperty::Model_Space_Normals) != 0u);
 
 		// Allow diffuse tex[0], normal tex[1], glow tex[2], and (when env-mapped) cube tex[4] + _m mask tex[5]
 		NiSourceTexture** const* tex = pp->ppTextures;
@@ -2031,7 +2045,7 @@ namespace {
 		NiSourceTexture* rawGlowTex = (tex[2] && *tex[2]) ? *tex[2] : nullptr;
 		if (!isSkinned && !(fl0 & BSShaderProperty::Landscape) && TheRenderManager && TheRenderManager->device) {
 			TextureOffload::ObserveWorldTexture(TheRenderManager->device, diffuseTex);
-			if (rawNormTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawNormTex);
+			if (!skipNorm && rawNormTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawNormTex);
 			if (rawGlowTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawGlowTex);
 		}
 		const bool hangsOnSkeleton = HangsOnSkeleton(g);
@@ -2061,10 +2075,12 @@ namespace {
 		if (!RegisterSourceTexture(diffuseTex, diffSlot)) return FailPass(FbTexReg);
 
 		UINT normSlot = 0;
-		NiSourceTexture* normTex = (tex[1] && *tex[1])
-			? *tex[1]
-			: *(NiSourceTexture* const*)((fl0 & 0x80u) ? kDefaultNormalGloss : kDefaultNormalMap);
-		if (normTex) RegisterSourceTexture(normTex, normSlot);
+		if (!skipNorm) {
+			NiSourceTexture* normTex = (tex[1] && *tex[1])
+				? *tex[1]
+				: *(NiSourceTexture* const*)((fl0 & 0x80u) ? kDefaultNormalGloss : kDefaultNormalMap);
+			if (normTex) RegisterSourceTexture(normTex, normSlot);
+		}
 
 		UINT glowSlot = 0;
 		if (tex[2] && *tex[2]) {
@@ -2128,13 +2144,14 @@ namespace {
 		if (clampV)      baseFlags |= kFlagClampV;
 		if (noHighlight) baseFlags |= kFlagNoHighlight;
 		if (hasVColor)   baseFlags |= kFlagHasVColor;
-		if (isExterior)  baseFlags |= kFlagIsExterior;
-		if (useEnvMap)   baseFlags |= kFlagEnvMapped;
-		if (glowSlot)    baseFlags |= kFlagHasGlow;
+		if (isExterior)      baseFlags |= kFlagIsExterior;
+		if (useEnvMap)       baseFlags |= kFlagEnvMapped;
+		if (glowSlot)        baseFlags |= kFlagHasGlow;
+		if (isModelSpaceNorm)baseFlags |= kFlagModelSpaceNorm;
 		baseFlags |= ((UInt32)(matInfo.matClass & 0xFu) << 8u);
 
 		GpuWorldInstance inst = {};
-		inst.bmin[3] = alphaRef;
+		inst.bmin[3] = (alphaTest && hasVAlpha) ? -(alphaRef + 2.0f) : alphaRef;
 		inst.bmax[3] = outerCovered ? 1.0f : std::clamp(pp->fFadeAlpha, 0.0f, 1.0f);
 
 		inst.tex[0] = diffSlot;
@@ -2168,6 +2185,13 @@ namespace {
 		}
 		inst.matParams2[3] = matInfo.roughMax;
 
+		float plantC[24] = {};
+		const bool hasPlantWind = (!isSkinned && matInfo.plantWind) ? PlantWind::ComputeParams(g, diffuseTex, plantC) : false;
+		const UInt32 curBones = (UInt32)(sBones.size() / 12u);
+		const UInt32 alignedBones = (curBones + 1u) & ~1u;
+		if (hasPlantWind && (alignedBones + 2u > kMaxBones || (alignedBones >> 1u) > 0x1FFFu))
+			return FailPass(FbCapOrMark);
+
 		// Mark claimed object in DeferredRenderer right before committing instance so no early return leaves it marked
 		if (!DeferredRenderer::Marked(g, true)) return FailPass(FbCapOrMark);
 		if (DeferredRenderer::PlainOf)
@@ -2178,6 +2202,15 @@ namespace {
 			NoteSkinnedMotionOf(g, sTmpSkinBones.data(), skin->Bones);
 
 		if (!isSkinned) {
+			UInt32 plantFlags = 0u;
+			float boundPad = 0.0f;
+			if (hasPlantWind) {
+				if (sBones.size() < (size_t)alignedBones * 12u)
+					sBones.resize((size_t)alignedBones * 12u, 0.0f);
+				sBones.insert(sBones.end(), plantC, plantC + 24);
+				plantFlags = kFlagPlantWind | (((alignedBones >> 1u) & 0x1FFFu) << 17u);
+				boundPad = (fabsf(plantC[1]) + fabsf(plantC[2]) + 4.0f) / (std::max)(fabsf(sc), 0.1f);
+			}
 			inst.row0[0] = xf.rot.data[0][0] * sc; inst.row0[1] = xf.rot.data[0][1] * sc; inst.row0[2] = xf.rot.data[0][2] * sc;
 			inst.row0[3] = (float)((double)xf.pos.x - sCamOrigin[0]);
 			inst.row1[0] = xf.rot.data[1][0] * sc; inst.row1[1] = xf.rot.data[1][1] * sc; inst.row1[2] = xf.rot.data[1][2] * sc;
@@ -2185,13 +2218,13 @@ namespace {
 			inst.row2[0] = xf.rot.data[2][0] * sc; inst.row2[1] = xf.rot.data[2][1] * sc; inst.row2[2] = xf.rot.data[2][2] * sc;
 			inst.row2[3] = (float)((double)xf.pos.z - sCamOrigin[2]);
 
-			inst.bmin[0] = rigidMesh->bmin[0]; inst.bmin[1] = rigidMesh->bmin[1]; inst.bmin[2] = rigidMesh->bmin[2];
-			inst.bmax[0] = rigidMesh->bmax[0]; inst.bmax[1] = rigidMesh->bmax[1]; inst.bmax[2] = rigidMesh->bmax[2];
+			inst.bmin[0] = rigidMesh->bmin[0] - boundPad; inst.bmin[1] = rigidMesh->bmin[1] - boundPad; inst.bmin[2] = rigidMesh->bmin[2] - boundPad;
+			inst.bmax[0] = rigidMesh->bmax[0] + boundPad; inst.bmax[1] = rigidMesh->bmax[1] + boundPad; inst.bmax[2] = rigidMesh->bmax[2] + boundPad;
 
 			inst.geom[0] = rigidMesh->firstIndex;
 			inst.geom[1] = rigidMesh->indexCount;
 			inst.geom[2] = rigidMesh->vertexOffset;
-			inst.geom[3] = baseFlags | (rigidMesh->hasTangent ? kFlagHasTangent : 0u);
+			inst.geom[3] = baseFlags | (rigidMesh->hasTangent ? kFlagHasTangent : 0u) | plantFlags;
 			sInstances.push_back(inst);
 		} else {
 			inst.row0[0] = 1.0f; inst.row1[1] = 1.0f; inst.row2[2] = 1.0f;
@@ -2208,7 +2241,7 @@ namespace {
 				inst.geom[0] = pm->firstIndex;
 				inst.geom[1] = pm->indexCount;
 				inst.geom[2] = pm->vertexOffset;
-				inst.geom[3] = baseFlags | (pm->hasTangent ? kFlagHasTangent : 0u) | kFlagSkinned | ((boneOffset & 0x7FFFu) << 17u);
+				inst.geom[3] = baseFlags | (pm->hasTangent ? kFlagHasTangent : 0u) | kFlagSkinned | ((boneOffset & 0x3FFFu) << 17u);
 				sInstances.push_back(inst);
 			}
 			sSkinnedClaimed++;
@@ -2216,6 +2249,8 @@ namespace {
 		}
 
 		sClaimedPasses.Insert(pass);
+		if (passId >= 0xD7u && passId <= 0xFAu) sClaimedAdGeom.Insert(g);
+		if (passId >= 0x17Fu && passId <= 0x1BAu) sClaimedL30Geom.Insert(g);
 		sClaimedCount++;
 		if (hasSun) sHasSunClaimed = true;
 		if (outerCovered) OuterRingLod::NotifyNearRefDrawn(outerRefFid);
@@ -2511,6 +2546,8 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	if (sInstances.capacity() < 2048u) sInstances.reserve(2048u);
 	sBones.clear();
 	sClaimedPasses.Clear();
+	sClaimedAdGeom.Clear();
+	sClaimedL30Geom.Clear();
 	sFrameTexCache.Clear();
 	sClaimedCount = 0;
 	sHasSunClaimed = false;
@@ -2840,6 +2877,15 @@ void RegisterGrassIniSetting(GameSetting* setting) {
 bool ShouldSkipPass(const void* pass) {
 	if (!pass) return false;
 	if (Active && sClaimedPasses.Contains(pass)) return true;
+	if (Active) {
+		const auto* rpv = (const PointShadowForward::RenderPassView*)pass;
+		if (rpv->geometry) {
+			if (rpv->passEnum >= 0x14Au && rpv->passEnum <= 0x153u && sClaimedAdGeom.Contains(rpv->geometry))
+				return true;
+			if (!((const UInt8*)pass)[7] && rpv->passEnum >= 0x17Fu && rpv->passEnum <= 0x1BAu && sClaimedL30Geom.Contains(rpv->geometry))
+				return true;
+		}
+	}
 	if (sGrassActive && sClaimedGrassPasses.Contains(pass)) return true;
 	return false;
 }
@@ -3498,26 +3544,28 @@ namespace {
 				NiSourceTexture* const* t0Ptr = ((const BSShaderPPLightingProperty*)shade)->ppTextures[0];
 				NiSourceTexture* diffuseTex = t0Ptr ? *t0Ptr : nullptr;
 
-				// Leave any wind-animated cloth or static plant (or uncached texture verdict) on D3D9
+				// Leave any wind-animated cloth (or uncached skinned cloth verdict) on D3D9; run static PlantWind on GPU in sun shadows
 				bool windKeep = false;
+				float plantC[24] = {};
+				bool hasPlantWind = false;
 				if (checkCloth) {
 					if (!diffuseTex || !diffuseTex->ddsPath1) {
 						if (isSkinned) windKeep = true;
-					} else {
-						auto cw = ClothWind::ByTexture.find(diffuseTex);
-						if (cw == ClothWind::ByTexture.end() || cw->second.second || cw->second.first != diffuseTex->ddsPath1) {
+					} else if (ClothWind::ClassifyTexture(diffuseTex)) {
+						windKeep = true;
+					} else if (isSkinned && ClothWind::S.AutoDetect) {
+						auto av = ClothWind::VerdictOfData.find(gd);
+						if (av == ClothWind::VerdictOfData.end() || !av->second.v || av->second.v->state == 2)
 							windKeep = true;
-						} else if (isSkinned && ClothWind::S.AutoDetect) {
-							auto av = ClothWind::VerdictOfData.find(gd);
-							if (av == ClothWind::VerdictOfData.end() || !av->second.v || av->second.v->state == 2)
-								windKeep = true;
-						}
 					}
 				}
 				if (!windKeep && !isSkinned && checkPlant && diffuseTex && diffuseTex->ddsPath1) {
-					auto pw = PlantWind::ByTexture.find(diffuseTex);
-					if (pw == PlantWind::ByTexture.end() || pw->second.second || pw->second.first != diffuseTex->ddsPath1)
-						windKeep = true;
+					if (PlantWind::ClassifyTexture(diffuseTex)) {
+						if (PlantWind::ComputeParams(g, diffuseTex, plantC))
+							hasPlantWind = true;
+						else
+							windKeep = true;
+					}
 				}
 				if (windKeep) {
 					sShadowKeepScratch.push_back(g);
@@ -3547,7 +3595,9 @@ namespace {
 				const bool drawCw   = stencil && stencil->GetDrawMode() == NiStencilProperty::DRAW_CW;
 
 				if (!isSkinned) {
-					if (instBase + (UInt32)sShadowInstScratch.size() + 1u > kMaxShadowInstances) {
+					if (instBase + (UInt32)sShadowInstScratch.size() + 1u > kMaxShadowInstances ||
+						(hasPlantWind && (boneBase + (UInt32)(sShadowBoneScratch.size() / 12u) + 2u > kMaxShadowBones ||
+							boneBase + (UInt32)(sShadowBoneScratch.size() / 12u) > 65534u))) {
 						sShadowKeepScratch.push_back(g);
 						fallbackStat++;
 						continue;
@@ -3557,6 +3607,12 @@ namespace {
 						sShadowKeepScratch.push_back(g);
 						fallbackStat++;
 						continue;
+					}
+
+					UInt32 plantBoneBase = 0u;
+					if (hasPlantWind) {
+						plantBoneBase = boneBase + (UInt32)(sShadowBoneScratch.size() / 12u);
+						sShadowBoneScratch.insert(sShadowBoneScratch.end(), plantC, plantC + 24);
 					}
 
 					const NiTransform& xf = g->m_worldTransform;
@@ -3578,8 +3634,9 @@ namespace {
 					inst.row2[3] = (float)((double)xf.pos.z - cam[2]);
 					if (!isCube && landDrop > 0.0f && landSet && landSet->count(g) != 0)
 						inst.row2[3] -= landDrop;
-					inst.info[0] = 0u;
+					inst.info[0] = hasPlantWind ? kFlagPlantWind : 0u;
 					inst.info[1] = diffSlot;
+					inst.info[2] = plantBoneBase;
 
 					const UInt32 globalInstIdx = instBase + (UInt32)sShadowInstScratch.size();
 					sShadowInstScratch.push_back(inst);

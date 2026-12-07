@@ -37,7 +37,7 @@ void main() {
     vec4 r1 = inst.row1;
     vec4 r2 = inst.row2;
     if ((inst.geom.w & GW_FLAG_SKINNED) != 0u) {
-        const uint boneBase = (inst.geom.w >> 17u) & 0x7FFFu;
+        const uint boneBase = (inst.geom.w >> 17u) & 0x3FFFu;
         const uint bIdx = vert.extra.y;
         const uint bWt  = vert.extra.z;
         const uint i0 = bIdx & 0xFFu;
@@ -60,7 +60,12 @@ void main() {
         r2 = boneRows[o0 + 2u] * w.x + boneRows[o1 + 2u] * w.y + boneRows[o2 + 2u] * w.z + boneRows[o3 + 2u] * w.w;
     }
 
-    const vec3 lp = vert.pos_u.xyz;
+    vec3 lp = vert.pos_u.xyz;
+    if ((inst.geom.w & GW_FLAG_SKINNED) == 0u && (inst.geom.w & GW_FLAG_PLANT_WIND) != 0u) {
+        const uint wBase = min(((inst.geom.w >> 17u) & 0x1FFFu) * 6u, 49146u);
+        lp += plantWindMove(lp, boneRows[wBase + 0u], boneRows[wBase + 1u], boneRows[wBase + 2u],
+                            boneRows[wBase + 3u], boneRows[wBase + 4u], boneRows[wBase + 5u]);
+    }
     const vec3 wp = vec3(
         dot(r0.xyz, lp) + r0.w,
         dot(r1.xyz, lp) + r1.w,

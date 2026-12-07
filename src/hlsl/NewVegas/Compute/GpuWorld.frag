@@ -300,7 +300,9 @@ void main() {
         const float alphaFw = fwidth(diffSample.a);
 
         if (alphaTest) {
-            float cutAlpha = diffSample.a;
+            const bool hasVAlpha = inst.bmin.w < -1.0;
+            const float alphaRefVal = hasVAlpha ? (-inst.bmin.w - 2.0) : inst.bmin.w;
+            float cutAlpha = hasVAlpha ? (diffSample.a * v_color.a) : diffSample.a;
             if (f.texParams.y > 0.5) {
                 // FarCoverage (mirrors AlphaHash.hlsl AlphaCutCoverage)
                 if (f.alphaHash.w > 0.0 && f.alphaHash.x < 1.5 && inst.tex.x != 0u) {
@@ -318,7 +320,7 @@ void main() {
                     const float style = floor(f.alphaHash.z * (1.0 / 16.0));
                     const float width = max(alphaFw * (f.alphaHash.z - 16.0 * style), 1.0 / 255.0);
                     const float band = style > 5.5 ? 3.0 : style > 4.5 ? 1.5 : style > 2.5 ? 2.0 : 1.0;
-                    const float ref = inst.bmin.w;
+                    const float ref = alphaRefVal;
                     const float soft = clamp((cutAlpha - ref) * band + ref, 0.0, 1.0);
                     const float coverage = (f.alphaHash.x > 1.5) ? soft : clamp((cutAlpha - ref) / width + 0.5, 0.0, 1.0);
                     const vec2 vpos = gl_FragCoord.xy - vec2(0.5);
@@ -327,7 +329,7 @@ void main() {
                     cutAlpha = (coverage > noise) ? 1.0 : -1.0;
                 }
             }
-            if (cutAlpha < inst.bmin.w)
+            if (cutAlpha < alphaRefVal)
                 discard;
         }
 #endif
@@ -354,16 +356,26 @@ void main() {
         smoothN *= triangleFlip(smoothN, v_worldPos, faceN);
     }
 
-    // Normal-mapped shading normal (CapturedDerivFrame using screen derivatives, matching HLSL Schuler frame)
+    // Normal-mapped shading normal (object-space MSN when flagged, else tangent-space CapturedDerivFrame)
     vec3 shadeN = smoothN;
     if (hasNormTex) {
-        vec3 tsN = normSample.xyz * 2.0 - 1.0;
-        const vec3 dp2perp = cross(dp2, smoothN);
-        const vec3 dp1perp = cross(smoothN, dp1);
-        const vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
-        const vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-        const float invmax = inversesqrt(max(max(dot(t, t), dot(b, b)), 1.0e-30));
-        shadeN = normalize((t * tsN.x + b * tsN.y) * (-invmax) + smoothN * tsN.z);
+        if ((flags & GW_FLAG_SKINNED) == 0u && (flags & GW_FLAG_MODEL_SPACE_NORM) != 0u) {
+            const vec3 msN = normSample.xyz * 2.0 - 1.0;
+            const vec3 wMsn = vec3(dot(inst.row0.xyz, msN), dot(inst.row1.xyz, msN), dot(inst.row2.xyz, msN));
+            const float msnLen2 = dot(wMsn, wMsn);
+            if (msnLen2 > 1.0e-6) {
+                shadeN = wMsn * inversesqrt(msnLen2);
+                if (dot(shadeN, smoothN) < 0.0) shadeN = -shadeN;
+            }
+        } else {
+            vec3 tsN = normSample.xyz * 2.0 - 1.0;
+            const vec3 dp2perp = cross(dp2, smoothN);
+            const vec3 dp1perp = cross(smoothN, dp1);
+            const vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+            const vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+            const float invmax = inversesqrt(max(max(dot(t, t), dot(b, b)), 1.0e-30));
+            shadeN = normalize((t * tsN.x + b * tsN.y) * (-invmax) + smoothN * tsN.z);
+        }
     }
 
     // Ambient lighting (flat ambient + SH skylight in exteriors, scaled by _rmaos occlusion when present)

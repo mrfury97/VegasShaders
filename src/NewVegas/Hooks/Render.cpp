@@ -2778,7 +2778,7 @@ namespace RmaosDraw {
 		if (!Compiled || !diffuse || !diffuse->ddsPath1 || !diffuse->ddsPath1[0]) return false;
 		PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
 		if (!pbr || !pbr->RmaosSettings.On) return false;
-		if (pbr->RmaosSettings.DebugView != 0 || pbr->Constants.Data.x > 1.5f) return false;
+		if (pbr->RmaosSettings.DebugView != 0) return false;
 		Map* map = nullptr;
 		auto known = ByTexture.find(diffuse);
 		if (known != ByTexture.end() && (LeanHooks::On ? LeanHooks::TexSame(known->second.Tag, known->second.Path, diffuse->ddsPath1) : known->second.Path == diffuse->ddsPath1)) {
@@ -5259,15 +5259,14 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 	out = {};
 	out.matClass = (hangsOnSkeleton || (geometry && geometry->skinInstance)) ? 2u : 1u;
 	bool lockedClass = false;
-	const bool plantBlock = PlantWind::StaticsOn || (ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows);
+	const bool plantBlock = ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows;
 	if (diffuse) {
 		if (RmaosDraw::HasSidecarMap(diffuse)) {
 			if (!RmaosDraw::QueryForGpuWorld(diffuse, out.rmaosTex, out.rmaosAoStrength, out.rmaosMetalFromMap)) {
 				out.skip = true; out.skipSub = 1u; return;
 			}
 		}
-		auto cloth = ClothWind::ByTexture.find(diffuse);
-		if (cloth != ClothWind::ByTexture.end() && cloth->second.second) {
+		if (ClothWind::ClassifyTexture(diffuse)) {
 			if (ClothWind::S.On && ClothWind::S.CompiledIn) { out.skip = true; out.skipSub = 2u; return; }
 			out.matClass = 3u;
 			lockedClass = true;
@@ -5281,6 +5280,8 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 		if (plantBlock) { out.skip = true; out.skipSub = 4u; return; }
 		if (!lockedClass && (!geometry || !geometry->skinInstance)) { out.matClass = 5u; lockedClass = true; }
 	}
+	if (PlantWind::StaticsOn && (!geometry || !geometry->skinInstance) && diffuse && PlantWind::ClassifyTexture(diffuse))
+		out.plantWind = true;
 	if (geometry && geometry->skinInstance && PipboyFit::S.On && PipboyFit::S.ThirdPerson && !PipboyFit::InPowerArmor && PipboyFit::OnPlayer(geometry)) { out.skip = true; out.skipSub = 5u; return; }
 
 	PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;

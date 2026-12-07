@@ -84,6 +84,43 @@ namespace PlantWind {
 		for (const std::string& x : Excluded) if (!x.empty() && p.find(x) != std::string::npos) return false;
 		return true;
 	}
+	inline bool ClassifyTexture(const NiSourceTexture* diffuse) {
+		if (!diffuse || !diffuse->ddsPath1) return false;
+		auto known = ByTexture.find(diffuse);
+		if (known != ByTexture.end() && (LeanHooks::On ? LeanHooks::TexSame(known->second.Tag, known->second.first, diffuse->ddsPath1) : known->second.first == diffuse->ddsPath1))
+			return known->second.second;
+		if (ByTexture.size() >= 4096) ByTexture.clear();
+		const bool plant = IsPlantTexture(diffuse->ddsPath1);
+		ByTexture[diffuse] = { std::string(diffuse->ddsPath1), plant };
+		return plant;
+	}
+	inline const NiAVObject* RootOf(const NiAVObject* geometry);
+	inline bool ComputeParams(const NiGeometry* geometry, const NiSourceTexture* diffuse, float outC[24]) {
+		if (!StaticsOn || !geometry || geometry->skinInstance || !diffuse || !diffuse->ddsPath1 || !ClassifyTexture(diffuse))
+			return false;
+		const NiAVObject* root = RootOf(geometry);
+		if (!root || !root->m_kWorldBound) return false;
+		const NiTransform& w = geometry->m_worldTransform;
+		const float s = w.scale > 1e-4f ? w.scale : 1.0f;
+		const float (*R)[3] = w.rot.data;
+		const double T[3] = { w.pos.x, w.pos.y, w.pos.z };
+		const float base = root->m_worldTransform.pos.z;
+		const float H = (std::max)(root->m_kWorldBound->Center.z + root->m_kWorldBound->Radius - base, 10.0f);
+		const float lean = S.Bend * Strength * (H * 0.01f) / (1.0f + (H / S.StiffHeight) * (H / S.StiffHeight));
+		auto toObj = [&](const float* v, float* o, float f) { for (int j = 0; j < 3; j++) o[j] = f * (R[0][j] * v[0] + R[1][j] * v[1] + R[2][j] * v[2]); };
+		const float k1[3] = { K[0], K[1], 0.0f };
+		const float k2[3] = { 0.5f * (K[0] - K[1]), 0.5f * (K[1] + K[0]), 0.0f };
+		const float up[3] = { 0.0f, 0.0f, 1.0f }, dir[3] = { Dir[0], Dir[1], 0.0f };
+		outC[0] = -1.0f; outC[1] = lean; outC[2] = lean * S.Flutter; outC[3] = 1.0f / H;
+		toObj(k1, &outC[4], s);  outC[7] = (float)Wrap(ClockNow * 0.25 - (T[0] * K[0] + T[1] * K[1]));
+		toObj(k2, &outC[8], s);  outC[11] = (float)Wrap(ClockNow * 0.25 - (T[0] * k2[0] + T[1] * k2[1]));
+		const double rp = sin(root->m_worldTransform.pos.x * 12.9898 + root->m_worldTransform.pos.y * 78.233) * 43758.5453;
+		toObj(kFlutterWave, &outC[12], s);
+		outC[15] = (float)Wrap(2.0 * ClockNow + (rp - floor(rp)) * kTwoPi + T[0] * kFlutterWave[0] + T[1] * kFlutterWave[1] + T[2] * kFlutterWave[2]);
+		toObj(up, &outC[16], s);  outC[19] = (float)(T[2] - base);
+		toObj(dir, &outC[20], 1.0f / s);  outC[23] = 0.0f;
+		return true;
+	}
 
 	// Once a frame (Render.cpp, before the scene walk, after ClothWind::BeginFrame): the settings (live), the shared wind and clock.
 	inline void BeginFrame(const Sky* sky, bool exterior) {
