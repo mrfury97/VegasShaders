@@ -642,9 +642,9 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	if (ReflMaterial::CompiledIn())
 		AppendDefine("REFL_MATERIAL_ON", "1");
 
-	// UNOFFICIAL rain drops on the first-person arms and weapon, and AllObjects (Includes/HudRain.hlsl; Wetness Effects' HudRaindrops,
-	// effects/WetnessEffects/HudRaindrops.h, 2026-11-04 in place of Wet World's HudDrops): compiled in only when on at startup.
-	AppendDefine("HUD_RAIN_ON", TheSettingManager->GetSettingI("Shaders.WetnessEffects.HudRaindrops", "Enabled") ? "1" : "0");
+	// UNOFFICIAL 2026-12-08: HudRain moved to deferred passes (Compute\HudRainWorld.comp for world AllObjects,
+	// Shaders\GearWeather.hlsl for first-person gun/arms, Compute\HudRainScreen.frag for Pip-Boy screen).
+	AppendDefine("HUD_RAIN_ON", "0");
 
 	// UNOFFICIAL linear lighting (Includes/LinearLight.hlsl: ObjectTemplate, TerrainTemplate): permanently on for DeferredRenderer = 2.
 	AppendDefine("LINEAR_LIGHTING_ON", "1");

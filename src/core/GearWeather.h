@@ -38,6 +38,7 @@
 #include "ShaderRecord.h"
 #include "RainState.h"
 #include "../effects/Sandstorm/Sandstorm.h"
+#include "../effects/WetnessEffects/HudRaindrops.h"
 #include <algorithm>
 
 namespace GearWeather {
@@ -94,7 +95,11 @@ namespace GearWeather {
 	inline Levels Now;					// the amounts (auto)
 	inline float Sent[4] = {};			// what the pass gets this frame (x strengths, or forced)
 	inline float Anim[4] = {};			// x real-time clock (s, wrapped 3600), y active snowfall (0-1), z active sandstorm (0-1), w unused
-	inline bool Live = false;			// this frame: the switch on and something to draw
+	inline float RainDraw[4] = {};		// c77: x on (1/0), y threshold, z clock, w refraction * 0.01
+	inline float RainLook[4] = {};		// c78: x reflection, y gloss, z wetGloss, w dropSize
+	inline float RainExtra[4] = {};		// c79: x darkness, y invW, z invH, w 0
+	inline bool GearOn = false;			// this frame: GearWeather effect itself is enabled
+	inline bool Live = false;			// this frame: GearWeather or 1P HudRaindrops has work to draw
 	inline bool Tagging = false;		// the first-person render is under way and its draws take ids
 	inline UInt32 LastFrame = 0;
 	inline double LastTime = -1.0;
@@ -132,56 +137,78 @@ namespace GearWeather {
 	// Once a frame (DeferredFirstPerson::BeginFrame): the amounts from the weather, what the pass gets.
 	inline void BeginFrame(bool fpLive) {
 		Live = false;
+		GearOn = false;
+		RainDraw[0] = 0.0f;
 		if (!WantedAtStartup() || !Pass || !TheShaderManager || !TheFrameRateManager) return;
 		const double now = TheFrameRateManager->Time;
 		const float dt = LastTime < 0.0 ? 0.0f : (float)(now - LastTime);
 		LastTime = now;
+		GearOn = TheSettingManager->GetSettingI(kSection, "GearWeather") != 0;
+		const int force = GearOn ? TheSettingManager->GetSettingI(kSection, "GearWeatherForce") : 0;
+		const bool debug = GearOn && TheSettingManager->GetSettingI(kSection, "GearWeatherDebug") != 0;
 		const auto& gs = TheShaderManager->GameState;
 		Inputs in;
-		in.exterior = gs.isExterior;
-		in.underwater = gs.isUnderwater;
-		const float rainFactor = RainState::Factor();	// (Tick inside: this frame's amounts)
-		in.rain = RainState::Rain();	// (2026-11-21 the one rain clock: Wetness Effects' Raining)
-		in.ground = rainFactor;
-		in.snow = gs.isSnow ? 1.0f : 0.0f;
-		SandstormEffect* storm = TheShaderManager->Effects.Sandstorm;
-		in.storm = storm && storm->Enabled ? storm->Intensity : 0.0f;
-		in.wind = Clamp01(TheShaderManager->ShaderConst.windSpeed);
-		if (Player && dt > 0.0f) {
-			const D3DXVECTOR3 p(Player->pos.x, Player->pos.y, Player->pos.z);
-			if (LastPlayerKnown) {
-				const D3DXVECTOR3 v = p - LastPlayer;
-				const float speed = D3DXVec3Length(&v) / dt;
-				const float target = speed > 1000.0f ? 0.0f : Clamp01(speed / 250.0f);	// (a jump: a door, fast travel)
-				Moving += (target - Moving) * Clamp01(dt * 4.0f);
+		if (GearOn) {
+			in.exterior = gs.isExterior;
+			in.underwater = gs.isUnderwater;
+			const float rainFactor = RainState::Factor();	// (Tick inside: this frame's amounts)
+			in.rain = RainState::Rain();	// (2026-11-21 the one rain clock: Wetness Effects' Raining)
+			in.ground = rainFactor;
+			in.snow = gs.isSnow ? 1.0f : 0.0f;
+			SandstormEffect* storm = TheShaderManager->Effects.Sandstorm;
+			in.storm = storm && storm->Enabled ? storm->Intensity : 0.0f;
+			in.wind = Clamp01(TheShaderManager->ShaderConst.windSpeed);
+			if (Player && dt > 0.0f) {
+				const D3DXVECTOR3 p(Player->pos.x, Player->pos.y, Player->pos.z);
+				if (LastPlayerKnown) {
+					const D3DXVECTOR3 v = p - LastPlayer;
+					const float speed = D3DXVec3Length(&v) / dt;
+					const float target = speed > 1000.0f ? 0.0f : Clamp01(speed / 250.0f);	// (a jump: a door, fast travel)
+					Moving += (target - Moving) * Clamp01(dt * 4.0f);
+				}
+				LastPlayer = p; LastPlayerKnown = true;
 			}
-			LastPlayer = p; LastPlayerKnown = true;
+			in.moving = Moving;
+			Now = Step(Now, in, dt, TheSettingManager->GetSettingF(kSection, "GearWeatherSpeed"));
+			Levels l = Now;
+			if (force >= 1 && force <= 4) { l = Levels(); (force == 1 ? l.wet : force == 2 ? l.frost : force == 3 ? l.sand : l.mud) = 1.0f; }
+			else if (force == 5) { l.wet = l.frost = l.sand = l.mud = 0.6f; }
+			const float all = (std::max)(TheSettingManager->GetSettingF(kSection, "GearWeatherStrength"), 0.0f);
+			const float frostMult = TheSettingManager->GetSettingF(kSection, "GearWeatherFrost");
+			const float sandMult = TheSettingManager->GetSettingF(kSection, "GearWeatherSand");
+			Sent[0] = Clamp01(l.wet * all * TheSettingManager->GetSettingF(kSection, "GearWeatherWet"));
+			Sent[1] = Clamp01(l.frost * all * frostMult);
+			Sent[2] = Clamp01(l.sand * all * sandMult);
+			Sent[3] = Clamp01(l.mud * all * TheSettingManager->GetSettingF(kSection, "GearWeatherMud"));
+			float snowNow = (in.exterior && !in.underwater) ? Clamp01(in.snow) : 0.0f;
+			float stormNow = (in.exterior && !in.underwater) ? Clamp01(in.storm) : 0.0f;
+			if (force == 2) { snowNow = 1.0f; stormNow = 0.0f; }
+			else if (force == 3) { snowNow = 0.0f; stormNow = 1.0f; }
+			else if (force == 5) { snowNow = 0.6f; stormNow = 0.6f; }
+			else if (force == 1 || force == 4) { snowNow = 0.0f; stormNow = 0.0f; }
+			Anim[0] = (float)fmod(now >= 0.0 ? now : 0.0, 3600.0);
+			Anim[1] = Clamp01(snowNow * all * frostMult);
+			Anim[2] = Clamp01(stormNow * all * sandMult);
+			Anim[3] = 0.0f;
+		} else {
+			Sent[0] = Sent[1] = Sent[2] = Sent[3] = 0.0f;
+			Anim[0] = 0.0f; Anim[1] = 0.0f; Anim[2] = 0.0f; Anim[3] = 0.0f;
 		}
-		in.moving = Moving;
-		Now = Step(Now, in, dt, TheSettingManager->GetSettingF(kSection, "GearWeatherSpeed"));
-		const int force = TheSettingManager->GetSettingI(kSection, "GearWeatherForce");
-		Levels l = Now;
-		if (force >= 1 && force <= 4) { l = Levels(); (force == 1 ? l.wet : force == 2 ? l.frost : force == 3 ? l.sand : l.mud) = 1.0f; }
-		else if (force == 5) { l.wet = l.frost = l.sand = l.mud = 0.6f; }
-		const float all = (std::max)(TheSettingManager->GetSettingF(kSection, "GearWeatherStrength"), 0.0f);
-		const float frostMult = TheSettingManager->GetSettingF(kSection, "GearWeatherFrost");
-		const float sandMult = TheSettingManager->GetSettingF(kSection, "GearWeatherSand");
-		Sent[0] = Clamp01(l.wet * all * TheSettingManager->GetSettingF(kSection, "GearWeatherWet"));
-		Sent[1] = Clamp01(l.frost * all * frostMult);
-		Sent[2] = Clamp01(l.sand * all * sandMult);
-		Sent[3] = Clamp01(l.mud * all * TheSettingManager->GetSettingF(kSection, "GearWeatherMud"));
-		float snowNow = (in.exterior && !in.underwater) ? Clamp01(in.snow) : 0.0f;
-		float stormNow = (in.exterior && !in.underwater) ? Clamp01(in.storm) : 0.0f;
-		if (force == 2) { snowNow = 1.0f; stormNow = 0.0f; }
-		else if (force == 3) { snowNow = 0.0f; stormNow = 1.0f; }
-		else if (force == 5) { snowNow = 0.6f; stormNow = 0.6f; }
-		else if (force == 1 || force == 4) { snowNow = 0.0f; stormNow = 0.0f; }
-		Anim[0] = (float)fmod(now >= 0.0 ? now : 0.0, 3600.0);
-		Anim[1] = Clamp01(snowNow * all * frostMult);
-		Anim[2] = Clamp01(stormNow * all * sandMult);
-		Anim[3] = 0.0f;
-		const bool debug = TheSettingManager->GetSettingI(kSection, "GearWeatherDebug") != 0;
-		Live = fpLive && TheSettingManager->GetSettingI(kSection, "GearWeather") != 0 && (debug || Sent[0] + Sent[1] + Sent[2] + Sent[3] + Anim[1] + Anim[2] > 0.001f);
+		HudRaindropsEffect* hr = TheShaderManager->Effects.HudRaindrops;
+		const bool hudRain1P = hr && hr->IsFirstPersonActive();
+		if (hudRain1P) {
+			RainDraw[0] = 1.0f;
+			RainDraw[1] = 0.5f - 0.45f * hr->Settings.Density;
+			RainDraw[2] = hr->GetClock();
+			RainDraw[3] = hr->Settings.Refraction * 0.01f;
+			RainLook[0] = hr->Settings.Reflection;
+			RainLook[1] = hr->Settings.Gloss;
+			RainLook[2] = hr->Settings.WetGloss;
+			RainLook[3] = hr->Settings.DropSize;
+			RainExtra[0] = hr->Settings.Darkness;
+		}
+		const bool gearActive = GearOn && (debug || Sent[0] + Sent[1] + Sent[2] + Sent[3] + Anim[1] + Anim[2] > 0.001f);
+		Live = fpLive && (gearActive || hudRain1P);
 		if (!GpuTimer::Enabled) { StatFrames = 0; return; }
 		if (++StatFrames < 240) return;
 		const double f = (double)StatFrames;
@@ -391,9 +418,39 @@ namespace GearWeather {
 		d->SetPixelShaderConstantF(0, &frame[0].x, 6);
 		d->SetPixelShaderConstantF(6, Sent, 1);
 		d->SetPixelShaderConstantF(76, Anim, 1);
+		RainExtra[1] = 1.0f / (float)t.Width;
+		RainExtra[2] = 1.0f / (float)t.Height;
+		IDirect3DBaseTexture9* dropTex = TheTextureManager
+			? TheTextureManager->GetFileTexture("Data\\Textures\\Effects\\hud_raindrops.dds", TextureRecord::TextureRecordType::PlanarBuffer)
+			: nullptr;
+		IDirect3DTexture9* stateTex = (TheShaderManager && TheShaderManager->Effects.HudRaindrops)
+			? TheShaderManager->Effects.HudRaindrops->Textures.StateTexture
+			: nullptr;
+		float rainDraw[4];
+		memcpy(rainDraw, RainDraw, sizeof(rainDraw));
+		if (rainDraw[0] > 0.5f && (!dropTex || !stateTex)) rainDraw[0] = 0.0f;
+		d->SetPixelShaderConstantF(77, rainDraw, 1);
+		d->SetPixelShaderConstantF(78, RainLook, 1);
+		d->SetPixelShaderConstantF(79, RainExtra, 1);
+		if (rainDraw[0] > 0.5f) {
+			d->SetTexture(3, dropTex);
+			d->SetSamplerState(3, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+			d->SetSamplerState(3, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+			d->SetSamplerState(3, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+			d->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+			d->SetSamplerState(3, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+			d->SetSamplerState(3, D3DSAMP_SRGBTEXTURE, FALSE);
+			d->SetTexture(4, stateTex);
+			d->SetSamplerState(4, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+			d->SetSamplerState(4, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+			d->SetSamplerState(4, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+			d->SetSamplerState(4, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+			d->SetSamplerState(4, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+			d->SetSamplerState(4, D3DSAMP_SRGBTEXTURE, FALSE);
+		}
 		const float skinShare = TheSettingManager->GetSettingF(kSection, "GearWeatherSkin");
 		const float scale = TheSettingManager->GetSettingF(kSection, "GearWeatherScale");
-		const float debug = (float)TheSettingManager->GetSettingI(kSection, "GearWeatherDebug");
+		const float debug = GearOn ? (float)TheSettingManager->GetSettingI(kSection, "GearWeatherDebug") : 0.0f;
 		static PartData data;
 		for (int i = 0; i < PartCount; i++) {
 			Describe(Parts[i], eye, frame, data);
@@ -419,6 +476,8 @@ namespace GearWeather {
 		}
 		static const float zero28[4] = {};
 		d->SetPixelShaderConstantF(28, zero28, 1);
+		d->SetTexture(3, nullptr);
+		d->SetTexture(4, nullptr);
 		StatPasses++;
 		return true;
 	}

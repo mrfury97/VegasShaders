@@ -19,6 +19,9 @@ float4 GW_Cam[6]  : register(c0);	// the first-person camera's frame in Includes
 float4 GW_Level   : register(c6);	// x wet, y frost, z sand / dust, w mud: each layer's amount now (built up / faded on the CPU), x its strength
 float4 GW_Look    : register(c7);	// x the noise's scale (1 / game units), y the bare skin's share of the dry layers, z DebugView, w the draw's seed
 float4 GW_Anim    : register(c76);	// x real-time clock (s), y active snowfall (0-1), z active sandstorm (0-1), w unused
+float4 GW_RainDraw  : register(c77);	// x 1 = 1P HudRaindrops on, y drop threshold (Density), z clock, w refraction * 0.01
+float4 GW_RainLook  : register(c78);	// x normal tilt (Reflection), y drop gloss, z wet surface gloss, w dropSize (game units)
+float4 GW_RainExtra : register(c79);	// x darkness, y invW, z invH, w unused
 float4 GW_Part    : register(c8);	// x the bones (0: a still part, its rows in GW_Rigid), y 1 = a weapon part
 float4 GW_Rigid[3] : register(c9);	// the still part: gear-local = (dot(r0, P1), dot(r1, P1), dot(r2, P1)), P1 = (camera-relative world position, 1)
 float4 GW_BoneS[16] : register(c12);	// up to 16 bones (a skinned part): the bone's bound (centre camera-relative, radius) ...
@@ -26,9 +29,11 @@ float4 GW_BoneX[16] : register(c28);	// ... and its three rows as GW_Rigid's (on
 float4 GW_BoneY[16] : register(c44);
 float4 GW_BoneZ[16] : register(c60);
 
-sampler2D GW_Albedo   : register(s0);	// a copy of COLOR1 (TESR_AlbedoBuffer): rgb linear albedo, a the deferred code (kept)
-sampler2D GW_Material : register(s1);	// a copy of COLOR2 (TESR_MaterialBuffer, GBufferV2): r model (+16 specular) + 0.49 metal, g / a the shading normal, b roughness
-sampler2D GW_Normals  : register(s2);	// COLOR3 (TESR_CapturedNormalsBuffer): rg the smooth normal, b the camera distance, a the actor / skin code
+sampler2D GW_Albedo    : register(s0);	// a copy of COLOR1 (TESR_AlbedoBuffer): rgb linear albedo, a the deferred code (kept)
+sampler2D GW_Material  : register(s1);	// a copy of COLOR2 (TESR_MaterialBuffer, GBufferV2): r model (+16 specular) + 0.49 metal, g / a the shading normal, b roughness
+sampler2D GW_Normals   : register(s2);	// COLOR3 (TESR_CapturedNormalsBuffer): rg the smooth normal, b the camera distance, a the actor / skin code
+sampler2D GW_RainTex   : register(s3);	// Data\Textures\Effects\hud_raindrops.dds
+sampler2D GW_RainState : register(s4);	// TESR_HudRainState (1x1: r camera wetness 0..1)
 
 struct PS_IN { float2 uv : TEXCOORD0; float2 vpos : VPOS; };
 struct PS_OUT { float4 albedo : COLOR0; float4 material : COLOR1; };
@@ -116,6 +121,17 @@ float3 GWMudSplatLayer(float3 p, float threshold, float warp) {
     const float mask = smoothstep(r, max(r - edgeW, 0.0f), d) * present;
     return float3((delta.xy / max(r, 0.01f)) * mask, mask);
 }
+// Two-layer HudRaindrop sample at analytical mip (tex2Dlod only, valid inside dynamic [branch]).
+float3 GWRainLayer(float4 texel, float speed, float threshold) {
+    const float2 slope = texel.gb * 2.0f - 1.0f;
+    const float life = 1.0f - frac(texel.a + GW_RainDraw.z * speed);
+    const float strength = saturate(life * texel.r - threshold);
+    return float3(slope * strength, strength);
+}
+float3 GWRainSample(float2 p, float lod, float threshold) {
+    return GWRainLayer(tex2Dlod(GW_RainTex, float4(p, 0.0f, lod)), 0.2f, threshold)
+         + GWRainLayer(tex2Dlod(GW_RainTex, float4((p + float2(0.23f, 0.46f)) * 1.87f, 0.0f, lod + 0.903f)), 0.1f, threshold);
+}
 
 PS_OUT main(PS_IN IN) {
     const float4 uv4 = float4(IN.uv, 0.0f, 0.0f);
@@ -128,8 +144,8 @@ PS_OUT main(PS_IN IN) {
     const float specular = model > 15.5f ? 16.0f : 0.0f;
     model -= specular;
     clip(model < 8.5f ? 1.0f : -1.0f);	// not eyes (9), not unlit (10)
-    // Early-out when no cover level/flake/sand accumulation or debug view is active: avoids GWField / 16-bone loop cleanly.
-    [branch] if (GW_Look.z < 0.5f && dot(GW_Level, 1.0f) <= 1.0e-4f && GW_Anim.y <= 1.0e-4f && GW_Anim.z <= 1.0e-4f) {
+    // Early-out when no cover level/flake/sand accumulation, debug view, or 1P HudRaindrops is active: avoids GWField / 16-bone loop cleanly.
+    [branch] if (GW_Look.z < 0.5f && dot(GW_Level, 1.0f) <= 1.0e-4f && GW_Anim.y <= 1.0e-4f && GW_Anim.z <= 1.0e-4f && GW_RainDraw.x <= 0.5f) {
         PS_OUT o;
         o.albedo = albedo;
         o.material = m;
@@ -148,27 +164,38 @@ PS_OUT main(PS_IN IN) {
     const float4 P1 = float4(P, 1.0f);
 
     // the field in the part's own space: a still part through its transform; a skinned one through its two nearest bones, blended by distance
-    float3 field;
+    float3 field = 0.0f;
     float3 localPos;
+    float3 ax0, ax1, ax2;
     [branch] if (GW_Part.x < 0.5f) {
         localPos = float3(dot(GW_Rigid[0], P1), dot(GW_Rigid[1], P1), dot(GW_Rigid[2], P1));
-        field = GWField(localPos);
+        ax0 = normalize(GW_Rigid[0].xyz);
+        ax1 = normalize(GW_Rigid[1].xyz);
+        ax2 = normalize(GW_Rigid[2].xyz);
+        [branch] if (GW_Look.z > 0.5f || dot(GW_Level, 1.0f) > 1.0e-4f || GW_Anim.y > 1.0e-4f || GW_Anim.z > 1.0e-4f)
+            field = GWField(localPos);
     }
     else {
         float d0 = 1.0e9f, d1 = 1.0e9f;
         float3 l0 = 0.0f, l1 = 0.0f;
+        float3 b0X = float3(1.0f, 0.0f, 0.0f), b0Y = float3(0.0f, 1.0f, 0.0f), b0Z = float3(0.0f, 0.0f, 1.0f);
         [loop] for (int b = 0; b < 16; b++) {
             [branch] if ((float)b >= GW_Part.x) break;
             const float d = max(length(P - GW_BoneS[b].xyz) - GW_BoneS[b].w, 0.0f);
             const float3 l = float3(dot(GW_BoneX[b], P1), dot(GW_BoneY[b], P1), dot(GW_BoneZ[b], P1));
-            [flatten] if (d < d0) { d1 = d0; l1 = l0; d0 = d; l0 = l; }
+            [flatten] if (d < d0) { d1 = d0; l1 = l0; d0 = d; l0 = l; b0X = GW_BoneX[b].xyz; b0Y = GW_BoneY[b].xyz; b0Z = GW_BoneZ[b].xyz; }
             else if (d < d1) { d1 = d; l1 = l; }
         }
         localPos = l0;
-        const float3 f0 = GWField(l0);
-        const float3 f1 = GWField(l1);
-        const float w1 = d1 > 1.0e8f ? 0.0f : saturate(0.5f - (d1 - d0) / max(2.0f * (d0 + d1), 0.5f));	// 0.5 at the halfway, 0 well inside one bone
-        field = lerp(f0, f1, w1);
+        ax0 = normalize(b0X);
+        ax1 = normalize(b0Y);
+        ax2 = normalize(b0Z);
+        [branch] if (GW_Look.z > 0.5f || dot(GW_Level, 1.0f) > 1.0e-4f || GW_Anim.y > 1.0e-4f || GW_Anim.z > 1.0e-4f) {
+            const float3 f0 = GWField(l0);
+            const float3 f1 = GWField(l1);
+            const float w1 = d1 > 1.0e8f ? 0.0f : saturate(0.5f - (d1 - d0) / max(2.0f * (d0 + d1), 0.5f));	// 0.5 at the halfway, 0 well inside one bone
+            field = lerp(f0, f1, w1);
+        }
     }
 
     const bool skin = abs(model - 6.0f) < 0.5f;
@@ -286,20 +313,82 @@ PS_OUT main(PS_IN IN) {
     }
 
     // wet: streaky, patchy moisture film; porous colour darkens and droplets/streaks glisten
-    const float wetBreakup = saturate(0.35f + 0.85f * field.y + 0.35f * (field.z - 0.5f));
-    const float wet = saturate(GW_Level.x * (0.45f + 0.75f * field.x) * wetBreakup);
-    a *= lerp(1.0f, lerp(0.55f, 0.95f, metal), wet * (skin ? 0.4f : 1.0f));
-    rough = lerp(rough, skin ? 0.3f : 0.07f, wet * 0.85f);
-    N = normalize(lerp(N, Ns, wet * 0.35f));
+    float wet = 0.0f;
+    [branch] if (GW_Level.x > 0.001f) {
+        const float wetBreakup = saturate(0.35f + 0.85f * field.y + 0.35f * (field.z - 0.5f));
+        wet = saturate(GW_Level.x * (0.45f + 0.75f * field.x) * wetBreakup);
+        a *= lerp(1.0f, lerp(0.55f, 0.95f, metal), wet * (skin ? 0.4f : 1.0f));
+        rough = lerp(rough, skin ? 0.3f : 0.07f, wet * 0.85f);
+        N = normalize(lerp(N, Ns, wet * 0.35f));
+    }
+
+    // 1P HudRaindrops: triplanar part-local droplets with screen-space albedo refraction, darkening, normal tilt, and gloss.
+    float rainStrength = 0.0f;
+    float rainGloss = 0.0f;
+    [branch] if (GW_RainDraw.x > 0.5f) {
+        const float rainWet = tex2Dlod(GW_RainState, float4(0.5f, 0.5f, 0.0f, 0.0f)).r;
+        const float upRain = saturate(Ns.z + 0.2f);
+        [branch] if (rainWet > 1.0e-3f && upRain > 1.0e-3f) {
+            const float threshold = lerp(1.0f, GW_RainDraw.y, saturate(rainWet * 1.5f));
+            const float3 localN = float3(dot(ax0, Ns), dot(ax1, Ns), dot(ax2, Ns));
+            float3 wTri = pow(abs(localN), 4.0f);
+            wTri /= max(wTri.x + wTri.y + wTri.z, 1.0e-4f);
+            const float tileScale = 1.0f / max(GW_RainLook.w, 0.5f);
+            const float3 coord = localPos * tileScale;
+            const float pxWorld = normals.b * (2.0f * GW_Cam[0].w * GW_Cam[3].x);
+            const float dropLod = clamp(log2(max(pxWorld * tileScale * 256.0f, 1.0f)), 0.0f, 4.0f);
+            float3 localSlope = 0.0f;
+            float dropZ = 0.0f;
+            [branch] if (wTri.z > 0.05f) {
+                const float3 sp = GWRainSample(coord.xy, dropLod, threshold);
+                localSlope += wTri.z * float3(sp.xy, 0.0f);
+                dropZ += wTri.z * sp.z;
+            }
+            [branch] if (wTri.y > 0.05f) {
+                const float3 sp = GWRainSample(coord.xz, dropLod, threshold);
+                localSlope += wTri.y * float3(sp.x, 0.0f, sp.y);
+                dropZ += wTri.y * sp.z;
+            }
+            [branch] if (wTri.x > 0.05f) {
+                const float3 sp = GWRainSample(coord.yz, dropLod, threshold);
+                localSlope += wTri.x * float3(0.0f, sp.xy);
+                dropZ += wTri.x * sp.z;
+            }
+            const float rainMask = upRain * saturate(rainWet * 2.0f);
+            localSlope *= rainMask;
+            dropZ *= rainMask;
+            float3 worldSlope = ax0 * localSlope.x + ax1 * localSlope.y + ax2 * localSlope.z;
+            worldSlope -= N * dot(worldSlope, N);
+            const float slopeLen = length(worldSlope);
+            if (slopeLen > 1.0f) worldSlope /= slopeLen;
+            rainStrength = saturate(dropZ * 2.0f);
+            rainGloss = saturate(rainWet * GW_RainLook.z + dropZ * GW_RainLook.y);
+            [branch] if (GW_RainDraw.w > 1.0e-5f && rainStrength > 0.01f) {
+                const float2 screenSlope = float2(dot(worldSlope, GW_Cam[0].xyz), -dot(worldSlope, GW_Cam[1].xyz));
+                const float worldDisp = GW_RainDraw.w * GW_RainLook.w;
+                float2 uvShift = screenSlope * (worldDisp / max(2.0f * normals.b * float2(GW_Cam[0].w, GW_Cam[1].w), 0.1f));
+                uvShift = clamp(uvShift, -6.0f * GW_RainExtra.yz, 6.0f * GW_RainExtra.yz);
+                const float2 nbrUv = saturate(IN.uv + uvShift);
+                const float4 nbrN = tex2Dlod(GW_Normals, float4(nbrUv, 0.0f, 0.0f));
+                const float4 nbrA = tex2Dlod(GW_Albedo, float4(nbrUv, 0.0f, 0.0f));
+                if (nbrA.a > 1.0001f && abs(nbrN.b - normals.b) < normals.b * 0.04f + 1.5f)
+                    a = lerp(a, nbrA.rgb, saturate(rainStrength * 1.25f));
+            }
+            a *= pow(saturate(1.0f - GW_RainExtra.x * rainStrength), 2.2f);
+            N = normalize(N + worldSlope * GW_RainLook.x);
+            rough = lerp(rough, 0.06f, rainGloss);
+        }
+    }
 
     // DebugView ([Main.Main.Quality] GearWeatherDebug 1): the covers as colours over albedo (r mud, g sand, b frost+flakes, white wet)
     [branch] if (GW_Look.z > 0.5f) a = float3(mud + saturate(sand + sandGrains) * 0.3f + wet, saturate(sand + sandGrains) + wet, saturate(frost + flakes) + wet) * 0.8f + 0.1f;
 
     PS_OUT o;
-    const float2 e = hasN ? GWEncode(N) : m.ga;	// a record without a shading normal keeps "none" (the passes take the smooth normal)
+    const float2 e = (hasN || rainStrength > 1.0e-4f) ? GWEncode(N) : m.ga;	// a record without a shading normal keeps "none" unless tilted by drops
     // no cover at all here: both texels exactly as the record wrote them (its roughness codes, its normal)
-    const bool covered = mud + sand + sandGrains + frost + flakes + wet > 1.0e-4f || GW_Look.z > 0.5f;
+    const float outSpec = (rainGloss > 0.08f && !skin) ? 16.0f : specular;
+    const bool covered = mud + sand + sandGrains + frost + flakes + wet + rainStrength + rainGloss > 1.0e-4f || GW_Look.z > 0.5f;
     o.albedo = covered ? float4(a, albedo.a) : albedo;
-    o.material = covered ? float4(model + specular + 0.49f * saturate(metal), e.x, saturate(rough), e.y) : m;
+    o.material = covered ? float4(model + outSpec + 0.49f * saturate(metal), e.x, saturate(rough), e.y) : m;
     return o;
 }

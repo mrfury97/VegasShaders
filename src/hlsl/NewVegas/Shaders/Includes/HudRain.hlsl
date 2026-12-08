@@ -111,11 +111,11 @@ float HudRainThreshold(float density, float wet) {
 // position: the camera-relative world position (the drops' size, how far the face looks up, the cover test); valid: false when
 // the vertex shader gave none (no drops).
 void HudRain(float2 uv, float3 position, bool valid) {
+    float2 uvDx = ddx(uv);
+    float2 uvDy = ddy(uv);
+    float3 posDx = ddx(position);
+    float3 posDy = ddy(position);
     [branch] if (HudRainDraw.x > 0.0f) {
-        float2 uvDx = ddx(uv);
-        float2 uvDy = ddy(uv);
-        float3 posDx = ddx(position);
-        float3 posDy = ddy(position);
         if (valid) {
             // First-person geometry: the camera's wetness (Effects/HudRaindrops.fx). Any other object: the world's, where this point
             // is open to the sky.

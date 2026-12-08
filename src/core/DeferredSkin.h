@@ -76,7 +76,7 @@ namespace DeferredSkin {
 	inline const D3DXMACRO* LeanFallbackOverrides() {
 		static const D3DXMACRO overrides[] = {
 			{ "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" },
-			{ "WETNESS_OFF", "1" }, { NULL, NULL }
+			{ "WETNESS_OFF", "1" }, { "NVR_SLOT_TIGHT", "1" }, { NULL, NULL }
 		};
 		return overrides;
 	}
