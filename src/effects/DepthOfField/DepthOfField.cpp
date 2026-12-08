@@ -821,12 +821,14 @@ bool DepthOfFieldEffect::RenderModernPbr(IDirect3DDevice9* Device, IDirect3DSurf
 void DepthOfFieldEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget, IDirect3DSurface9* RenderedSurface, UINT techniqueIndex, bool ClearRenderTarget, IDirect3DSurface9* SourceBuffer) {
 	if (techniqueIndex == 0 && !ClearRenderTarget && Enabled && Effect && ShouldRender() && ModernWanted()) {
 		if (RenderModernPbr(Device, RenderTarget, RenderedSurface)) {
+			EffectStatus::Note(StatusSlot, Name, EffectStatus::Drawn, "Modern PBR (Vulkan)");
 			Device->SetRenderTarget(0, RenderTarget);
 			return;
 		}
 	}
 	if (techniqueIndex == 0 && BokehWanted() && !ExtFailed && !DxvkCompute::PassesOn() && DxvkCompute::Available() &&
 		Enabled && Effect && ShouldRender() && ExtRender(Device, RenderTarget, RenderedSurface, techniqueIndex, ClearRenderTarget, SourceBuffer)) {
+		EffectStatus::Note(StatusSlot, Name, EffectStatus::Drawn, "Bokeh (Vulkan)");
 		Device->SetRenderTarget(0, RenderTarget);
 		return;
 	}

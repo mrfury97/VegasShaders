@@ -110,10 +110,11 @@ void main() {
         float smoothDiopter = targetDiopter;
         if (!invalidPrev) {
             float diff = abs(targetDiopter - prevDiopter);
-            // Focus deadband hysteresis: ignore tiny micro-jitter on distant foliage/grass while
-            // reacting smoothly to real focus changes.
+            // Scale diopter deadband relative to target distance so thin foliage never hunts
+            // without freezing autofocus at medium or long distances.
             float deadband = max(u.quality.z, 0.0);
-            float moveGain = smoothstep(deadband * 0.5, deadband * 2.0 + 0.002, diff);
+            float effDeadband = min(deadband, 0.05 * max(targetDiopter, prevDiopter));
+            float moveGain = smoothstep(effDeadband * 0.35, effDeadband * 1.5 + 0.001, diff);
             float alpha = saturate(u.focus.x) * moveGain;
             smoothDiopter = mix(prevDiopter, targetDiopter, alpha);
         }

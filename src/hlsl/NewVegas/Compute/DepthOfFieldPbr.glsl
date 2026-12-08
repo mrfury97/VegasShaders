@@ -142,7 +142,8 @@ float PbrComputeSignedCoC(vec2 uv, float depthUnits, bool isVm, float vmUnits, f
         float vmMeters = max(vmUnits * MetersPerUnit, 0.05);
         float cocM = (A * m) * ((vmMeters - S1) / vmMeters);
         float cocPx = cocM * sensorScale;
-        cocPx = min(cocPx, 0.0) * wBlur * max(u.jitter.z, 0.01);
+        // WeaponBlur / AdsWeaponBlur have dedicated 0..1 sliders independent of world NearBlur.
+        cocPx = min(cocPx, 0.0) * wBlur;
 
         if (ads > 0.001) {
             float centerDist = length((uv - vec2(0.5)) * vec2(u.distant.w, 1.0));
