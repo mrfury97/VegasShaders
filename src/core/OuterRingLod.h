@@ -96,6 +96,8 @@ namespace detail {
 		uint64_t              readySinceMs = 0;
 		uint32_t              vbSlot = NVR_OUTER_SLOT_NONE;
 		uint32_t              loadedMinRadius = 0u;
+		float                 bminZ = 1.0e30f;
+		float                 bmaxZ = -1.0e30f;
 		std::vector<CellInst> insts;
 	};
 
@@ -1036,6 +1038,8 @@ namespace detail {
 						const float dyL = ci.bmax[1] - ci.bmin[1];
 						const float dzL = ci.bmax[2] - ci.bmin[2];
 						ci.boundRadius = 0.5f * ci.scale * sqrtf(dxL * dxL + dyL * dyL + dzL * dzL);
+						lc.bminZ = (std::min)(lc.bminZ, ci.pos[2] + ci.worldOffMin[2]);
+						lc.bmaxZ = (std::max)(lc.bmaxZ, ci.pos[2] + ci.worldOffMax[2]);
 						lc.insts.push_back(ci);
 					}
 					detail::RefreshCellDisabled(lc);
@@ -2250,6 +2254,8 @@ namespace detail {
 
 		const float minRadSq = minCasterRadius * minCasterRadius;
 		const float objMaxDist = detail::SmoothObjRadius;
+		const float objMaxDistSq = objMaxDist * objMaxDist;
+		const bool anyHandedOff = !detail::HandedOffRefs.empty();
 		uint32_t emitted = 0u;
 
 		auto emitShadowCells = [&](const std::vector<std::pair<int64_t, int32_t>>& keys, const std::unordered_map<int64_t, detail::LoadedCell>& cellMap, bool isTerrain) {
@@ -2258,6 +2264,7 @@ namespace detail {
 				auto cit = cellMap.find(kd.first);
 				if (cit == cellMap.end()) continue;
 				const detail::LoadedCell& cell = cit->second;
+				if (cell.insts.empty()) continue;
 				const int32_t cellCheb = (std::max)(std::abs(cell.cellX - detail::LastGridX), std::abs(cell.cellY - detail::LastGridY));
 				if (sunCascadeIdx == 0 && cellCheb > detail::LastRIn) continue;
 				if (cellCheb > detail::LastRIn) {
@@ -2266,19 +2273,25 @@ namespace detail {
 					auto rit = detail::InnerLandReadyMs.find(kd.first);
 					if (rit != detail::InnerLandReadyMs.end() && nowMs >= rit->second + kHandoffMs) continue;
 				}
-				auto innerReadyIt = detail::InnerReadyMs.find(kd.first);
-				const bool innerFallbackDone = (cellCheb <= detail::LastRIn) &&
-					(innerReadyIt != detail::InnerReadyMs.end() && nowMs >= innerReadyIt->second + kHandoffMs);
+				const bool inInnerRing = (cellCheb <= detail::LastRIn);
+				bool innerFallbackDone = false;
+				if (inInnerRing) {
+					auto innerReadyIt = detail::InnerReadyMs.find(kd.first);
+					innerFallbackDone = (innerReadyIt != detail::InnerReadyMs.end() && nowMs >= innerReadyIt->second + kHandoffMs);
+				}
 
+				const float zDrop = isTerrain ? landDrop : 0.0f;
+				const float zLo = (cell.bminZ <= cell.bmaxZ) ? (cell.bminZ - (float)camOrigin[2] - zDrop) : -32768.0f;
+				const float zHi = (cell.bminZ <= cell.bmaxZ) ? (cell.bmaxZ - (float)camOrigin[2] - zDrop) : 32768.0f;
 				const float cb0[3] = {
 					(float)((double)cell.cellX * 4096.0 - camOrigin[0]) - 512.0f,
 					(float)((double)cell.cellY * 4096.0 - camOrigin[1]) - 512.0f,
-					-32768.0f
+					zLo
 				};
 				const float cb1[3] = {
 					(float)((double)(cell.cellX + 1) * 4096.0 - camOrigin[0]) + 512.0f,
 					(float)((double)(cell.cellY + 1) * 4096.0 - camOrigin[1]) + 512.0f,
-					32768.0f
+					zHi
 				};
 				if (boxOutsideLight(cb0, cb1)) continue;
 
@@ -2291,9 +2304,9 @@ namespace detail {
 						const bool isTree = (src.xespFlags & 0x80u) != 0u;
 						const bool isBush = (src.xespFlags & 0x40u) != 0u;
 						if (isBush ? (cellCheb > detail::LastROutGrass) : (isTree ? (cellCheb > detail::LastROutTree) : (cellCheb > detail::LastROutObj))) continue;
-						if (cellCheb <= detail::LastRIn) {
+						if (inInnerRing) {
 							if (src.refFid != 0u) {
-								if (detail::HandedOffRefs.find(src.refFid) != detail::HandedOffRefs.end()) continue;
+								if (anyHandedOff && detail::HandedOffRefs.find(src.refFid) != detail::HandedOffRefs.end()) continue;
 							} else if (innerFallbackDone) {
 								continue;
 							}
@@ -2304,8 +2317,8 @@ namespace detail {
 
 					const float rx = (float)((double)src.pos[0] - camOrigin[0]);
 					const float ry = (float)((double)src.pos[1] - camOrigin[1]);
-					const float rz = (float)((double)src.pos[2] - camOrigin[2]) - (isTerrain ? landDrop : 0.0f);
-					if (!isTerrain && cellCheb > detail::LastRIn && (rx * rx + ry * ry) > objMaxDist * objMaxDist) continue;
+					const float rz = (float)((double)src.pos[2] - camOrigin[2]) - zDrop;
+					if (!isTerrain && !inInnerRing && (rx * rx + ry * ry) > objMaxDistSq) continue;
 
 					if (!isTerrain && minCasterRadius > 0.0f && cellCheb > detail::LastRIn + 1 && (src.boundRadius * src.boundRadius) < minRadSq)
 						continue;

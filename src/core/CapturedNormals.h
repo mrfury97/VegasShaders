@@ -400,8 +400,8 @@ namespace CapturedNormals {
 	inline IDirect3DStateBlock9* PassApplySB = nullptr;
 	inline bool PassSBFailed = false;
 	inline void ReleasePassStateBlocks() {
-		if (PassSavedSB) { PassSavedSB->Release(); PassSavedSB = nullptr; }
-		if (PassApplySB) { PassApplySB->Release(); PassApplySB = nullptr; }
+		if (PassSavedSB) { SharedDrawState::UnregisterNoShaderStateBlock(PassSavedSB); PassSavedSB->Release(); PassSavedSB = nullptr; }
+		if (PassApplySB) { SharedDrawState::UnregisterNoShaderStateBlock(PassApplySB); PassApplySB->Release(); PassApplySB = nullptr; }
 		PassSBDevice = nullptr;
 		PassSBFailed = false;
 		if (VmClearSB) { VmClearSB->Release(); VmClearSB = nullptr; }
@@ -443,6 +443,8 @@ namespace CapturedNormals {
 			PassSBFailed = true;
 			return false;
 		}
+		SharedDrawState::RegisterNoShaderStateBlock(PassSavedSB);
+		SharedDrawState::RegisterNoShaderStateBlock(PassApplySB);
 		PassSBDevice = d;
 		return true;
 	}

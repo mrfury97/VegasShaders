@@ -595,11 +595,14 @@ namespace {
 	FlatPtrSet                   sClaimedAdGeom;
 	FlatPtrSet                   sClaimedL30Geom;
 	FrameTexCache                sFrameTexCache;
+	struct CachedMesh;
 	struct GeoClaimCacheEntry {
 		const void* gd = nullptr;
 		const void* shade = nullptr;
 		const void* shader = nullptr;
 		const NiSourceTexture* diff = nullptr;
+		CachedMesh* cachedMesh = nullptr;
+		UInt32 meshEpoch = 0u;
 		bool isSkinned = false;
 		bool hasOuterRef = false;
 		UInt32 outerRefFid = 0u;
@@ -607,6 +610,8 @@ namespace {
 		bool hasMatInfo = false;
 		MaterialInfo matInfo = {};
 	};
+	UInt32 sMeshPoolEpoch = 1u;
+	std::unordered_map<IDirect3DBaseTexture9*, UINT> sSteadyTexSlots;
 	std::unordered_map<const NiGeometry*, GeoClaimCacheEntry> sGeoClaimCache;
 	UInt32                       sGeoClaimCacheRev = 0u;
 	uint32_t                     sGeoClaimCacheOuterGen = 0u;
@@ -802,6 +807,7 @@ namespace {
 		}
 		Stats.cachedMeshes = (unsigned)sMeshCache.size();
 		if (evicted > 0u) {
+			sMeshPoolEpoch++;
 			sFrameShadowSkinCache.clear();
 			sFrameShadowRigidCache.clear();
 			static uint32_t sEvictLogs = 0;
@@ -824,8 +830,10 @@ namespace {
 		sGrassPatchCache.clear();
 		sGrassNormalTexSlots.clear();
 		sSourceTexSlots.clear();
+		sSteadyTexSlots.clear();
 		sFrameTexCache.Clear();
 		sGeoClaimCache.clear();
+		sMeshPoolEpoch++;
 		sVertAlloc.Reset(kMaxVertices);
 		sIdxAlloc.Reset(kMaxIndices);
 		sRetiredMeshSpans.clear();
@@ -1747,9 +1755,22 @@ namespace {
 			sTexCacheHits++;
 			return outSlot != 0u;
 		}
-		sTexRegCalls++;
 		NiDX9TextureData* rd = tex->GetDX9RendererData();
-		const HRESULT hr = (rd && rd->dTexture) ? sBindless->RegisterTexture(rd->dTexture, FALSE, &outSlot) : E_FAIL;
+		IDirect3DBaseTexture9* dTex = rd ? rd->dTexture : nullptr;
+		if (!dTex) {
+			outSlot = 0;
+			sFrameTexCache.Insert(tex, 0u);
+			return false;
+		}
+		auto steady = sSteadyTexSlots.find(dTex);
+		if (steady != sSteadyTexSlots.end()) {
+			outSlot = steady->second;
+			sFrameTexCache.Insert(tex, outSlot);
+			sTexCacheHits++;
+			return outSlot != 0u;
+		}
+		sTexRegCalls++;
+		const HRESULT hr = sBindless->RegisterTexture(dTex, FALSE, &outSlot);
 		if (FAILED(hr) || outSlot == 0u) {
 			if (hr == D3DERR_OUTOFVIDEOMEMORY) sBindlessHitFull = true;
 			outSlot = 0;
@@ -1757,7 +1778,8 @@ namespace {
 			return false;
 		}
 		sFrameTexCache.Insert(tex, outSlot);
-		sSourceTexSlots[rd->dTexture] = outSlot;
+		sSourceTexSlots[dTex] = outSlot;
+		sSteadyTexSlots[dTex] = outSlot;
 		UpdateLiveTexSlots();
 		return true;
 	}
@@ -2398,9 +2420,17 @@ namespace {
 			RegisterSourceTexture(*tex[5], envMaskSlot);
 		}
 
-		const CachedMesh* rigidMesh = nullptr;
+		CachedMesh* rigidMesh = nullptr;
 		if (!isSkinned) {
-			rigidMesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, budgetMeshes, budgetBytes);
+			if (ce.cachedMesh && ce.meshEpoch == sMeshPoolEpoch && ce.gd == gd) {
+				rigidMesh = ce.cachedMesh;
+				rigidMesh->lastUsedFrame = sInnerFrameSeq;
+			} else {
+				const CachedMesh* cm = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, budgetMeshes, budgetBytes);
+				rigidMesh = const_cast<CachedMesh*>(cm);
+				ce.cachedMesh = rigidMesh;
+				ce.meshEpoch = sMeshPoolEpoch;
+			}
 			if (!rigidMesh) return FailPass(FbMesh);
 		} else {
 			for (UInt32 i = 0; i < skinPrep.partCount; i++) {
@@ -2540,9 +2570,10 @@ namespace {
 				const NiSkinPartition::Partition* part = skinPrep.parts[i];
 				const CachedMesh* pm = skinPrep.meshes[i];
 				const UInt32 boneOffset = (UInt32)(sBones.size() / 12u);
+				const size_t base = sBones.size();
+				sBones.resize(base + (size_t)part->Bones * 12u);
 				for (UInt32 b = 0; b < part->Bones; b++) {
-					const float* srcM = &sTmpSkinBones[(size_t)part->pBones[b] * 12u];
-					sBones.insert(sBones.end(), srcM, srcM + 12);
+					memcpy(&sBones[base + (size_t)b * 12u], &sTmpSkinBones[(size_t)part->pBones[b] * 12u], 12u * sizeof(float));
 				}
 				inst.bmin[0] = skinPrep.bmin[i][0]; inst.bmin[1] = skinPrep.bmin[i][1]; inst.bmin[2] = skinPrep.bmin[i][2];
 				inst.bmax[0] = skinPrep.bmax[i][0]; inst.bmax[1] = skinPrep.bmax[i][1]; inst.bmax[2] = skinPrep.bmax[i][2];
@@ -2954,11 +2985,13 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	}
 
 	// Log previous cell summary & recycle/reset mega-pools across transitions or bindless exhaustion
+	if ((sInnerFrameSeq % 300u) == 0u) sSteadyTexSlots.clear();
 	TESObjectCELL* cell = Player ? Player->parentCell : nullptr;
 	const uint32_t curOuterGen = OuterRingLod::GetShadowGeneration();
 	if (sGeoClaimCacheRev != sSettingsRev || sGeoClaimCacheOuterGen != curOuterGen ||
-	    (sInnerFrameSeq % 60u) == 0u || cell != sLastCell || sGeoClaimCache.size() > 8192u) {
+	    cell != sLastCell || sGeoClaimCache.size() > 8192u) {
 		sGeoClaimCache.clear();
+		sSteadyTexSlots.clear();
 		sGeoClaimCacheRev = sSettingsRev;
 		sGeoClaimCacheOuterGen = curOuterGen;
 	}
@@ -3018,6 +3051,12 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	UInt32 budgetMeshes = 0;
 	UInt32 budgetBytes  = 0;
 
+	const GrassShaders* grass = TheShaderManager->Shaders.Grass;
+	const bool wantGrass = isExterior && sGrassReady && sGrassFadeStart > 0.0f && grass && grass->Enabled &&
+		!sGpuGrassWanted && !NewGrass::S.Enabled && !RtPathTrace::Replacing();
+	const float pixelsPerUnit = wantGrass ? (0.5f * (float)TheRenderManager->height * TheRenderManager->projMatrix._22) : 0.0f;
+	if (wantGrass && sGrassBatches.capacity() < 512u) sGrassBatches.reserve(512u);
+
 	const UInt32 count = *(const UInt32*)(acc + 0x18C);
 	for (UInt32 r = 0; r < count && r < 2u; r++) {
 		UInt8* renderer = *(UInt8* const*)(acc + 0x174 + 4u * r);
@@ -3025,7 +3064,9 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 		PassSort::PassIdNode* list = (PassSort::PassIdNode*)(renderer + 0x2C);
 		if (!list->next && !list->id) continue;
 		for (PassSort::PassIdNode* p = list; p; p = p->next) {
-			if (!IsClaimablePassId(p->id)) continue;
+			const bool isClaimable = IsClaimablePassId(p->id);
+			const bool isGrass = wantGrass && (p->id >= 0x25Cu && p->id <= 0x287u);
+			if (!isClaimable && !isGrass) continue;
 			UInt32 index = 0;
 			if (!(UInt8)ThisCall(0x00853130, renderer + 0x0C, (UInt32)p->id, &index)) continue;
 			UInt8* grp = *(UInt8**)(renderer + 8) + index * 0x68u;
@@ -3033,102 +3074,82 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 				for (UInt32* node = *(UInt32**)(grp + b * 0x14u + 4u); node; node = (UInt32*)node[0]) {
 					const UInt8* pass = (const UInt8*)node[2];
 					if (!pass) continue;
-					TryClaimPass(pass, p->id, budgetMeshes, budgetBytes, isExterior);
+					if (isClaimable) {
+						TryClaimPass(pass, p->id, budgetMeshes, budgetBytes, isExterior);
+						continue;
+					}
+					NiGeometry* g = *(NiGeometry* const*)pass;
+					if (!g || !g->geomData || !g->geomData->m_pkBuffData) { sGrassFallback++; continue; }
+					const NiGeometryData* gd = g->geomData;
+					const NiGeometryBufferData* bd = gd->m_pkBuffData;
+					NiShadeProperty* shade = (NiShadeProperty*)g->GetProperty(NiProperty::kType_Shade);
+					if (!shade || shade->m_eShaderType != NiShadeProperty::kProp_TallGrass) { sGrassFallback++; continue; }
+					NiSourceTexture* diffTex = *(NiSourceTexture* const*)((const UInt8*)shade + 0x84);
+
+					auto it = sGrassPatchCache.find(g);
+					if (it == sGrassPatchCache.end()) { sGrassFallback++; continue; }
+					const CachedGrassPatch& patch = it->second;
+					if (patch.geomData != gd || patch.buffData != bd ||
+						patch.vertCount != gd->m_usVertices || patch.diffuseTex != diffTex) {
+						static bool sLoggedGrassInv = false;
+						if (!sLoggedGrassInv) {
+							sLoggedGrassInv = true;
+							Logger::Log("UNOFFICIAL GpuDrivenWorld: grass patch invalidated (gd=%d bd=%d vc=%d tex=%d)",
+								patch.geomData != gd ? 1 : 0, patch.buffData != bd ? 1 : 0,
+								patch.vertCount != gd->m_usVertices ? 1 : 0, patch.diffuseTex != diffTex ? 1 : 0);
+						}
+						sGrassPatchCache.erase(it);
+						sGrassFallback++;
+						continue;
+					}
+					if (sGrassBatches.size() >= kMaxGrassBatches || sGrassTufts + patch.tuftCount > 2u * kMaxGrassVisPerBucket) { sGrassFallback++; continue; }
+
+					UINT diffSlot = 0u;
+					if (diffTex && !RegisterSourceTexture(diffTex, diffSlot)) { sGrassFallback++; continue; }
+					UINT normSlot = 0u;
+					if (grass->NormalMaps.Enabled && patch.normalTex)
+						RegisterRawTexture(patch.normalTex, normSlot);
+
+					float lodX = 0.0f, lodY = 0.0f;
+					if (grass->LOD.Enabled) {
+						const float detail = 1.0f + grass->LOD.DetailStrength * (std::min)((float)gd->m_usVertices / grass->LOD.DetailVertices, 1.0f);
+						lodX = (std::max)(gd->m_kBound.Radius, 0.0f) * pixelsPerUnit / grass->LOD.FadePixels;
+						lodY = grass->LOD.MinPixels * detail / grass->LOD.FadePixels;
+					}
+
+					GpuGrassBatch batch = {};
+					batch.scaleMask[0]   = patch.scaleMask[0];
+					batch.scaleMask[1]   = patch.scaleMask[1];
+					batch.scaleMask[2]   = patch.scaleMask[2];
+					batch.scaleMask[3]   = patch.tuftBoundRadius;
+					batch.lodBatch[0]    = lodX;
+					batch.lodBatch[1]    = lodY;
+					batch.lodBatch[2]    = patch.isStatic ? 1.0f : 0.0f;
+					batch.lodBatch[3]    = patch.alphaRef;
+					batch.geom[0]        = patch.firstIndex;
+					batch.geom[1]        = patch.indexCount;
+					batch.geom[2]        = patch.vertexOffset;
+					batch.geom[3]        = (UInt32)(patch.variant & 3u) | (patch.twoSided ? 4u : 0u) | (patch.hasVColor ? 8u : 0u);
+					batch.texAndTufts[0] = diffSlot;
+					batch.texAndTufts[1] = normSlot;
+					batch.texAndTufts[2] = patch.tuftOffset;
+					batch.texAndTufts[3] = patch.tuftCount;
+
+					const float dcx = patch.center[0] - (float)sCamOrigin[0];
+					const float dcy = patch.center[1] - (float)sCamOrigin[1];
+					const float dcz = patch.center[2] - (float)sCamOrigin[2];
+					sGrassBatches.push_back(batch);
+					sGrassBatchDistSq.push_back(dcx * dcx + dcy * dcy + dcz * dcz);
+					sClaimedGrassPasses.Insert(pass);
+					sGrassClaimed++;
+					sGrassTufts += patch.tuftCount;
+					sGrassMaxBatchTufts = (std::max)(sGrassMaxBatchTufts, patch.tuftCount);
 				}
 			}
 		}
 	}
 
-	// Claim vanilla grass card passes (0x25C..0x287) cached on previous frames
-	const GrassShaders* grass = TheShaderManager->Shaders.Grass;
-	if (isExterior && sGrassReady && sGrassFadeStart > 0.0f && grass && grass->Enabled &&
-		!sGpuGrassWanted && !NewGrass::S.Enabled && !RtPathTrace::Replacing()) {
-		if (sGrassBatches.capacity() < 512u) sGrassBatches.reserve(512u);
-		const float pixelsPerUnit = 0.5f * (float)TheRenderManager->height * TheRenderManager->projMatrix._22;
-		for (UInt32 r = 0; r < count && r < 2u; r++) {
-			UInt8* renderer = *(UInt8* const*)(acc + 0x174 + 4u * r);
-			if (!renderer) continue;
-			PassSort::PassIdNode* list = (PassSort::PassIdNode*)(renderer + 0x2C);
-			if (!list->next && !list->id) continue;
-			for (PassSort::PassIdNode* p = list; p; p = p->next) {
-				if (p->id < 0x25Cu || p->id > 0x287u) continue;
-				UInt32 index = 0;
-				if (!(UInt8)ThisCall(0x00853130, renderer + 0x0C, (UInt32)p->id, &index)) continue;
-				UInt8* grp = *(UInt8**)(renderer + 8) + index * 0x68u;
-				for (unsigned b = 0; b < 5u; b++) {
-					for (UInt32* node = *(UInt32**)(grp + b * 0x14u + 4u); node; node = (UInt32*)node[0]) {
-						const UInt8* pass = (const UInt8*)node[2];
-						if (!pass) continue;
-						NiGeometry* g = *(NiGeometry* const*)pass;
-						if (!g || !g->geomData || !g->geomData->m_pkBuffData) { sGrassFallback++; continue; }
-						const NiGeometryData* gd = g->geomData;
-						const NiGeometryBufferData* bd = gd->m_pkBuffData;
-						NiShadeProperty* shade = (NiShadeProperty*)g->GetProperty(NiProperty::kType_Shade);
-						if (!shade || shade->m_eShaderType != NiShadeProperty::kProp_TallGrass) { sGrassFallback++; continue; }
-						NiSourceTexture* diffTex = *(NiSourceTexture* const*)((const UInt8*)shade + 0x84);
-
-						auto it = sGrassPatchCache.find(g);
-						if (it == sGrassPatchCache.end()) { sGrassFallback++; continue; }
-						const CachedGrassPatch& patch = it->second;
-						if (patch.geomData != gd || patch.buffData != bd ||
-							patch.vertCount != gd->m_usVertices || patch.diffuseTex != diffTex) {
-							static bool sLoggedGrassInv = false;
-							if (!sLoggedGrassInv) {
-								sLoggedGrassInv = true;
-								Logger::Log("UNOFFICIAL GpuDrivenWorld: grass patch invalidated (gd=%d bd=%d vc=%d tex=%d)",
-									patch.geomData != gd ? 1 : 0, patch.buffData != bd ? 1 : 0,
-									patch.vertCount != gd->m_usVertices ? 1 : 0, patch.diffuseTex != diffTex ? 1 : 0);
-							}
-							sGrassPatchCache.erase(it);
-							sGrassFallback++;
-							continue;
-						}
-						if (sGrassBatches.size() >= kMaxGrassBatches || sGrassTufts + patch.tuftCount > 2u * kMaxGrassVisPerBucket) { sGrassFallback++; continue; }
-
-						UINT diffSlot = 0u;
-						if (diffTex && !RegisterSourceTexture(diffTex, diffSlot)) { sGrassFallback++; continue; }
-						UINT normSlot = 0u;
-						if (grass->NormalMaps.Enabled && patch.normalTex)
-							RegisterRawTexture(patch.normalTex, normSlot);
-
-						float lodX = 0.0f, lodY = 0.0f;
-						if (grass->LOD.Enabled) {
-							const float detail = 1.0f + grass->LOD.DetailStrength * (std::min)((float)gd->m_usVertices / grass->LOD.DetailVertices, 1.0f);
-							lodX = (std::max)(gd->m_kBound.Radius, 0.0f) * pixelsPerUnit / grass->LOD.FadePixels;
-							lodY = grass->LOD.MinPixels * detail / grass->LOD.FadePixels;
-						}
-
-						GpuGrassBatch batch = {};
-						batch.scaleMask[0]   = patch.scaleMask[0];
-						batch.scaleMask[1]   = patch.scaleMask[1];
-						batch.scaleMask[2]   = patch.scaleMask[2];
-						batch.scaleMask[3]   = patch.tuftBoundRadius;
-						batch.lodBatch[0]    = lodX;
-						batch.lodBatch[1]    = lodY;
-						batch.lodBatch[2]    = patch.isStatic ? 1.0f : 0.0f;
-						batch.lodBatch[3]    = patch.alphaRef;
-						batch.geom[0]        = patch.firstIndex;
-						batch.geom[1]        = patch.indexCount;
-						batch.geom[2]        = patch.vertexOffset;
-						batch.geom[3]        = (UInt32)(patch.variant & 3u) | (patch.twoSided ? 4u : 0u) | (patch.hasVColor ? 8u : 0u);
-						batch.texAndTufts[0] = diffSlot;
-						batch.texAndTufts[1] = normSlot;
-						batch.texAndTufts[2] = patch.tuftOffset;
-						batch.texAndTufts[3] = patch.tuftCount;
-
-						const float dcx = patch.center[0] - (float)sCamOrigin[0];
-						const float dcy = patch.center[1] - (float)sCamOrigin[1];
-						const float dcz = patch.center[2] - (float)sCamOrigin[2];
-						sGrassBatches.push_back(batch);
-						sGrassBatchDistSq.push_back(dcx * dcx + dcy * dcy + dcz * dcz);
-						sClaimedGrassPasses.Insert(pass);
-						sGrassClaimed++;
-						sGrassTufts += patch.tuftCount;
-						sGrassMaxBatchTufts = (std::max)(sGrassMaxBatchTufts, patch.tuftCount);
-					}
-				}
-			}
-		}
+	if (wantGrass) {
 		if (!sGrassBatches.empty()) {
 			// Partition back-culled vs two-sided and sort front-to-back within each group for Early-Z
 			static std::vector<UInt32> sOrder;
@@ -4124,9 +4145,10 @@ namespace {
 						const NiSkinPartition::Partition* part = skinPrep.parts[i];
 						const CachedMesh* pm = skinPrep.meshes[i];
 						const UInt32 partBoneBase = boneBase + (UInt32)(sShadowBoneScratch.size() / 12u);
+						const size_t base = sShadowBoneScratch.size();
+						sShadowBoneScratch.resize(base + (size_t)part->Bones * 12u);
 						for (UInt32 b = 0; b < part->Bones; b++) {
-							const float* srcM = &sTmpSkinBones[(size_t)part->pBones[b] * 12u];
-							sShadowBoneScratch.insert(sShadowBoneScratch.end(), srcM, srcM + 12);
+							memcpy(&sShadowBoneScratch[base + (size_t)b * 12u], &sTmpSkinBones[(size_t)part->pBones[b] * 12u], 12u * sizeof(float));
 						}
 
 						newCached.meshes[i]       = pm;
@@ -5471,8 +5493,10 @@ void ReleaseResources() {
 	sGrassBackBatches = 0;
 	sGrassTwoBatches = 0;
 	sFrameTexCache.Clear();
+	sSteadyTexSlots.clear();
 	sGeoClaimCache.clear();
 	sMeshCache.clear();
+	sMeshPoolEpoch++;
 	sVertAlloc.Reset(kMaxVertices);
 	sIdxAlloc.Reset(kMaxIndices);
 	sRetiredMeshSpans.clear();
@@ -5593,6 +5617,7 @@ void ForgetRawTexture(IDirect3DTexture9* tex) {
 void ForgetSourceTexture(IDirect3DBaseTexture9* dTex) {
 	if (!dTex) return;
 	sFrameTexCache.Clear();
+	sSteadyTexSlots.erase(dTex);
 	sGeoClaimCache.clear();
 	// Note: dTex may point to an already-destroyed texture queued by DrainPendingForgets; use as an opaque map key only.
 	bool changed = false;

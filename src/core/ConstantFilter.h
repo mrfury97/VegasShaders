@@ -550,6 +550,12 @@ namespace ConstantFilter {
 	}
 
 	inline HRESULT STDMETHODCALLTYPE HookApply(IDirect3DStateBlock9* self) {
+		if (SharedDrawState::IsNoShaderStateBlock(self)) {
+			if (LeanHooks::On) SharedDrawState::StateEpochBump();
+			const HRESULT result = OrigApply(self);
+			if (LeanHooks::On) SharedDrawState::StateEpochBump();
+			return result;
+		}
 		if (LeanHooks::On) SharedDrawState::StateEpochBump();	// UNOFFICIAL 2026-11-30 LeanHooks (engine-cpu-2x perframe): bookkeeping only (DrawState.h StateEpoch)
 		if (GetCurrentThreadId() == Thread) Wipe();	// it may set any constant without going through the calls above
 		else InterlockedIncrement(&ForeignTick);

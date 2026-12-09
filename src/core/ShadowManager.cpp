@@ -713,6 +713,7 @@ static int CubeSkipModel = -1;
 static bool CubeCullAllowed = false;	// set by RenderShadowMaps around one lamp's draws
 static bool ForwardWasActive = false;	// PointShadowForward::Active as Publish left it last frame (Begin clears it before the loop)
 static bool CubeCulledAny = false;		// RenderShadowCubeMap left a face out
+static uint8_t CubeLastDirtyFaces = 63;
 static unsigned statFacesCulled[3] = {};
 
 // UNOFFICIAL 2026-10-18 diagnostic (intshadow): a lamp cube face that no on-screen pixel can look up -- its pyramid (the lamp and
@@ -1617,6 +1618,7 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 	const bool cullFaces = CubeCullAllowed && Layer != CubeLayer::StaticOnly;	// UNOFFICIAL CubeFaceViewCull (above)
 	const bool faceSkip = Layer == CubeLayer::MovingOnto && (TheSettingManager->SettingsMain.Main.CubeFaceCopySkip || cullFaces);
 	const bool copySkip = TheSettingManager->SettingsMain.Main.CubeFaceCopySkip;
+	CubeLastDirtyFaces = 63u;
 	if (Layer == CubeLayer::StaticOnly)
 		StaticCubeSerials[fx->Textures.ShadowCubeMapStaticTexture[LightIndex]] = ++StaticCubeSerialNext;	// its contents change now
 	if (!faceSkip) ForgetLiveFaces(LightIndex);	// a whole redraw, or the copies and draws below without the records
@@ -1868,6 +1870,7 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 	// hold the copy (above). A failed copy draws nothing more; the caller redraws the lamp whole (which forgets the records).
 	unsigned char drawFaces = 63;
 	if (faceSkip) {
+		CubeLastDirtyFaces = 0;
 		drawFaces = 0;
 		for (const CubeCaster& caster : cubeCasters) drawFaces |= caster.faces;
 		const void* liveTex = fx->Textures.ShadowCubeMapTexture[LightIndex];
@@ -1890,10 +1893,11 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 #endif
 				continue;
 			}
+			CubeLastDirtyFaces |= (uint8_t)(1u << Face);
 			IDirect3DSurface9* from = fx->Textures.ShadowCubeMapStaticSurface[LightIndex][Face];
 			IDirect3DSurface9* to = fx->Textures.ShadowCubeMapSurface[LightIndex][Face];
 			record.pure = false;
-			if (!from || !to || !staticSerial || FAILED(dev->StretchRect(from, NULL, to, NULL, D3DTEXF_NONE))) { ForgetLiveFaces(LightIndex); return false; }
+			if (!from || !to || !staticSerial || FAILED(dev->StretchRect(from, NULL, to, NULL, D3DTEXF_NONE))) { ForgetLiveFaces(LightIndex); CubeLastDirtyFaces = (uint8_t)viewFaces; return false; }
 			if (draws) statFacesDrawn++;
 			else {
 				statFacesCopied++;
@@ -1905,6 +1909,7 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 	else if (Layer == CubeLayer::MovingOnto) statFacesOldPath += 6;
 	if (cullFaces) {
 		drawFaces &= viewFaces;
+		if (!faceSkip) CubeLastDirtyFaces = (uint8_t)drawFaces;
 		const int kind = Layer == CubeLayer::All ? 0 : 2;
 		for (int face = 0; face < 6; face++) if (!((viewFaces >> face) & 1)) statFacesCulled[kind]++;
 #if NVR_TEST_TOOLS
@@ -3002,9 +3007,13 @@ void ShadowManager::RenderShadowMaps() {
 
 				}
 
-				std::string message = "ShadowManager::RenderShadowMap ";
-				message += std::to_string(i);
-				shadowMapTimer.LogTime(message.c_str());
+				static const char* const kCascadeNames[4] = {
+					"ShadowManager::RenderShadowMap 0",
+					"ShadowManager::RenderShadowMap 1",
+					"ShadowManager::RenderShadowMap 2",
+					"ShadowManager::RenderShadowMap 3",
+				};
+				shadowMapTimer.LogTime(i < 4 ? kCascadeNames[i] : "ShadowManager::RenderShadowMap ?");
 			}
 			// UNOFFICIAL 2026-11-01 frame journal: the cached / staggered cascades' redraws (the near one, drawn every frame, only when not)
 			if ((updatedCascades & ~1u) || !(updatedCascades & 1u))	// (2026-11-01: always, for the in-memory ring of the FLASH / REPORT dumps)
@@ -3576,12 +3585,12 @@ void ShadowManager::RenderShadowMaps() {
 			now.partial = CubeCulledAny;	// UNOFFICIAL CubeFaceViewCull: redrawn next frame whatever happens
 			slots[i] = now;
 			BeatSeries::Add(BeatSeries::LiveCubeDraws);	// UNOFFICIAL 2026-11-11
-			if (i < 64) ShadowAtlas::LiveRedrawn[i] = true;	// UNOFFICIAL 2026-10-30 ShadowAtlas: its tile is converted again
+			if (i < 64 && CubeLastDirtyFaces != 0) ShadowAtlas::LiveRedrawn[i] = true;	// UNOFFICIAL 2026-10-30 ShadowAtlas: its tile is converted again
 			if (GpuTimer::Enabled) { statRedrawn++; statReasons[(int)why]++; }
 
-			std::string message = "ShadowManager::RenderShadowCubeMap ";
-			message += std::to_string(i);
-			shadowMapTimer.LogTime(message.c_str());
+			char cubeMsg[48];
+			snprintf(cubeMsg, sizeof(cubeMsg), "ShadowManager::RenderShadowCubeMap %u", i);
+			shadowMapTimer.LogTime(cubeMsg);
 		}
 		scheduleFrame++;
 		// UNOFFICIAL 2026-10-29 ShadowPool (core/ShadowPool.h): static cube maps for the next lamps of the ranking, drawn a few a frame.

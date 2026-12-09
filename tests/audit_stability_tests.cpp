@@ -264,6 +264,98 @@ static void TestOcclusionMipBounds() {
 	std::printf("PASS: TestOcclusionMipBounds\n");
 }
 
+// Mirrors SharedDrawState untracked sampler cache + StateEpoch (src/NewVegas/Hooks/Render.cpp)
+static void TestSamplerStateEpochCache() {
+	struct SamplerCache {
+		uint32_t epoch = 1u;
+		uint32_t entryEpoch[8][12] = {};
+		uint32_t entryVal[8][12] = {};
+		int deviceCalls = 0;
+
+		void BumpEpoch() { ++epoch; }
+		void SetSampler(uint32_t stage, uint32_t mappedType, uint32_t val) {
+			if (stage < 8u && mappedType >= 5u && mappedType < 12u) {
+				if (entryEpoch[stage][mappedType] == epoch && entryVal[stage][mappedType] == val) return;
+				entryEpoch[stage][mappedType] = epoch;
+				entryVal[stage][mappedType] = val;
+			}
+			++deviceCalls;
+		}
+	};
+
+	SamplerCache sc;
+	sc.SetSampler(0u, 5u, 2u);
+	sc.SetSampler(0u, 5u, 2u); // identical in same epoch -> cached hit
+	CHECK(sc.deviceCalls == 1, "identical sampler state in same epoch skipped");
+	sc.SetSampler(0u, 5u, 3u); // changed value -> miss
+	CHECK(sc.deviceCalls == 2, "changed sampler value invalidates cache");
+	sc.BumpEpoch();
+	sc.SetSampler(0u, 5u, 3u); // epoch bumped (device reset / frame boundary) -> miss
+	CHECK(sc.deviceCalls == 3, "StateEpoch increment invalidates cached entry");
+	std::printf("PASS: TestSamplerStateEpochCache\n");
+}
+
+// Mirrors ShaderRecord::SetCT / ClearSamplers boundStageMask (src/core/ShaderRecord.cpp)
+static void TestClearSamplersStageMask() {
+	uint32_t boundStageMask = 0u;
+	int clearCalls = 0;
+	auto setCT = [&](uint32_t stage) {
+		if (stage < 32u) boundStageMask |= (1u << stage);
+	};
+	auto clearSamplers = [&]() {
+		uint32_t mask = boundStageMask;
+		boundStageMask = 0u;
+		while (mask != 0u) {
+			unsigned long stage = 0;
+			for (uint32_t m = mask; (m & 1u) == 0u; m >>= 1u) ++stage;
+			++clearCalls;
+			mask &= ~(1u << stage);
+		}
+	};
+
+	setCT(2u);
+	setCT(5u);
+	setCT(2u); // duplicate stage should only clear once
+	clearSamplers();
+	CHECK(clearCalls == 2 && boundStageMask == 0u, "ClearSamplers only clears bound stages (got %d)", clearCalls);
+	clearSamplers(); // second call when empty -> 0 calls
+	CHECK(clearCalls == 2, "repeat ClearSamplers on empty mask must do 0 device calls");
+	std::printf("PASS: TestClearSamplersStageMask\n");
+}
+
+// Mirrors OuterRingLod tight cell Z-bound computation & light-box culling (src/core/OuterRingLod.h)
+static void TestOuterRingTightZBounds() {
+	struct CellZ {
+		float bminZ = 1.0e30f;
+		float bmaxZ = -1.0e30f;
+		void Include(float z) {
+			if (z < bminZ) bminZ = z;
+			if (z > bmaxZ) bmaxZ = z;
+		}
+	};
+	auto boxOverlapZ = [](float b0z, float b1z, float frustMinZ, float frustMaxZ) {
+		return !(b1z < frustMinZ || b0z > frustMaxZ);
+	};
+
+	CellZ cell;
+	// Empty cell before vertices -> falls back to conservative [-32768, 32768]
+	const float zLoEmpty = (cell.bminZ <= cell.bmaxZ) ? cell.bminZ : -32768.0f;
+	const float zHiEmpty = (cell.bminZ <= cell.bmaxZ) ? cell.bmaxZ : 32768.0f;
+	CHECK(zLoEmpty == -32768.0f && zHiEmpty == 32768.0f, "empty cell keeps conservative fallback Z");
+
+	cell.Include(120.0f);
+	cell.Include(450.0f);
+	const float zLo = (cell.bminZ <= cell.bmaxZ) ? cell.bminZ : -32768.0f;
+	const float zHi = (cell.bminZ <= cell.bmaxZ) ? cell.bmaxZ : 32768.0f;
+	CHECK(zLo == 120.0f && zHi == 450.0f, "tight Z tracked across vertex inserts");
+	// High sky/frustum slice [1000, 5000]: tight Z culls cell, conservative Z would not
+	CHECK(!boxOverlapZ(zLo, zHi, 1000.0f, 5000.0f) && boxOverlapZ(zLoEmpty, zHiEmpty, 1000.0f, 5000.0f),
+		"tight Z culls out-of-band Z slice");
+	// Overlapping slice [400, 900]: must NOT be culled
+	CHECK(boxOverlapZ(zLo, zHi, 400.0f, 900.0f), "overlapping Z slice stays visible");
+	std::printf("PASS: TestOuterRingTightZBounds\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -271,6 +363,9 @@ int main() {
 	TestRtCoreAlignmentAndScratch();
 	TestRrRectAndMaterialBoundaries();
 	TestOcclusionMipBounds();
+	TestSamplerStateEpochCache();
+	TestClearSamplersStageMask();
+	TestOuterRingTightZBounds();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

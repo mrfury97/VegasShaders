@@ -1462,8 +1462,18 @@ void ShaderRecord::SetCT() {
 	// come through RenderPassStandardHook (and the land's lamp-shadow constants, c168-c172, PointShadowForward::BindTerrain) left c169 stale.
 	if (CloudSunReg) ForwardCloudShadows::ForShader(TheRenderManager->device, CloudSunFoliage);
 
-	// Pixel records start from empty stages (vertex records leave them alone).
-	for (int stage = 0; ClearSamplers && stage < 16; stage++) TheRenderManager->renderState->SetTexture(stage, nullptr);
+	// Pixel records start from empty stages (vertex records leave them alone); skip clearing stages we immediately rebind or already null.
+	uint16_t boundStageMask = 0u;
+	if (ClearSamplers) {
+		for (UInt32 i = 0; i < TextureShaderValuesCount; i++) {
+			const ShaderTextureValue& slot = TextureShaderValues[i];
+			if (slot.Texture && slot.RegisterIndex < 16) boundStageMask |= (uint16_t)(1u << slot.RegisterIndex);
+		}
+		for (int stage = 0; stage < 16; stage++) {
+			if (!(boundStageMask & (1u << stage)) && TheRenderManager->renderState->GetTexture(stage) != nullptr)
+				TheRenderManager->renderState->SetTexture(stage, nullptr);
+		}
+	}
 
 	// binds textures
 	for (UInt32 i = 0; i < TextureShaderValuesCount; i++) {

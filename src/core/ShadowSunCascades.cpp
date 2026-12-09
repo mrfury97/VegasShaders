@@ -364,6 +364,24 @@ void ShadowManager::RecalculateBillboardVectors(D3DXVECTOR3* SunDir) {
 /*
 * Renders the different shadow maps: Near, Far, Ortho.
 */
+static int CollectProcessListMovers(Actor** out, int maxActors) {
+	int n = 0;
+	__try {
+		UInt8* lists = (UInt8*)0x11E0E80;	// ProcessLists
+		Actor** data = *(Actor***)(lists + 0x08);
+		for (int level = 0; data && level < 2; level++) {
+			const UInt32 begin = *(UInt32*)(lists + 0x14 + level * 4), end = *(UInt32*)(lists + 0x24 + level * 4);
+			if (end < begin || end - begin > 4096) continue;
+			for (UInt32 i = begin; i < end && n < maxActors; i++) {
+				Actor* actor = data[i];
+				if (!actor || !actor->IsActor() || (TESObjectREFR*)actor == (TESObjectREFR*)Player || (actor->flags & 0x800) != 0) continue;
+				out[n++] = actor;
+			}
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {}
+	return n;
+}
+
 // CachedDistantShadows: the characters (and the player) in the loaded cells, as world bound spheres.
 void ShadowManager::CollectMovers(const D3DXVECTOR3& SunDir) {
 	FrameMovers.clear();
@@ -378,20 +396,12 @@ void ShadowManager::CollectMovers(const D3DXVECTOR3& SunDir) {
 			FrameMovers.push_back(D3DXVECTOR4(ref->pos.x, ref->pos.y, ref->pos.z + 64.0f, 128.0f));
 	};
 	add(Player->GetNode(), Player);
-	if (!Player->GetWorldSpace() || !Tes || !Tes->gridCellArray) return;
-	GridCellArray* CellArray = Tes->gridCellArray;
-	const UInt32 CellArraySize = CellArray->size * CellArray->size;
-	for (UInt32 c = 0; c < CellArraySize; c++) {
-		TESObjectCELL* Cell = CellArray->GetCell(c);
-		if (!Cell || Cell->IsInterior()) continue;
-		for (TList<TESObjectREFR>::Entry* Entry = &Cell->objectList.First; Entry; Entry = Entry->next) {
-			TESObjectREFR* Ref = Entry->item;
-			if (!Ref || !Ref->baseForm) continue;
-			const UInt8 type = Ref->baseForm->formType;
-			if (type == TESForm::FormType::kFormType_NPC || type == TESForm::FormType::kFormType_Creature ||
-				type == TESForm::FormType::kFormType_LeveledCreature)
-				add(Ref->GetNode(), Ref);
-		}
+	if (!Player->GetWorldSpace()) return;
+	Actor* actors[512];
+	const int nActors = CollectProcessListMovers(actors, 512);
+	for (int i = 0; i < nActors; i++) {
+		Actor* actor = actors[i];
+		add(actor->GetNode(), actor);
 	}
 }
 

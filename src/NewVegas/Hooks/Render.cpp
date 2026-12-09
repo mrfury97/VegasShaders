@@ -966,7 +966,7 @@ static void PrepareSceneCameras() {
 
 using RenderMethod = void(__thiscall*)(Main*, BSRenderedTexture*, int, int);
 RenderMethod Render = reinterpret_cast<RenderMethod>(Hooks::Render);
-static bool MaterialWFor(const void* Pass, float& w, bool inSpan, int ruleHint = -1);	// UNOFFICIAL 2026-11-15 (below, MaterialForPass): c211.w for MergeCopies' key (2026-11-30 LeanHooks: ruleHint, MergeCopies' -1)
+static bool MaterialWFor(const void* Pass, float& w, bool inSpan, int ruleHint = -1, int hangsHint = -1);	// UNOFFICIAL 2026-11-15 (below, MaterialForPass): c211.w for MergeCopies' key (2026-11-30 LeanHooks: ruleHint, MergeCopies' -1)
 static bool GpuWorldSkipMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse);
 static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse, bool hangsOnSkeleton, GpuDrivenWorld::MaterialInfo& out);
 
@@ -5717,9 +5717,9 @@ static bool TreeFoliageOfPath(const char* ddsPath1) {
 // UNOFFICIAL 2026-11-15 (MergeCopies batch 3: c211.w differed between merged copies) the value MaterialForPass sends, in one place: false when
 // it sends nothing for this pass (then c211.w keeps what the last pass left).
 // MergeCopies plans before the G-buffer span opens (its world draws are all inside it): it asks with inSpan = true.
-static void MaterialForPass(void* Pass, int ruleHint) {	// (2026-11-30 LeanHooks: ruleHint, MaterialRulesDraw::SssModelFor)
+static void MaterialForPass(void* Pass, int ruleHint, int hangsHint = -1) {	// (2026-11-30 LeanHooks: ruleHint, MaterialRulesDraw::SssModelFor)
 	float w = 0.0f;
-	if (MaterialWFor(Pass, w, CapturedNormals::InSpan, ruleHint)) PbrPop::SpecFade::SendMaterial(TheRenderManager->device, w);	// c211.w (c217 is the RT lamp shadows')
+	if (MaterialWFor(Pass, w, CapturedNormals::InSpan, ruleHint, hangsHint)) PbrPop::SpecFade::SendMaterial(TheRenderManager->device, w);	// c211.w (c217 is the RT lamp shadows')
 }
 // UNOFFICIAL 2026-11-27 equip-weather: an unskinned mesh under a skeleton bone (the same name test as IsSeeThroughPass's
 // CharactersKeepDepth walk). No cache: the answer must follow a weapon that is dropped or picked up, and MergeCopies asks at plan
@@ -5765,7 +5765,7 @@ static bool HangsOnSkeleton(const NiGeometry* geometry) {
 // walk is pure, the side-effecting cloth / plant / rule lookups run in the same cases and order), (3) floorf(radius) as (float)(int)radius
 // for radius >= 0 (it is clamped to [0, 1e6]: below 2^24, so exact; NaN still goes to floorf; -0 gives +0, and class + 16 * (+-0) is the
 // same float, the class being > 0). The same w for every pass.
-static bool MaterialWForLean(const void* Pass, float& w, bool inSpan, int ruleHint) {
+static bool MaterialWForLean(const void* Pass, float& w, bool inSpan, int ruleHint, int hangsHint = -1) {
 	if (!inSpan || !CapturedNormals::MaterialCompiled || !CapturedNormals::MaterialTexture) return false;
 	NiGeometry* geometry = ((const PointShadowForward::RenderPassView*)Pass)->geometry;
 	if (!geometry) return false;
@@ -5782,7 +5782,9 @@ static bool MaterialWForLean(const void* Pass, float& w, bool inSpan, int ruleHi
 	}
 	if (materialClass == 0.0f) {
 		const int sssModel = MaterialRulesDraw::SssModelFor(geometry, ruleHint);
-		materialClass = sssModel > 0 ? (float)sssModel : (geometry->skinInstance || HangsOnSkeleton(geometry)) ? 2.0f : 1.0f;
+		if (sssModel > 0) materialClass = (float)sssModel;
+		else if (geometry->skinInstance) materialClass = 2.0f;
+		else materialClass = ((hangsHint >= 0 ? hangsHint != 0 : HangsOnSkeleton(geometry))) ? 2.0f : 1.0f;
 	}
 	const float radius = geometry->m_kWorldBound ? std::clamp(geometry->m_kWorldBound->Radius, 0.0f, 1.0e6f) : 0.0f;
 	constexpr UInt32 kEnvMapped = (1u << BSSP_ENVIRONMENT_MAPPING) | (1u << BSSP_EYE_ENVIRONMENT_MAPPING) | (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING);
@@ -5792,8 +5794,8 @@ static bool MaterialWForLean(const void* Pass, float& w, bool inSpan, int ruleHi
 	return true;
 }
 static bool MaterialWForToday(const void* Pass, float& w, bool inSpan);
-static bool MaterialWFor(const void* Pass, float& w, bool inSpan, int ruleHint) {
-	if (LeanHooks::On) return MaterialWForLean(Pass, w, inSpan, ruleHint);	// UNOFFICIAL 2026-11-30 LeanHooks (engine-cpu-2x)
+static bool MaterialWFor(const void* Pass, float& w, bool inSpan, int ruleHint, int hangsHint) {
+	if (LeanHooks::On) return MaterialWForLean(Pass, w, inSpan, ruleHint, hangsHint);	// UNOFFICIAL 2026-11-30 LeanHooks (engine-cpu-2x)
 	return MaterialWForToday(Pass, w, inSpan);
 }
 static bool GpuWorldSkipMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse) {
@@ -5903,15 +5905,15 @@ static bool MaterialWForToday(const void* Pass, float& w, bool inSpan) {
 	return true;
 }
 
-static void ForwardShadowsForPass(void* Pass, int ruleHint) {	// (2026-11-30 LeanHooks: ruleHint, MaterialRulesDraw::ForObject's for this pass)
+static void ForwardShadowsForPass(void* Pass, int ruleHint, int hangsHint = -1) {	// (2026-11-30 LeanHooks: ruleHint, MaterialRulesDraw::ForObject's for this pass)
 	// UNOFFICIAL 2026-11-04 the flashlight's game lamp for this draw (core/FlashlightLamp.h), first: everything below reads the lamps' dimmers
 	FlashlightLamp::ForPass(Pass, ShaderSplit::CurrentContext == ShaderSplit::World && CapturedNormals::InSpan);
 	EnvLightFade::ForPass(Pass, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-11-04/20 (1st-person kLightingOffset + multi-lamp crossblend)
 	if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) ShadowManager::ViewModelLogDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry);	// UNOFFICIAL 2026-11-04 CharacterShadowMapLog
-	if (ShaderSplit::CurrentContext == ShaderSplit::World) MaterialForPass(Pass, ruleHint);	// UNOFFICIAL 2026-10-29 MaterialBuffer
+	if (ShaderSplit::CurrentContext == ShaderSplit::World) MaterialForPass(Pass, ruleHint, hangsHint);	// UNOFFICIAL 2026-10-29 MaterialBuffer
 	// UNOFFICIAL 2026-11-12/20: always send the 1st-person viewmodel's own material class whenever VmSpan is open so G-buffer v2 records
 	// never inherit the last world draw's class (e.g. land or plant) and Reflections / ShadingNormals read accurate weapon materials.
-	else if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson && CapturedNormals::VmSpan) MaterialForPass(Pass, ruleHint);
+	else if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson && CapturedNormals::VmSpan) MaterialForPass(Pass, ruleHint, hangsHint);
 	// UNOFFICIAL 2026-11-04 ForwardCloudShadows: this draw's strength (0 for plants with PlantShadows off; 2026-11-16 fast-restart: always sent,
 	// 0 while off, since every outdoor record has the lookup; the plant test only while on)
 	ForwardCloudShadows::ForPass(TheRenderManager->device, ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows && PlantPass(((const PointShadowForward::RenderPassView*)Pass)->geometry),
@@ -6167,8 +6169,14 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 	CharacterObjectReach::ForDraw(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-23
 	NpcCharacterMaps::ForDraw(TheRenderManager->device, (const NiAVObject*)((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, false);	// UNOFFICIAL 2026-11-08
 	// (2026-11-27 equip-weather: not a rigid mesh on a skeleton's bones: the dust's patches are fixed in the world too and slid over a carried weapon)
-	DustDraw::ForDraw(TheRenderManager->device, DustDraw::Compiled && ShaderSplit::CurrentContext == ShaderSplit::World && !(((const PointShadowForward::RenderPassView*)Pass)->geometry && HangsOnSkeleton(((const PointShadowForward::RenderPassView*)Pass)->geometry)));	// 2026-11-04: a static mesh in the world scene takes dust
-	ForwardShadowsForPass(Pass, ruleHint);
+	NiGeometry* passGeo = ((const PointShadowForward::RenderPassView*)Pass)->geometry;
+	int hangsSkeleton = (passGeo && passGeo->skinInstance) ? 1 : -1;
+	auto getHangsOnSkeleton = [&]() -> bool {
+		if (hangsSkeleton < 0) hangsSkeleton = (passGeo && HangsOnSkeleton(passGeo)) ? 1 : 0;
+		return hangsSkeleton != 0;
+	};
+	DustDraw::ForDraw(TheRenderManager->device, DustDraw::Compiled && ShaderSplit::CurrentContext == ShaderSplit::World && !getHangsOnSkeleton());	// 2026-11-04: a static mesh in the world scene takes dust
+	ForwardShadowsForPass(Pass, ruleHint, hangsSkeleton);
 	if (LampScissor::Before((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World, false) == LampScissor::Skip) {
 		HiddenObjectCulling::Abandon();	// (a lamp-only pass is never an object's first pass in practice; if it was, its query is not used)
 		RmaosDraw::AfterObject();
@@ -6220,39 +6228,43 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 			}
 			return false;
 		};
-		if (ShaderSplit::CurrentContext == ShaderSplit::World && GpuDrivenWorld::IsOuterActive()) {
-			const PointShadowForward::RenderPassView* rpvFade = (const PointShadowForward::RenderPassView*)Pass;
-			if (rpvFade && rpvFade->geometry && !rpvFade->geometry->skinInstance) {
-				NiProperty* spFade = rpvFade->geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
-				BSShaderProperty* bssFade = isBSShaderProp(spFade) ? static_cast<BSShaderProperty*>(spFade) : nullptr;
-				const bool isLodOrBillboard = bssFade && (((bssFade->ulFlags[1] & 0x4u) != 0u) || ((bssFade->ulFlags[0] & BSShaderProperty::Tree_Billboard) != 0u));
-				if (!isLodOrBillboard) {
-					const UInt32 refFid = GpuDrivenWorld::ResolveGeometryRefFid(rpvFade->geometry);
-					const bool outerCov = (refFid != 0u) && GpuDrivenWorld::IsOuterRefCovered(refFid);
-					if (outerCov && bssFade && bssFade->fFadeAlpha > 0.001f && bssFade->fFadeAlpha < 1.0f)
-						bssFade->fFadeAlpha = 1.0f;
-					if (outerCov)
-						GpuDrivenWorld::NotifyNearRefDrawn(refFid);
-				}
+		const bool worldCtx = (ShaderSplit::CurrentContext == ShaderSplit::World);
+		const PointShadowForward::RenderPassView* rpv = (const PointShadowForward::RenderPassView*)Pass;
+		const NiProperty* spCached = (worldCtx && rpv && rpv->geometry) ? rpv->geometry->GetProperty(NiProperty::PropertyType::kType_Shade) : nullptr;
+		BSShaderProperty* bssCached = isBSShaderProp(spCached) ? static_cast<BSShaderProperty*>(const_cast<NiProperty*>(spCached)) : nullptr;
+		const bool outerActive = GpuDrivenWorld::IsOuterActive();
+		bool hasRefFid = false;
+		UInt32 cachedRefFid = 0u;
+		auto getRefFid = [&]() -> UInt32 {
+			if (!hasRefFid) {
+				cachedRefFid = (rpv && rpv->geometry) ? GpuDrivenWorld::ResolveGeometryRefFid(rpv->geometry) : 0u;
+				hasRefFid = true;
+			}
+			return cachedRefFid;
+		};
+		if (worldCtx && outerActive && rpv && rpv->geometry && !rpv->geometry->skinInstance) {
+			const bool isLodOrBillboard = bssCached && (((bssCached->ulFlags[1] & 0x4u) != 0u) || ((bssCached->ulFlags[0] & BSShaderProperty::Tree_Billboard) != 0u));
+			if (!isLodOrBillboard) {
+				const UInt32 refFid = getRefFid();
+				const bool outerCov = (refFid != 0u) && GpuDrivenWorld::IsOuterRefCovered(refFid);
+				if (outerCov && bssCached && bssCached->fFadeAlpha > 0.001f && bssCached->fFadeAlpha < 1.0f)
+					bssCached->fFadeAlpha = 1.0f;
+				if (outerCov)
+					GpuDrivenWorld::NotifyNearRefDrawn(refFid);
 			}
 		}
-		DeferredRenderer::BeforeDraw(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot), TheRenderManager->device);	// UNOFFICIAL 2026-11-14 fd-fixes: a blended draw takes the forward record
+		DeferredRenderer::BeforeDraw(Pass, (worldCtx || DeferredRenderer::ViewModelRoot), TheRenderManager->device);	// UNOFFICIAL 2026-11-14 fd-fixes: a blended draw takes the forward record
 		if (DeferredRenderer::SwappedFrom) RmaosDraw::AfterBind();
-		if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry, false, (int)ShaderSplit::CurrentContext);
+		if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(rpv->geometry, false, (int)ShaderSplit::CurrentContext);
 		bool appliedOuterClip = false;
 		{
-			const PointShadowForward::RenderPassView* rpv = (const PointShadowForward::RenderPassView*)Pass;
-			const NiProperty* spClip = (ShaderSplit::CurrentContext == ShaderSplit::World && rpv && rpv->geometry)
-				? rpv->geometry->GetProperty(NiProperty::PropertyType::kType_Shade)
-				: nullptr;
-			const BSShaderProperty* bss = isBSShaderProp(spClip) ? static_cast<const BSShaderProperty*>(spClip) : nullptr;
+			const BSShaderProperty* bss = bssCached;
 			float clipBox[4] = {};
-			const bool outerActive = GpuDrivenWorld::IsOuterActive();
 			const bool isObjLodFlag = bss && (bss->ulFlags[1] & 0x4u) != 0u;
 			// Imposter REFRs (XSRF extra data, e.g. Strip animated neon) get ulFlags[1] |= 0x4 from TESObjectREFR,
 			// but hang under a BSFadeNode with a linked TESObjectREFR* (real BGSDistantObjectBlock Object LOD has refFid == 0).
 			const bool clipObjLod = outerActive && isObjLodFlag &&
-			    GpuDrivenWorld::ResolveGeometryRefFid(rpv->geometry) == 0u &&
+			    getRefFid() == 0u &&
 			    OuterRingLod::GetActiveLodClipParams(OuterLodDitherOffset(), clipBox);
 			const bool clipTreeLod = !clipObjLod && outerActive && bss &&
 			    (bss->ulFlags[0] & BSShaderProperty::Tree_Billboard) != 0u &&
@@ -6278,7 +6290,7 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 				TheRenderManager->device->SetPixelShaderConstantF(95, kZeroClip, 1);
 				sOuterLodClipSet = false;
 			}
-			if (bss && !rpv->geometry->skinInstance && !HangsOnSkeleton(rpv->geometry)) {
+			if (TextureOffload::detail::Enabled && bss && !rpv->geometry->skinInstance && !getHangsOnSkeleton()) {
 				const UInt32 propVtbl = *(const UInt32*)bss;
 				if ((propVtbl == 0x10AE0D0u || propVtbl == 0x10B9910u) &&
 					!(bss->ulFlags[0] & (BSShaderProperty::Landscape | BSShaderProperty::FaceGen | BSShaderProperty::Hair | BSShaderProperty::Model_Space_Normals | BSShaderProperty::Tree_Billboard))) {
@@ -6432,6 +6444,28 @@ HRESULT __fastcall SetSamplerStateHook(NiDX9RenderState* This, UInt32 edx, UInt3
 	auto* typeMap = reinterpret_cast<UInt16*>(0x126F92C);
 	if (typeMap[Type] < 5)
 		return SetSamplerState(This, Sampler, Type, Value, Save);
+	// Cache the remaining untracked D3D9 sampler states per main-thread StateEpoch to drop ~2k-3.5k redundant DXVK calls/frame.
+	if (LeanHooks::On && !ConstantFilter::Recording && SharedDrawState::StateEpochHooked &&
+		ConstantFilter::Thread != 0 && (DWORD)__readfsdword(0x24) == ConstantFilter::Thread &&
+		Sampler < 16u && (UInt32)Type < 16u) {
+		static LONG sCacheEpoch = -1;
+		static UInt16 sValidMask[16] = {};
+		static UInt32 sValues[16][16] = {};
+		const LONG epoch = SharedDrawState::StateEpoch;
+		if (sCacheEpoch != epoch) {
+			memset(sValidMask, 0, sizeof(sValidMask));
+			sCacheEpoch = epoch;
+		}
+		const UInt16 bit = (UInt16)(1u << (UInt32)Type);
+		if ((sValidMask[Sampler] & bit) && sValues[Sampler][(UInt32)Type] == Value)
+			return D3D_OK;
+		const HRESULT hr = TheRenderManager->device->SetSamplerState(Sampler, Type, Value);
+		if (SUCCEEDED(hr)) {
+			sValidMask[Sampler] |= bit;
+			sValues[Sampler][(UInt32)Type] = Value;
+		}
+		return hr;
+	}
 	return TheRenderManager->device->SetSamplerState(Sampler, Type, Value);
 
 }

@@ -32,4 +32,20 @@ namespace SharedDrawState {
 	inline volatile bool StateRecording = false;
 	inline bool StateEpochHooked = false;	// ConstantFilter's detours are in (without them nothing moves StateEpoch: T.zWrite is never used)
 	inline void StateEpochBump() { InterlockedIncrement(&StateEpoch); }
+
+	inline IDirect3DStateBlock9* NoShaderStateBlocks[8] = {};
+	inline void RegisterNoShaderStateBlock(IDirect3DStateBlock9* sb) {
+		if (!sb) return;
+		for (auto& slot : NoShaderStateBlocks) if (slot == sb) return;
+		for (auto& slot : NoShaderStateBlocks) if (!slot) { slot = sb; return; }
+	}
+	inline void UnregisterNoShaderStateBlock(IDirect3DStateBlock9* sb) {
+		if (!sb) return;
+		for (auto& slot : NoShaderStateBlocks) if (slot == sb) slot = nullptr;
+	}
+	inline bool IsNoShaderStateBlock(const IDirect3DStateBlock9* sb) {
+		if (!sb) return false;
+		for (const auto* slot : NoShaderStateBlocks) if (slot == sb) return true;
+		return false;
+	}
 }

@@ -1592,12 +1592,17 @@ namespace Occlusion {
 		void* child = childBase ? *childBase : nullptr;
 		if (!child) return false;
 		UInt8 kind = kNone;
-		if (children == 1 && h[0] == 1024.0f && h[1] == 1024.0f && child && IsKindOf(child, Game::RTTI_NiGeometry)) kind = kLand;
-		else {
-			void* p = At<void*>(node, Game::Ni_Parent);
-			for (int i = 0; p && i < 4 && !kind; ++i, p = At<void*>(p, Game::Ni_Parent)) if (NameIs(p, "LandLOD")) kind = kLod;
+		Record* cached = FindExisting(node);
+		if (cached && cached->kind != kNone) {
+			kind = cached->kind;
+		} else {
+			if (children == 1 && h[0] == 1024.0f && h[1] == 1024.0f && child && IsKindOf(child, Game::RTTI_NiGeometry)) kind = kLand;
+			else {
+				void* p = At<void*>(node, Game::Ni_Parent);
+				for (int i = 0; p && i < 4 && !kind; ++i, p = At<void*>(p, Game::Ni_Parent)) if (NameIs(p, "LandLOD")) kind = kLod;
+			}
+			if (!kind) return false;
 		}
-		if (!kind) return false;
 		if (!(*(WithinFrustum_t**)shape)[Game::VSlot_MBShapeWithinFrustum](shape, (char*)culler + Game::Culler_Planes)) return false;
 		const UInt32 kh = Hash(node);
 		Record& rec = Find(node, kh);
@@ -1702,7 +1707,7 @@ namespace Occlusion {
 	inline void* MainCuller = nullptr;
 	inline int FadeDepth = 0;
 
-	inline bool Active(void* culler) { return InMain && culler == MainCuller && !Faulted && GetCurrentThreadId() == MainThread; }
+	inline bool Active(void* culler) { return InMain && culler == MainCuller && !Faulted && (DWORD)__readfsdword(0x24) == MainThread; }
 
 	struct TestTimer {
 		bool on; LARGE_INTEGER t0;
@@ -1772,8 +1777,8 @@ namespace Occlusion {
 		return 0u;
 	}
 	inline void SafeSnapFadeAlphaIfOuter(void* node) {
+		if (!node || At<float>(node, Game::Fade_Alpha) >= 1.0f) return;
 		__try {
-			if (!node) return;
 			const UInt32 mult = At<UInt32>(node, Game::Fade_MultType);
 			if (mult == Game::kLodActors || mult == Game::kLodBodyPart || mult == Game::kLodMenu || mult == Game::kLodInvisible)
 				return;
