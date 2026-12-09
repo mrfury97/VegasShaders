@@ -141,6 +141,7 @@ namespace GpuDrivenWorld {
 	void ReleaseResources();
 	void ForgetRawTexture(IDirect3DTexture9* tex);
 	void ForgetSourceTexture(IDirect3DBaseTexture9* dTex);
+	void InvalidateMaterialCache();
 	const LiveStats& GetStats();
 
 	struct MaterialInfo {
@@ -159,6 +160,7 @@ namespace GpuDrivenWorld {
 		bool               rmaosMetalFromMap = false;// _rmaos MetalFromMap switch
 		bool               replaceAuthored = false;  // MaterialRule authored=replace
 		bool               plantWind = false;        // static PlantWind animation in vertex shader
+		bool               ruleReflective = false;   // MaterialRule RoughMin<=0.50 & Reflections>=0.50 (bypasses outer diffuse-only skip)
 	};
 
 	// Optional callbacks populated by Render.cpp for Render-module helpers (ClothWind/PlantPass/MaterialRules/EnvData/SpecFade/ObjectMotion).

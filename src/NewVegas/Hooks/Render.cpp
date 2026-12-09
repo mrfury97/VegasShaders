@@ -1891,6 +1891,7 @@ namespace MaterialRulesDraw {
 		ByMeshName.clear();
 		LoggedMatches.clear();
 		Active = false;
+		GpuDrivenWorld::InvalidateMaterialCache();
 	}
 
 	static void ReloadFromDisk() {
@@ -2975,7 +2976,7 @@ namespace RmaosDraw {
 		if (!Compiled || !diffuse || !diffuse->ddsPath1 || !diffuse->ddsPath1[0]) return false;
 		PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
 		if (!pbr || !pbr->RmaosSettings.On) return false;
-		if (pbr->RmaosSettings.DebugView != 0) return false;
+		if (pbr->RmaosSettings.DebugView != 0 || pbr->Constants.Data.x > 1.5f) return false;
 		Map* map = nullptr;
 		auto known = ByTexture.find(diffuse);
 		if (known != ByTexture.end() && (LeanHooks::On ? LeanHooks::TexSame(known->second.Tag, known->second.Path, diffuse->ddsPath1) : known->second.Path == diffuse->ddsPath1)) {
@@ -3041,6 +3042,7 @@ namespace RmaosDraw {
 			// Same texture object updated in place: force bindless/device refresh without leaking refs.
 			DetachTexture(previewTex, stages);
 			ByTexture.clear();
+			GpuDrivenWorld::InvalidateMaterialCache();
 			return true;
 		}
 		if (bk.PreviewTex) {
@@ -3068,6 +3070,7 @@ namespace RmaosDraw {
 		map->LastDrawMs = BudgetClockMs;
 		map->ReflGeneration = 0;
 		ByTexture.clear();
+		GpuDrivenWorld::InvalidateMaterialCache();
 		return true;
 	}
 
@@ -3104,6 +3107,7 @@ namespace RmaosDraw {
 			map.LastSeenMs = FrameNowMs;
 		}
 		ByTexture.clear();
+		GpuDrivenWorld::InvalidateMaterialCache();
 	}
 
 	static void ClearAllLivePreviews() {
@@ -3188,6 +3192,7 @@ namespace RmaosDraw {
 		if (!hadHeldEntry) Held.push_back(map);
 
 		ByTexture.clear();
+		GpuDrivenWorld::InvalidateMaterialCache();
 		Logger::Log("[MaterialEditor] Saved & hot-loaded _rmaos map: %s", fullFilePath.c_str());
 		return true;
 	}
@@ -5803,10 +5808,11 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 	out.envNoMask = RmaosDraw::EnvData::NoMask;
 
 	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
-	const int ruleIdx = MaterialRulesDraw::RuleFor(geometry, false);
-	if (ruleIdx > 0) {
+	const MaterialRules::Rule* live = MaterialRulesDraw::LiveOverrideOf(geometry);
+	const int ruleIdx = live ? 0 : MaterialRulesDraw::RuleFor(geometry, false);
+	if (live || ruleIdx > 0) {
 		out.hasRule = true;
-		const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
+		const MaterialRules::Rule& rule = live ? *live : MaterialRulesDraw::Table.Get(ruleIdx);
 		const int sssModel = MaterialRules::SssModelId(rule.Sss);
 		if (!lockedClass && sssModel > 0 && sssModel <= 15) out.matClass = (UInt8)sssModel;
 		if (pbr && pbr->MaterialRulesSettings.Enabled) {
@@ -5817,6 +5823,7 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 				out.roughMax = rule.RoughMax;
 			}
 			out.replaceAuthored = rule.ReplaceAuthored;
+			out.ruleReflective = (rule.RoughMin >= 0.0f && rule.RoughMin <= 0.50f && rule.Reflections >= 0.50f);
 		}
 	}
 }
@@ -5904,6 +5911,7 @@ static void DepthOnlyStandard(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4)
 static VirtFuncDetour NoLightingConstantsDetour;
 static void __fastcall NoLightingConstantsHook(void* shader, void*, void* properties) {
 	ThisStdCall(NoLightingConstantsDetour.GetOverwrittenAddr(), shader, properties);
+	if (ShaderSplit::CurrentContext == ShaderSplit::World) TAAEffect::NoteWorldDraw();
 	const PointShadowForward::RenderPassView* pass = *(const PointShadowForward::RenderPassView* const*)0x011F91E0;	// BSShaderManager::pCurrentRenderPass
 	if (pass) ParticleShaders::ForDraw(pass->geometry, pass->passEnum, ShaderSplit::CurrentContext == ShaderSplit::World);
 }
@@ -6043,7 +6051,13 @@ static void OuterRingResolveMaterial(const char* diffPath, uint32_t flags, float
 	if (!diffPath || !diffPath[0]) return;
 
 	const std::string normPath = MaterialRules::Normalize(diffPath);
-	const MaterialRules::MatchResult base = MaterialRulesDraw::Table.MatchDetailed(normPath);
+	const MaterialRules::Rule* live = (!MaterialRulesDraw::LiveOverrides.empty())
+		? ([&]() -> const MaterialRules::Rule* {
+			auto it = MaterialRulesDraw::LiveOverrides.find(normPath);
+			return it != MaterialRulesDraw::LiveOverrides.end() ? &it->second : nullptr;
+		}())
+		: nullptr;
+	const MaterialRules::MatchResult base = live ? MaterialRules::MatchResult{} : MaterialRulesDraw::Table.MatchDetailed(normPath);
 	MaterialRules::MeshSignals sig = {};
 	sig.HasEnvMap   = (flags & 0x4000u) != 0u;
 	sig.HasEnvMask  = hasEnvMask;
@@ -6054,10 +6068,10 @@ static void OuterRingResolveMaterial(const char* diffPath, uint32_t flags, float
 	sig.SpecularLuma = sig.HasSpecular ? 0.5f : 0.0f;
 	sig.IsEmissive  = isEmissive;
 
-	const int ruleIdx = MaterialRulesDraw::Table.RefineWithMesh(base, sig, nullptr, 0, false);
-	if (ruleIdx > 0) {
+	const int ruleIdx = live ? 0 : MaterialRulesDraw::Table.RefineWithMesh(base, sig, nullptr, 0, false);
+	if (live || ruleIdx > 0) {
 		out.hasRule = true;
-		const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
+		const MaterialRules::Rule& rule = live ? *live : MaterialRulesDraw::Table.Get(ruleIdx);
 		const int sssModel = MaterialRules::SssModelId(rule.Sss);
 		if (sssModel > 0 && sssModel <= 15) out.matClass = (uint8_t)sssModel;
 		if (pbr && pbr->MaterialRulesSettings.Enabled) {
@@ -6151,15 +6165,34 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 		// UNOFFICIAL 2026-11-14 MergeCopies (test only, core/MergeCopies.h): a planned pass-0xFC entry of the world's main list: the first of
 		// its group drawn with its copies as one instanced draw, a merged copy's engine setup skipped (every NVR step above and below still
 		// runs for it), or the self-check
+		auto isBSShaderProp = [](const NiProperty* sp) -> bool {
+			if (!sp) return false;
+			thread_local static const NiRTTI* sBsRtti = nullptr;
+			const NiRTTI* r = sp->GetRTTI();
+			if (sBsRtti) {
+				for (; r; r = r->parent) if (r == sBsRtti) return true;
+				return false;
+			}
+			for (; r; r = r->parent) {
+				if (r->name && std::strcmp(r->name, "BSShaderProperty") == 0) {
+					sBsRtti = r;
+					return true;
+				}
+			}
+			return false;
+		};
 		if (ShaderSplit::CurrentContext == ShaderSplit::World && GpuDrivenWorld::IsOuterActive()) {
 			const PointShadowForward::RenderPassView* rpvFade = (const PointShadowForward::RenderPassView*)Pass;
 			if (rpvFade && rpvFade->geometry && !rpvFade->geometry->skinInstance) {
-				BSShaderProperty* bssFade = static_cast<BSShaderProperty*>(rpvFade->geometry->GetProperty(NiProperty::PropertyType::kType_Shade));
+				NiProperty* spFade = rpvFade->geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
+				BSShaderProperty* bssFade = isBSShaderProp(spFade) ? static_cast<BSShaderProperty*>(spFade) : nullptr;
 				const bool isLodOrBillboard = bssFade && (((bssFade->ulFlags[1] & 0x4u) != 0u) || ((bssFade->ulFlags[0] & BSShaderProperty::Tree_Billboard) != 0u));
 				if (!isLodOrBillboard) {
-					if (bssFade && bssFade->fFadeAlpha > 0.001f && bssFade->fFadeAlpha < 1.0f) bssFade->fFadeAlpha = 1.0f;
 					const UInt32 refFid = GpuDrivenWorld::ResolveGeometryRefFid(rpvFade->geometry);
-					if (refFid != 0u && GpuDrivenWorld::IsOuterRefCovered(refFid))
+					const bool outerCov = (refFid != 0u) && GpuDrivenWorld::IsOuterRefCovered(refFid);
+					if (outerCov && bssFade && bssFade->fFadeAlpha > 0.001f && bssFade->fFadeAlpha < 1.0f)
+						bssFade->fFadeAlpha = 1.0f;
+					if (outerCov)
 						GpuDrivenWorld::NotifyNearRefDrawn(refFid);
 				}
 			}
@@ -6170,9 +6203,10 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 		bool appliedOuterClip = false;
 		{
 			const PointShadowForward::RenderPassView* rpv = (const PointShadowForward::RenderPassView*)Pass;
-			const BSShaderProperty* bss = (ShaderSplit::CurrentContext == ShaderSplit::World && rpv && rpv->geometry)
-				? static_cast<const BSShaderProperty*>(rpv->geometry->GetProperty(NiProperty::PropertyType::kType_Shade))
+			const NiProperty* spClip = (ShaderSplit::CurrentContext == ShaderSplit::World && rpv && rpv->geometry)
+				? rpv->geometry->GetProperty(NiProperty::PropertyType::kType_Shade)
 				: nullptr;
+			const BSShaderProperty* bss = isBSShaderProp(spClip) ? static_cast<const BSShaderProperty*>(spClip) : nullptr;
 			float clipBox[4] = {};
 			const bool outerActive = GpuDrivenWorld::IsOuterActive();
 			const bool isObjLodFlag = bss && (bss->ulFlags[1] & 0x4u) != 0u;

@@ -12,7 +12,11 @@ struct GpuShadowInstance {
 }; // 64 bytes
 
 layout(set = 1, binding = 0, std430) readonly buffer ShadowInstancesBuf { GpuShadowInstance instances[]; };
+#ifdef OUTER_COMPACT_VERT
+layout(set = 1, binding = 1, std430) readonly buffer VertexBuf          { GpuOuterVertex vertices[]; };
+#else
 layout(set = 1, binding = 1, std430) readonly buffer VertexBuf          { GpuWorldVertex vertices[]; };
+#endif
 layout(set = 1, binding = 2, std430) readonly buffer ShadowBonesBuf     { vec4 boneRows[]; };
 
 layout(push_constant) uniform ReflCubePush {
@@ -41,11 +45,19 @@ void main() {
     }
 
     const GpuShadowInstance inst = instances[instIdx];
-    const GpuWorldVertex vert = vertices[vtxIdx];
 
     vec4 r0 = inst.row0;
     vec4 r1 = inst.row1;
     vec4 r2 = inst.row2;
+
+#ifdef OUTER_COMPACT_VERT
+    const GpuOuterVertex vert = vertices[vtxIdx];
+    const vec3 lp = vec3(vert.px, vert.py, vert.pz);
+    const vec3 ln = UnpackOctSnorm2x16(vert.normOct);
+    const vec2 uv = unpackHalf2x16(vert.uvHalf);
+    const uint c  = vert.color;
+#else
+    const GpuWorldVertex vert = vertices[vtxIdx];
     if ((inst.info.x & GW_FLAG_SKINNED) != 0u) {
         const uint boneBase = inst.info.z;
         const uint bIdx = vert.extra.y;
@@ -71,12 +83,15 @@ void main() {
     }
 
     const vec3 lp = vert.pos_u.xyz;
+    const vec3 ln = vert.norm_v.xyz;
+    const vec2 uv = vec2(vert.pos_u.w, vert.norm_v.w);
+    const uint c  = vert.extra.x;
+#endif
     const vec3 wp = vec3(
         dot(r0.xyz, lp) + r0.w,
         dot(r1.xyz, lp) + r1.w,
         dot(r2.xyz, lp) + r2.w);
 
-    const vec3 ln = vert.norm_v.xyz;
     const vec3 worldN = vec3(
         dot(r0.xyz, ln),
         dot(r1.xyz, ln),
@@ -91,11 +106,10 @@ void main() {
     gl_Position = vec4(clip.x, -clip.y, clip.z, clip.w);
 
     v_worldN_dist = vec4(worldN, length(wp));
-    v_uv = vec2(vert.pos_u.w, vert.norm_v.w);
+    v_uv = uv;
     v_relPos = wp;
     v_texSlots = uvec2(inst.info.y, inst.info.w);
     if ((inst.info.x & GW_FLAG_HAS_VCOLOR) != 0u) {
-        const uint c = vert.extra.x;
         const vec3 vc = vec3(float((c >> 16u) & 0xFFu), float((c >> 8u) & 0xFFu), float(c & 0xFFu)) / 255.0;
         v_vcol = pow(max(vc, vec3(0.0)), vec3(2.2));
     } else {
