@@ -17,6 +17,7 @@
 #define rand(p)             (frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453))	// the usual sine hash
 #define pows(x, e)          (pow(abs(x), e) * sign(x))	// signed power, no negative-base warning
 #define reconstructZ(n)     (normalize(float3(n.xy, sqrt(1 - saturate(dot(n.xy, n.xy))))))	// rebuild z of a two-channel normal
+float3 safeNormalize(float3 v, float3 fallback) { float l2 = dot(v, v); return l2 > 1e-8f ? v * rsqrt(l2) : fallback; }
 #define bend(x, k)          (x * (1 + k) / (1 + x * k))	// symmetric curve bend
 #define scaledReinhard(x, k) ((x * k) / (1 + x * k))	// rises to 1 at speed k (UNOFFICIAL 2026-10-16: the upstream bracket mismatch fixed)
 

@@ -362,11 +362,12 @@ vec4 SunFarPS(vec2 uvc) {
 
     // Debug views: 1 the land's shadow in green and the clouds' in blue, through the composite (the picture tinted);
     // 2 also the height map's area in a faint blue; 3 also the water's depth (white at the shore to red deep).
+    vec2 waterUV = uvc;
     if (cb.sunFarData.y > 0.5 && cb.sunFarData.y < 3.5) {
         vec3 tint = mix(vec3(1.0), vec3(0.25, 1.0, 0.25), (1.0 - terrain) * 0.8) * mix(vec3(1.0), vec3(0.35, 0.5, 1.0), (1.0 - cloud) * 0.8);
         if (cb.sunFarData.y > 1.5) tint *= mix(vec3(1.0), vec3(0.85, 0.9, 1.0), TerrainShadowCoverage(world));
         float water = cb.sunFarWater.z * step(2.5, cb.sunFarData.y) * (IsWaterPixel(ruv, world, GetWorldNormalLod(ruv), depth) ? 1.0 : 0.0);
-        tint *= mix(vec3(1.0), mix(vec3(1.0), vec3(1.0, 0.15, 0.15), WaterDeep(ruv, rel)), water);
+        tint *= mix(vec3(1.0), mix(vec3(1.0), vec3(1.0, 0.15, 0.15), WaterDeep(waterUV, rel)), water);
         return vec4(tint, 1.0);
     }
     if (blockedLit >= 0.999 && shade <= 0.001) return vec4(1.0, 1.0, 1.0, blocked);   // most of the screen
@@ -375,7 +376,7 @@ vec4 SunFarPS(vec2 uvc) {
     // Water is left alone (WaterShadows: shallow water fades in by its depth, the share of deep water is WaterDeepShare).
     float keep = 1.0;   // the share of the change this pixel takes (1 off the water)
     if (IsWaterPixel(ruv, world, normal, depth)) {
-        keep = cb.sunFarWater.x * mix(1.0, cb.sunFarWater.y, WaterDeep(ruv, rel));
+        keep = cb.sunFarWater.x * mix(1.0, cb.sunFarWater.y, WaterDeep(waterUV, rel));
         if (keep <= 0.0) return vec4(1.0, 1.0, 1.0, blocked);
     }
 

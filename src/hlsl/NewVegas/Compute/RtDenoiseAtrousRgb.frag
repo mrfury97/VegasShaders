@@ -55,7 +55,7 @@ void main() {
     if (uv.x >= rectMax.x || uv.y >= rectMax.y) { o_a = vec4(0.0); o_b = vec4(0.0); return; }
     const vec4 ca = textureLod(sampler2D(t_a, NVR_SAMPLER(pc.samplerIndex)), uv, 0.0);
     const vec4 cb = textureLod(sampler2D(t_b, NVR_SAMPLER(pc.samplerIndex)), uv, 0.0);
-    const vec3 n = normalize(textureLod(sampler2D(t_normals, NVR_SAMPLER(pc.samplerIndex)), uv, 0.0).xyz * 2.0 - 1.0);
+    const vec3 n = safeNormalize3(textureLod(sampler2D(t_normals, NVR_SAMPLER(pc.samplerIndex)), uv, 0.0).xyz * 2.0 - 1.0);
     const float z = cb.g;
     if (z <= 0.0) { o_a = ca; o_b = cb; return; }
     const float l = luma(ca.rgb);
@@ -114,7 +114,7 @@ void main() {
                 sum += ta.rgb * w; moment += tb.r * w; weights += w;
                 continue;
             }
-            const vec3 tn = normalize(textureLod(sampler2D(t_normals, NVR_SAMPLER(pc.samplerIndex)), tapUv, 0.0).xyz * 2.0 - 1.0);
+            const vec3 tn = safeNormalize3(textureLod(sampler2D(t_normals, NVR_SAMPLER(pc.samplerIndex)), tapUv, 0.0).xyz * 2.0 - 1.0);
             const float nd = dot(n, tn);
             if (nd <= 0.0 && effNormalPower > 0.0) continue;
             w *= exp(-abs(tb.g - z) / (pc.params.y * zSlope * length(vec2(x, y)) + 1.0e-3));
@@ -146,6 +146,6 @@ void main() {
             weights += w;
         }
     }
-    o_a = vec4(weights > 0.0 ? sum / weights : ca.rgb, ca.a);
-    o_b = vec4(weights > 0.0 ? moment / weights : cb.r, z, pc.guideSigma > 0.0 && !spec ? g0 : 0.0, 0.0);   // (b: 2026-11-13 B2, the guide for the next pass)
+    o_a = vec4((weights > 0.0 && !any(isnan(sum)) && !any(isinf(sum))) ? sum / weights : ca.rgb, ca.a);
+    o_b = vec4((weights > 0.0 && !isnan(moment) && !isinf(moment)) ? moment / weights : cb.r, z, pc.guideSigma > 0.0 && !spec ? g0 : 0.0, 0.0);   // (b: 2026-11-13 B2, the guide for the next pass)
 }

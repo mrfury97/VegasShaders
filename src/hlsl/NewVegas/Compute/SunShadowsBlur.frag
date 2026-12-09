@@ -12,5 +12,6 @@ void main() {
 
     // FinalContactBlur
     if (readDepthLod(ruv) > SSS_MAXDEPTH) { o_color = shadow; return; }
-    o_color = pow(shadow, vec4(cb.screenSpaceData.w));
+    float sExp = max(cb.screenSpaceData.w, 0.0);
+    o_color = sExp < 1.0e-4 ? vec4(1.0) : mix(vec4(0.0), pow(max(shadow, vec4(1.0e-6)), vec4(sExp)), greaterThan(shadow, vec4(0.0)));
 }

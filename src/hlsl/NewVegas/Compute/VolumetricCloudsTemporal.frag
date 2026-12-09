@@ -47,5 +47,6 @@ void main() {
     vec2 previous = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
     if (any(lessThan(previous, vec2(0.0))) || any(greaterThan(previous, vec2(1.0)))) { o_color = current; return; }
     vec4 history = clamp(Sharpness > 0.0 ? SharpHistory(previous) : LINEAR_LOD(t_history, previous), lo, hi);
+    if (any(isnan(history)) || any(isinf(history))) history = current;
     o_color = fresh ? mix(current, history, weight) : history;
 }

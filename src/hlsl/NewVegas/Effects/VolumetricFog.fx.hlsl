@@ -231,7 +231,7 @@ float4 FogGridSum(float2 uvV, float dpt) {
 	float s = sqrt(planar / marchDistance) * 64.0;
 	float z = min(floor(s), 63.0);
 	float2 gridSize = TESR_VolumetricLightGridLayout.xy;
-	float2 local = clamp(uvV * gridSize, 0.5, gridSize - 0.5);
+	float2 local = clamp(rectToScreen(uvV) * gridSize, 0.5, gridSize - 0.5);
 	float2 farTile = float2(fmod(z, 8.0), floor(z / 8.0));
 	float2 nearTile = float2(fmod(z - 1.0, 8.0), floor((z - 1.0) / 8.0));
 	float4 farSide = tex2Dlod(NVR_FogGrid, float4((farTile * gridSize + local) * TESR_VolumetricLightGridLayout.zw, 0, 0));

@@ -348,7 +348,7 @@ float3 PBRSpecular(float metal, float r, float3 baseColor, float3 N, float3 V, f
     float3 viewV = normalize(V);
     float3 toLight = normalize(L);
 
-    const float3 halfV = normalize(viewV + toLight);
+    const float3 halfV = safeNormalize(viewV + toLight, nrm);
     const float NdotL = max(shades(nrm, toLight), 0.00001);
     const float NdotV = max(shades(nrm, viewV), 0.00001);
     const float NdotH = shades(nrm, halfV);
@@ -375,7 +375,7 @@ float3 PBR(float metal, float r, float3 baseColor, float3 N, float3 V, float3 L,
     float3 viewV = normalize(V);
     float3 toLight = normalize(L);
 
-    const float3 halfV = normalize(viewV + toLight);
+    const float3 halfV = safeNormalize(viewV + toLight, nrm);
     const float NdotL = max(shades(nrm, toLight), 0.00001);
     const float NdotV = max(shades(nrm, viewV), 0.00001);
     const float NdotH = shades(nrm, halfV);
@@ -428,7 +428,7 @@ float3 PBRSunSpecular(float metal, float r, float3 baseColor, float3 N, float3 V
     const float3 offAxisDir = dot(offAxis, offAxis) > 1e-12f ? normalize(offAxis) : 0.0f;
     const float3 sunDirV = LdotR < discCos ? normalize(discCos * toLight + offAxisDir * discSin) : mirrorDir;
 
-    const float3 halfV = normalize(viewV + sunDirV);
+    const float3 halfV = safeNormalize(viewV + sunDirV, nrm);
     const float rawNdotS = shades(nrm, sunDirV);
     const float NdotS = max(rawNdotS, 0.00001);
     const float NdotV = max(shades(nrm, viewV), 0.00001);
@@ -470,7 +470,7 @@ float3 PBRSun(float metal, float r, float3 baseColor, float3 N, float3 V, float3
     const float3 offAxisDir = dot(offAxis, offAxis) > 1e-12f ? normalize(offAxis) : 0.0f;
     const float3 sunDirV = LdotR < discCos ? normalize(discCos * toLight + offAxisDir * discSin) : mirrorDir;
 
-    const float3 halfV = normalize(viewV + sunDirV);
+    const float3 halfV = safeNormalize(viewV + sunDirV, nrm);
     const float rawNdotS = shades(nrm, sunDirV);
     const float NdotS = max(rawNdotS, 0.00001);
     const float NdotV = max(shades(nrm, viewV), 0.00001);

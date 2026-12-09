@@ -149,7 +149,7 @@ vec4 Estimate(vec2 uv) {
                 if (weight > fract(chance + float(k * 2 + side) * 0.618034)) {
                     float sideSign = side == 0 ? 1.0 : -1.0;
                     float front = SliceSin(dot(dir, viewVec), sideSign, cosNormal, sinNGI);
-                    float back = SliceSin(dot(normalize(delta - viewVec * thickness), viewVec), sideSign, cosNormal, sinNGI);
+                    float back = SliceSin(dot(safeNormalize(delta - viewVec * thickness, viewVec), viewVec), sideSign, cosNormal, sinNGI);
                     uint bits = Sectors(0.5 + 0.5 * min(front, back), 0.5 + 0.5 * max(front, back));
                     uint fresh = bits & ~covered;
                     if (fresh != 0u) {

@@ -307,7 +307,7 @@ float2 MarchAirAt(float2 uv, float depth) {
 	float weights = 1.0e-5;
 	[unroll] for (int y = 0; y < 2; y++) {
 		[unroll] for (int x = 0; x < 2; x++) {
-			float4 tap = tex2Dlod(TESR_VolumetricLightBuffer, float4((base + float2(x, y) + 0.5) * LowTexel, 0, 0));
+			float4 tap = tex2Dlod(TESR_VolumetricLightBuffer, float4(clampToRectIfOn((base + float2(x, y) + 0.5) * LowTexel, LowTexel), 0, 0));
 			float weight = (x ? fraction.x : 1 - fraction.x) * (y ? fraction.y : 1 - fraction.y);
 			weight /= 1.0 + abs(tap.b - depth01) / tolerance;
 			air += tap.rg * weight;
@@ -459,7 +459,7 @@ float2 GridAirAt(float2 uv, float depth) {
 	float planar = depth >= farZ * 0.996 ? MarchDistance : min(depth, MarchDistance);
 	float s = sqrt(planar / MarchDistance) * 64.0;   // slice coordinate of the pixel's depth
 	float z = min(floor(s), 63.0);
-	float2 local = uv * GridSize;
+	float2 local = rectToScreen(uv) * GridSize;
 	float farSide = tex2Dlod(TESR_VolumetricLightGrid, float4(GridUV(z, local), 0, 0)).r;
 	float nearSide = z > 0.5 ? tex2Dlod(TESR_VolumetricLightGrid, float4(GridUV(z - 1.0, local), 0, 0)).r : 0.0;
 	return float2(lerp(nearSide, farSide, saturate(s - z)) / TESR_VolumetricLightGridData.y, 1.0 - exp(-AirDepth(toWorld(uv), planar)));	// (rtvol2)

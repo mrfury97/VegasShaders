@@ -16,7 +16,7 @@ layout(set = 1, binding = 4) uniform texture2D t_glow;       // TESR_SandstormGl
 #include "SandstormCommon.glsl"
 
 void main() {
-    vec4 color = linearize(POINT_LOD(t_rendered, uv));
+    vec4 color = linearize(POINT_LOD(t_rendered, ClampRectUV(uv * TESR_RenderScale.xy)));
 
     float intensity = TESR_SandstormData.x;
     float density = TESR_SandstormData.y * intensity;
@@ -30,7 +30,7 @@ void main() {
     float centerDist = ViewDistance(uv, visibility);
     float dist = centerDist;
     if (TESR_SandstormQuality.z > 0.5 && centerDist < visibility * 5.99) {
-        vec2 texel = TESR_ReciprocalResolution.xy * 2.0;
+        vec2 texel = TESR_ReciprocalResolution.xy * 2.0 * max(TESR_RenderScale.zw, vec2(1.0));
         float centerShown = exp(-centerDist * fullDensity);
         float shown = 0.0;
         for (int y = -1; y <= 1; y++)
@@ -71,7 +71,7 @@ void main() {
         scattered += dot(grains.rgb, visible) * (dustAmbient + dustSun * grains.a) * TESR_SandstormShape.z * intensity * 0.25;
     }
 
-    float rawDepth = readDepth(uv);
+    float rawDepth = readDepth(ClampRectUV(uv * TESR_RenderScale.xy));
     if (TESR_SandstormLights.x > 0.0) scattered += GlowAt(uv, rawDepth / farZ);
 
     vec3 result = color.rgb * transmittance + scattered;

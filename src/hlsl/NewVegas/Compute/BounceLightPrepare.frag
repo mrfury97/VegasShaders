@@ -14,7 +14,7 @@ layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 o_color;
 
 vec3 NormalLod(vec2 coord) {
-    return normalize(POINT_LOD(t_normals, coord).xyz * 2.0 - 1.0);
+    return safeNormalize3(POINT_LOD(t_normals, coord).xyz * 2.0 - 1.0);
 }
 
 void main() {
@@ -23,22 +23,23 @@ void main() {
     vec3 normal = NormalLod(ruv);
     if (pc.pass_.x <= 0.5) {
         // Prepare. Capped so small bright glints (specular highlights, lamps) do not spray light around.
-        vec3 light = min(linearize(LINEAR_LOD(t_source, ruv).rgb), vec3(1.0));
-        o_color = vec4(linear01, Pack2(OctEncode(normal)), Pack2(sqrt(light.rg)), light.b);
+        vec3 light = clamp(safeHdr3(linearize(LINEAR_LOD(t_source, ruv).rgb)), vec3(0.0), vec3(1.0));
+        o_color = vec4(linear01, Pack2(OctEncode(normal)), Pack2(sqrt(max(light.rg, vec2(0.0)))), light.b);
         return;
     }
     // PreparePlus: the bounce light this surface showed last frame is light it sends on as well.
-    vec3 scene = linearize(LINEAR_LOD(t_source, ruv).rgb);
+    vec3 scene = max(safeHdr3(linearize(LINEAR_LOD(t_source, ruv).rgb)), vec3(0.0));
     vec3 light = min(scene, vec3(1.0));
     if (cb.bounceTemporal.y > 0.0) {
         vec3 position = PositionFromLinear(uv, linear01);
         vec3 last;
         float found = HistoryAt(t_history, LastFrame(position), DepthTolerance(position, normal), last);
         if (found > 0.0) {
+            last = max(safeHdr3(last), vec3(0.0));
             // As Combine adds it: Strength * bounce * the surface's hue.
             float peak = max(max(scene.r, scene.g), max(scene.b, 0.0001));
             light = min(light + (cb.bounceTemporal.y * saturate(found * 2.0) * Strength * 0.6 / peak) * last * scene, vec3(1.0));
         }
     }
-    o_color = vec4(linear01, Pack2(OctEncode(normal)), Pack2(sqrt(light.rg)), light.b);
+    o_color = vec4(linear01, Pack2(OctEncode(normal)), Pack2(sqrt(max(light.rg, vec2(0.0)))), light.b);
 }

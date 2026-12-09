@@ -217,7 +217,9 @@ TAAResult ResolveCore(float2 uv)
 	for (int y = -1; y <= 1; y++) {
 		[unroll]
 		for (int x = -1; x <= 1; x++) {
-			float3 c = RGBToYCoCg(tex2D(TESR_SourceBuffer, uv + float2(x, y) * texelSize).rgb);
+			float3 rawS = tex2D(TESR_SourceBuffer, uv + float2(x, y) * texelSize).rgb;
+			if (!(abs(rawS.r + rawS.g + rawS.b) < 65504.0f)) rawS = 0.0f;
+			float3 c = RGBToYCoCg(rawS);
 			if (x == 0 && y == 0) current = c;
 			moment1 += c;
 			moment2 += c * c;
@@ -259,6 +261,10 @@ TAAResult ResolveCore(float2 uv)
 	float onScreen = inside.x * inside.y;
 
 	float3 historyRaw = SampleHistory(prevUV);
+	if (!(abs(historyRaw.r + historyRaw.g + historyRaw.b) < 65504.0f)) {
+		historyRaw = YCoCgToRGB(current);
+		onScreen = 0.0f;
+	}
 	float3 historyRawYCoCg = RGBToYCoCg(historyRaw);
 	float3 history = ClipToBox(historyRawYCoCg, boxMin, boxMax);
 

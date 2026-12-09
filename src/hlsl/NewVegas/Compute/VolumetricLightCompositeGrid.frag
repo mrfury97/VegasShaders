@@ -27,21 +27,23 @@ vec2 GridAirAt(vec2 at, float depth) {
     return vec2(mix(nearSide, farSide, saturate(s - z)) / cb.gridData.y, 1.0 - exp(-AirDepth(toWorld(at), planar)));   // (rtvol2)
 }
 
-vec2 MsaaAirMix(vec2 at, float depth, vec2 air) {
-    float share = MsaaSkyCoverage(at);
+vec2 MsaaAirMix(vec2 ruv, vec2 at, float depth, vec2 air) {
+    float share = MsaaSkyCoverage(ruv);
     if (share <= MsaaNoSky) return air;
     if (depth < farZ * 0.996) return mix(air, GridAirAt(at, farZ), share);
     if (share >= MsaaAllSky) return air;
-    float surface = MsaaSurfaceDepth(at, farZ);
+    float surface = MsaaSurfaceDepth(ruv, farZ);
     if (surface >= farZ * 0.996) return air;
     return mix(GridAirAt(at, surface), air, share);
 }
 
 void main() {
-    vec4 color = POINT_LOD(t_rendered, uv);
-    float depth = readDepthLod(uv);
-    if (MsaaEdgeDebugOn()) { o_color = MsaaEdgeDebug(uv, depth, color.rgb); return; }
+    vec2 rr = cb.reciprocalResolution.xy;
+    vec2 ruv = clamp(uv * cb.renderScale.xy, 0.5 * rr, max(cb.renderScale.xy - 0.5 * rr, 0.5 * rr));
+    vec4 color = POINT_LOD(t_rendered, ruv);
+    float depth = readDepthLod(ruv);
+    if (MsaaEdgeDebugOn()) { o_color = MsaaEdgeDebug(ruv, depth, color.rgb); return; }
     vec2 air = GridAirAt(uv, depth);
-    if (MsaaEdgeFixOn()) air = MsaaAirMix(uv, depth, air);
+    if (MsaaEdgeFixOn()) air = MsaaAirMix(ruv, uv, depth, air);
     o_color = CompositeAir(uv, color, air);
 }

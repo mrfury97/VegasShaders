@@ -54,7 +54,9 @@ void main() {
     // vertical exponential depth fog used to darken bottom
     float density = 0.08;
     float falloff = 0.00225;
-    float fogAmount = clamp((density / falloff) * exp(-cb.cameraPosition.z * falloff) * (1.0 - exp(-fogDepth * eyeDirection.z * falloff)) / eyeDirection.z, 0.0, 1.0);
+    float vz = eyeDirection.z;
+    float expTerm = abs(vz) > 1.0e-4 ? (1.0 - exp(-fogDepth * vz * falloff)) / vz : (fogDepth * falloff);
+    float fogAmount = clamp((density / falloff) * exp(-cb.cameraPosition.z * falloff) * expTerm, 0.0, 1.0);
 
     vec3 waterDeepColor = linearize(cb.waterDeepColor).rgb;
     vec3 waterShallowColor = linearize(cb.waterShallowColor).rgb;

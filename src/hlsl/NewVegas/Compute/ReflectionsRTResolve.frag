@@ -98,7 +98,7 @@ vec3 RtHitColour(vec3 hitW, vec4 hitData, vec4 shade, vec4 bounce, vec3 worldR, 
 // sampling: D(h) n.h / (4 v.h); the VNDF pdf differs by a factor near 1 at these roughnesses).
 float GgxD(float NoH, float a) { float a2 = a * a; float d = NoH * NoH * (a2 - 1.0) + 1.0; return a2 / (3.14159265 * d * d + 1.0e-7); }
 float GgxPdf(vec3 N, vec3 V, vec3 L, float a) {
-    vec3 H = normalize(V + L);
+    vec3 H = safeNormalize(V + L, N);
     return GgxD(saturate(dot(N, H)), a) * saturate(dot(N, H)) / (4.0 * max(dot(V, H), 1.0e-3));
 }
 

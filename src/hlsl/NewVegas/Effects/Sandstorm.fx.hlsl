@@ -558,7 +558,7 @@ float4 GridCarryPS(VSOUT IN, float2 vpos : VPOS) : COLOR0 {
 float4 DustAt(float2 uv, float d) {
 	float s = sqrt(saturate(d / GridEnd())) * 64.0f;   // slice coordinate of the distance
 	float z = min(floor(s), 63.0f);
-	float2 local = uv * GridSize;
+	float2 local = rectToScreen(uv) * GridSize;
 	float4 farSide = tex2Dlod(TESR_SandstormGrid, float4(GridUV(z, local), 0.0f, 0.0f));
 	float4 nearSide = z > 0.5f ? tex2Dlod(TESR_SandstormGrid, float4(GridUV(z - 1.0f, local), 0.0f, 0.0f)) : 0.0f;
 	return lerp(nearSide, farSide, saturate(s - z));
@@ -645,7 +645,7 @@ float4 GlowPS(VSOUT IN, float2 vpos : VPOS) : COLOR0 {
 // The glow at a full-resolution pixel: the four quarter-resolution blocks round it, bilinearly, each weighed down by how far
 // its depth is from the pixel's (VolumetricLight's composite upsample).
 float3 GlowAt(float2 uv, float depth01) {
-	float2 position = uv / QuarterTexel - 0.5f;
+	float2 position = rectToScreen(uv) / QuarterTexel - 0.5f;
 	float2 base = floor(position);
 	float2 fraction = position - base;
 	float tolerance = max(depth01 * 0.04f, 0.00002f);
@@ -686,7 +686,7 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 		[unroll] for (int y = -1; y <= 1; y++)
 			[unroll] for (int x = -1; x <= 1; x++) {
 				float w = (2 - abs(x)) * (2 - abs(y));
-				float tapShown = (x == 0 && y == 0) ? centerShown : min(exp(-ViewDistance(uv + float2(x, y) * texel, visibility) * fullDensity), centerShown);
+				float tapShown = (x == 0 && y == 0) ? centerShown : min(exp(-ViewDistance(clampToRectIfOn(uv + float2(x, y) * texel, TESR_ReciprocalResolution.xy), visibility) * fullDensity), centerShown);
 				shown += w * tapShown;
 			}
 		distance = min(-log(max(shown / 16.0f, 1e-9f)) / fullDensity, visibility * 6.0f);
@@ -713,10 +713,10 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 	[branch] if (TESR_SandstormShape.z > 0.0f) {
 		float jitter = frac(52.9829189f * frac(dot(uv / TESR_ReciprocalResolution.xy, float2(0.06711056f, 0.00583715f))) + time * 7.123f);
 		// The streak buffer through a 3 x 3 tent (four bilinear reads half a texel off each way): its 2 x 2 groups' reads alike.
-		float4 grains = 0.25f * (tex2Dlod(TESR_SandstormStreaks, float4(uv + LowTexel * float2(-0.5f, -0.5f), 0.0f, 0.0f))
-			+ tex2Dlod(TESR_SandstormStreaks, float4(uv + LowTexel * float2(0.5f, -0.5f), 0.0f, 0.0f))
-			+ tex2Dlod(TESR_SandstormStreaks, float4(uv + LowTexel * float2(-0.5f, 0.5f), 0.0f, 0.0f))
-			+ tex2Dlod(TESR_SandstormStreaks, float4(uv + LowTexel * float2(0.5f, 0.5f), 0.0f, 0.0f)));
+		float4 grains = 0.25f * (tex2Dlod(TESR_SandstormStreaks, float4(clampToRectIfOn(uv + LowTexel * float2(-0.5f, -0.5f), LowTexel), 0.0f, 0.0f))
+			+ tex2Dlod(TESR_SandstormStreaks, float4(clampToRectIfOn(uv + LowTexel * float2(0.5f, -0.5f), LowTexel), 0.0f, 0.0f))
+			+ tex2Dlod(TESR_SandstormStreaks, float4(clampToRectIfOn(uv + LowTexel * float2(-0.5f, 0.5f), LowTexel), 0.0f, 0.0f))
+			+ tex2Dlod(TESR_SandstormStreaks, float4(clampToRectIfOn(uv + LowTexel * float2(0.5f, 0.5f), LowTexel), 0.0f, 0.0f)));
 		float3 visible = saturate((distance - (float3(50.0f, 170.0f, 290.0f) + 30.0f * jitter)) / 60.0f);
 		scattered += dot(grains.rgb, visible) * (dustAmbient + dustSun * grains.a) * TESR_SandstormShape.z * intensity * 0.25f;
 	}

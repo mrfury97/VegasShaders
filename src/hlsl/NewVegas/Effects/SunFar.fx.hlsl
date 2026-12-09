@@ -222,7 +222,7 @@ bool IsWaterPixel(float2 uv, float3 world, float3 normal, float depth) {
 // UNOFFICIAL 2026-10-23 WaterShadows: how deep the water is here, 0 at the shore to 1 deep, from the game's water depth map;
 // far off 1, as the water shader fades to its LOD colour there (WATER000 LODfade, 4096-8192 units).
 float WaterDeep(float2 uv, float3 rel) {
-	float deep = saturate(tex2Dlod(NVR_WaterDepth, float4(uv, 0.0f, 0.0f)).x);
+	float deep = saturate(tex2Dlod(NVR_WaterDepth, float4(rectToScreen(uv), 0.0f, 0.0f)).x);
 	return lerp(deep, 1.0f, smoothstep(4096.0f, 8192.0f, length(rel.xy)));
 }
 

@@ -114,6 +114,7 @@ void main() {
 			if (!sameSurface(imageLoad(prevDepth, t).r, prevZ, facing)) continue;
 			float w = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
 			vec4 ht = imageLoad(histPrev, t + ivec2(0, layer * TILE_H));
+			if (any(isnan(ht)) || any(isinf(ht))) continue;
 			h += w * ht;
 #ifdef SUN
 			prevActor = max(prevActor, ht.y);

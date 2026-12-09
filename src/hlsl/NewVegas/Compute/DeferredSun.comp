@@ -329,7 +329,7 @@ vec3 LandSun(vec3 L, vec3 sunLin, vec3 V, vec3 N, vec3 albedo, float r) {
 
 // UNOFFICIAL (DS_WET_FILM): Includes/Wetness.hlsl WetSpecular, the water film's highlight from one light (GGX, F0 0.02), N.L included.
 vec3 WetSpecular(vec3 N, vec3 V, vec3 L, vec3 light, float roughness) {
-    const vec3 H = normalize(L + V);
+    const vec3 H = safeNormalize(L + V, N);
     const float NdotL = saturate(dot(N, L));
     const float NdotV = saturate(dot(N, V)) + 1e-4;
     const float NdotH = saturate(dot(N, H));
@@ -411,7 +411,7 @@ vec3 SkinSpecularSun(vec3 N, vec3 V, vec3 L, vec3 light, float skinRough, float 
     L = SkinSunSpecularDir(N, V, L);
     const float n0 = SkinSunNormalization(r0);
     const float n1 = SkinSunNormalization(r1);
-    const vec3 H = normalize(V + L);
+    const vec3 H = safeNormalize(V + L, N);
     const float NdotL = max(shades(N, L), 0.00001);
     const float NdotV = max(shades(N, V), 0.00001);
     const float NdotH = shades(N, H);
@@ -431,7 +431,7 @@ vec3 SkinTransmittance(float d) {
          + vec3(0.078, 0.000, 0.000) * exp(dd / 7.41);
 }
 vec3 SkinSheen(vec3 N, vec3 V, vec3 L, vec3 light) {
-    const vec3 H = normalize(V + L);
+    const vec3 H = safeNormalize(V + L, N);
     const float NdotL = clamp(dot(N, L), 1.0e-5, 1.0);
     const float NdotV = clamp(abs(dot(N, V)) + 1.0e-5, 0.0, 1.0);
     const float NdotH = clamp(dot(N, H), 0.0, 1.0);

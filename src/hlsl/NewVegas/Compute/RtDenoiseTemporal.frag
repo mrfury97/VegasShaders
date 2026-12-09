@@ -55,7 +55,8 @@ void main() {
             if (all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0)))) {
                 const vec4 history = textureLod(sampler2D(t_history, NVR_SAMPLER(pc.samplerIndex)), prevUv * pc.rect.zw, 0.0);
                 // the same surface: last frame's depth there matches this point's depth as seen from last frame
-                if (abs(history.a - clip.w) <= pc.params.y * max(clip.w, 1.0) && history.b > 0.0) {
+                if (!isnan(history.r) && !isinf(history.r) && !isnan(history.g) && !isinf(history.g) &&
+                    abs(history.a - clip.w) <= pc.params.y * max(clip.w, 1.0) && history.b > 0.0) {
                     const float length = min(history.b + 1.0, pc.params.x);
                     const float alpha = 1.0 / length;
                     result.r = mix(history.r, value, alpha);

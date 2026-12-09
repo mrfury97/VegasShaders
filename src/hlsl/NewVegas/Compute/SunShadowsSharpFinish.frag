@@ -18,6 +18,8 @@ void main() {
         sum += sampleShadow(tapUV).r * w;
         weights += w;
     }
-    center.r = pow(sum / weights, cb.screenSpaceData.w);
+    float baseVal = sum / max(weights, 1.0e-5);
+    float sExp = max(cb.screenSpaceData.w, 0.0);
+    center.r = sExp < 1.0e-4 ? 1.0 : (baseVal > 0.0 ? pow(baseVal, sExp) : 0.0);
     o_color = center;
 }

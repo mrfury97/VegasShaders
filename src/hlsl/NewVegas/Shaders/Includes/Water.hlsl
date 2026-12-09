@@ -232,7 +232,7 @@ float4 getDiffuse(float3 waveN, float3 toSun, float3 toEye, float distance, floa
 
 // Reflection mixed in by Schlick's falloff, with a little extra where the reflection is brighter than the water.
 float4 getFresnel(float3 waveN, float3 toEye, float4 reflected, float strength, float4 under){
-    float schlick = saturate(pow(1 - dot(toEye, waveN), 5));
+    float schlick = saturate(pow(saturate(1.0f - saturate(dot(toEye, waveN))), 5));
     float reflY = luma(reflected);
     float brighter = saturate(reflY - luma(under));
     float3 mixed = lerp(under.rgb, reflected.rgb, saturate((schlick * 0.8 + 0.2 * brighter) * strength));
@@ -242,8 +242,8 @@ float4 getFresnel(float3 waveN, float3 toEye, float4 reflected, float strength, 
 // Sun highlight: the PBR BRDF with a fixed very smooth surface and water's reflectance.
 float4 getSpecular(float3 waveN, float3 toSun, float3 toEye, float3 sunTint, float4 under){
     float boost = 10;
-    float3 N = normalize(waveN);
-    float3 H = normalize(toEye + toSun);
+    float3 N = safeNormalize(waveN, float3(0, 0, 1));
+    float3 H = safeNormalize(toEye + toSun, N);
     float cosH = shades(N, H);
     float cosL = shades(N, toSun);
     float cosV = shades(N, toEye);
@@ -261,8 +261,8 @@ float4 getPointLightSpecular(float3 waveN, float4 lightPos, float3 surfacePos, f
     float d2 = saturate(rel * rel);
     float falloff = saturate(((1 - d2) * (1 - d2)) / (1 + 5.0 * d2));
 
-    float3 L = normalize(offset);
-    float3 H = normalize(L + toEye);
+    float3 L = safeNormalize(offset, float3(0, 0, 1));
+    float3 H = safeNormalize(L + toEye, safeNormalize(waveN, float3(0, 0, 1)));
     float cosL = shades(waveN, L);
     float cosV = shades(waveN, toEye);
     float cosH = shades(waveN, H);

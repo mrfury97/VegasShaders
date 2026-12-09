@@ -304,7 +304,7 @@ void main() {
                                 float rawNdotL = shades(N, lightDir);
                                 float NdotL = max(rawNdotL, 0.00001);
                                 float NdotV = max(shades(N, V), 0.00001);
-                                vec3 H = normalize(V + lightDir);
+                                vec3 H = safeNormalize(V + lightDir, N);
                                 float NdotH = shades(N, H);
                                 float LdotH = shades(lightDir, H);
                                 float pearl = clamp(cb.flModel.z, 0.0, 1.0);

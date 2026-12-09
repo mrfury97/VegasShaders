@@ -107,7 +107,8 @@ float4 waveSample(float2 uv) {
 // along the sun direction and sampling two drifting layers there.
 float causticAt(float3 p){
 	float dz = TESR_WaterSettings.z - p.z;
-	p += (dz/TESR_SunDirection.z) * TESR_SunDirection.xyz;
+	float sunZ = abs(TESR_SunDirection.z) > 1.0e-4f ? TESR_SunDirection.z : (TESR_SunDirection.z >= 0.0f ? 1.0e-4f : -1.0e-4f);
+	p += (dz / sunZ) * TESR_SunDirection.xyz;
 
 	float drift = TESR_GameTime.x * 0.01 * TESR_WaveParams.z;
 	float sc = 0.002;
@@ -171,7 +172,9 @@ float4 Water( VSOUT IN ) : COLOR0 {
 	// vertical exponential depth fog used to darken bottom
 	float dens = 0.08;
 	float falloffK = 0.00225; // tie to darkness setting?
-	float fogAmt = saturate((dens/falloffK) * exp(-TESR_CameraPosition.z*falloffK) * (1.0 - exp( -fogD*vdir.z*falloffK ))/vdir.z);
+	float vz = vdir.z;
+	float expTerm = abs(vz) > 1.0e-4f ? (1.0f - exp(-fogD * vz * falloffK)) / vz : (fogD * falloffK);
+	float fogAmt = saturate((dens/falloffK) * exp(-TESR_CameraPosition.z*falloffK) * expTerm);
 
 	float3 deepCol = linearize(TESR_WaterDeepColor).rgb;
 	float3 shallowCol = linearize(TESR_WaterShallowColor).rgb;
@@ -231,7 +234,7 @@ float4 WaterDistortion( VSOUT IN ) : COLOR0 {
 	float2 s01 = rectToScreen(IN.UVCoord);
 	IN.UVCoord.x += sin(frame * 3 + s01.x * 60) * 0.001f * TESR_RenderScale.x;
 	IN.UVCoord.y += cos(frame * 3 + s01.y * 60) * 0.001f * TESR_RenderScale.y;
-	col = tex2D(TESR_RenderedBuffer, IN.UVCoord);
+	col = tex2D(TESR_RenderedBuffer, clampToRectIfOn(IN.UVCoord, TESR_ReciprocalResolution.xy));
 	col.a = 1;
 	return col;
 }

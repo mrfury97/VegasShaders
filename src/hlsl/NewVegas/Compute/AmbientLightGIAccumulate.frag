@@ -45,6 +45,11 @@ void main() {
     float occlusionHistory = dot(vec4(t00.r, t10.r, t01.r, t11.r), weight) / max(found, 1.0e-4);
     vec3 bounceHistory = (pointLod(t_bounceHistory, uv00).rgb * weight.x + pointLod(t_bounceHistory, uv10).rgb * weight.y +
         pointLod(t_bounceHistory, uv01).rgb * weight.z + pointLod(t_bounceHistory, uv11).rgb * weight.w) / max(found, 1.0e-4);
+    if (isnan(occlusionHistory) || isinf(occlusionHistory) || any(isnan(bounceHistory)) || any(isinf(bounceHistory))) {
+        occlusionHistory = current.a;
+        bounceHistory = current.rgb;
+        found = 0.0;
+    }
     float low = current.a, high = current.a;
     vec3 lowC = current.rgb, highC = current.rgb;
     for (int i = 0; i < 4; i++) {

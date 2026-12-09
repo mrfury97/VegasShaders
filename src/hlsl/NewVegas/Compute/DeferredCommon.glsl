@@ -525,9 +525,9 @@ vec3 PBRSun(float metal, float r, vec3 baseColor, vec3 N, vec3 V, vec3 L, vec3 r
     const float LdotR = dot(toLight, mirrorDir);
     const vec3 offAxis = mirrorDir - LdotR * toLight;
     const vec3 offAxisDir = dot(offAxis, offAxis) > 1.0e-12 ? normalize(offAxis) : vec3(0.0);
-    const vec3 sunDirV = LdotR < discCos ? normalize(discCos * toLight + offAxisDir * discSin) : mirrorDir;
+    const vec3 sunDirV = LdotR < discCos ? safeNormalize(discCos * toLight + offAxisDir * discSin, toLight) : mirrorDir;
 
-    const vec3 halfV = normalize(viewV + sunDirV);
+    const vec3 halfV = safeNormalize(viewV + sunDirV, nrm);
     const float rawNdotS = shades(nrm, sunDirV);
     const float NdotS = max(rawNdotS, 0.00001);
     const float NdotV = max(shades(nrm, viewV), 0.00001);

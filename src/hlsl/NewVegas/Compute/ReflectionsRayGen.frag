@@ -63,8 +63,8 @@ void main() {
     // averaging reached the right glossy reflection (the RT host's refldenoise scene: 64-frame mean 0.028 off the exact vs 0.009). From
     // the swapped pixel + NoiseFrame x the golden ratio the pairs fill the square per pixel over 64 frames and across a block.
     if (RtDenoiserOn) u2 = fract(GradientNoise(vpos.yx + vec2(37.0, 17.0)) + NoiseFrame * 0.61803398875);
-    float cosTheta = sqrt((1.0 - u1) / (1.0 + (a * a - 1.0) * u1));
-    float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
+    float cosTheta = sqrt(max(0.0, (1.0 - u1) / max(1.0 + (a * a - 1.0) * u1, 1.0e-6)));
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     float phi = 6.2831853 * u2;
     vec3 tangent = normalize(abs(N.z) < 0.999 ? cross(N, vec3(0, 0, 1)) : cross(N, vec3(1, 0, 0)));
     vec3 bitangent = cross(N, tangent);

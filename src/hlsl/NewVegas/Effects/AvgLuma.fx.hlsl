@@ -89,6 +89,7 @@ static const float HyperFocalDistance = max(0.0000001, TESR_DepthOfFieldData.x *
 // calculates the current focal distance for depth of field shader and animates the value.
 float getFocalDistance() {
 	float oldFocus = tex2D(TESR_AvgLumaBuffer, center).b;
+	if (!(abs(oldFocus) < 65504.0)) oldFocus = 0.0;
 
 	// gets the autofocus depth based on a local average, scaled with player movement speed (to avoid flicker during fast movement)
 	float2 speed = saturate(abs(float2(TESR_MotionBlurData.x, TESR_MotionBlurData.y))) + 0.1;
@@ -105,7 +106,7 @@ float getFocalDistance() {
 	depth = centerDepth > depth ? centerDepth:depth; //if pixel at the center is farther than the average, we use that value (fix for some iron sights)
 	depth = saturate(depth/HyperFocalDistance); // remaps to [0-1] to save as color value in the texture
 
-	float step = pow(max(oldFocus, depth), 0.1); // because of the nature of depth, we scale the speed with distance
+	float step = pow(max(max(oldFocus, depth), 1.0e-6), 0.1); // because of the nature of depth, we scale the speed with distance
 	return stepTo(oldFocus, depth, 3 * step * TESR_GameTime.w, 1 * step * TESR_GameTime.w);
 }
 

@@ -27,19 +27,23 @@ vec4 sampleLod(texture2D t, uint samplerIndex, vec2 at) {
 }
 
 void main() {
-    vec2 ruv = gl_FragCoord.xy / vec2(textureSize(sampler2D(t_source, NVR_SAMPLER(pc.samplerIndex)), 0));
+    vec2 srcSize = vec2(textureSize(sampler2D(t_source, NVR_SAMPLER(pc.samplerIndex)), 0));
+    vec2 ruv = gl_FragCoord.xy / srcSize;
     float strength = pc.lensData.x;
     float bloomExponent = pc.lensData.y;
     float smudginess = pc.lensData.z;
 
     vec3 source = sampleLod(t_source, pc.samplerIndex, ruv).rgb;
 
-    vec3 bloom = sampleLod(t_bloom, pc.samplerIndex, ruv).rgb;
+    vec2 bloomSize = max(vec2(textureSize(sampler2D(t_bloom, NVR_SAMPLER(pc.samplerIndex)), 0)), vec2(1.0));
+    vec2 bloomPx = 0.5 / bloomSize;
+    vec3 bloom = sampleLod(t_bloom, pc.samplerIndex, clamp(ruv, bloomPx, vec2(1.0) - bloomPx)).rgb;
     float bloomLuma = max(dot(bloom, vec3(0.2126, 0.7152, 0.0722)), 1.0e-6);
     vec3 shapedBloom = (bloom / bloomLuma) * pow(bloomLuma, bloomExponent);
 
     float dirt = sampleLod(t_dirt, pc.wrapIndex, uv).r;
-    dirt = pow(max(dirt, 0.0), max(3.0 - smudginess, 0.0));
+    float dirtExp = max(3.0 - smudginess, 0.0);
+    dirt = dirtExp < 1.0e-4 ? 1.0 : pow(max(dirt, 1.0e-6), dirtExp);
 
     vec3 added = dirt * shapedBloom * strength;
     vec3 linearColor = linearize(source) + added;

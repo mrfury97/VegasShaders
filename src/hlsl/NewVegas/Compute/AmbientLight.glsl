@@ -163,7 +163,7 @@ vec3 PositionFromViewZ(vec2 uv, float z) {
 float Pack2(vec2 v) { v = floor(clamp(v, 0.0, 1.0) * 4095.0 + 0.5); return v.x * 4096.0 + v.y; }
 vec2 Unpack2(float p) { float high = floor(p / 4096.0); return vec2(high, p - high * 4096.0) / 4095.0; }
 vec2 OctEncode(vec3 n) {
-    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-6);
     vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
     vec2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * s;
     return e * 0.5 + 0.5;

@@ -207,7 +207,8 @@ void main() {
         if (clip.w > 0.0) {
             if (all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0)))) {
                 vec4 ha, hb;
-                if (HistoryAt(prevUv, clip.w, (soft ? max(pc.params.y, 0.25) : pc.params.y) * max(clip.w, 1.0), ha, hb)) {
+                if (HistoryAt(prevUv, clip.w, (soft ? max(pc.params.y, 0.25) : pc.params.y) * max(clip.w, 1.0), ha, hb) &&
+                    !any(isnan(ha)) && !any(isinf(ha)) && !any(isnan(hb)) && !any(isinf(hb))) {
 #ifdef NVR_CONFIDENCE
                     if (pc.confOn > 0.5) { const float k = ConfidenceAt(uv); ha.a = min(ha.a, k * k * pc.params.x); }
 #endif

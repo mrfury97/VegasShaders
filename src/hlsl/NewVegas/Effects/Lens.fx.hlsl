@@ -30,6 +30,7 @@ VSOUT FrameVS(VSIN px)
 
 // Helpers: linearize / delinearize. RenderRect: rectToScreen (the dirt image spans the whole screen; identity without RenderScale).
 #include "includes/Helpers.hlsl"
+uniform float4 TESR_ReciprocalResolution;
 #include "includes/RenderRect.hlsl"
 
 float4 Lens(VSOUT px) : COLOR0
@@ -42,13 +43,14 @@ float4 Lens(VSOUT px) : COLOR0
 	float3 source_v = tex2D(TESR_SourceBuffer, uv).rgb;
 
 	// bloom shaping: unit-luma hue, with the luma raised to the bloom exponent (black stays black: the floor)
-	float3 bloom_c = tex2D(TESR_BloomBuffer, uv).rgb;
+	float3 bloom_c = tex2D(TESR_BloomBuffer, clampToRectIfOn(uv, TESR_ReciprocalResolution.xy)).rgb;
 	float bloom_luma = max(dot(bloom_c, float3(0.2126f, 0.7152f, 0.0722f)), 1.0e-6f);
 	float3 shaped_bloom = (bloom_c / bloom_luma) * pow(bloom_luma, bloom_exponent);
 
 	// dirt: one channel, raised to (3 - smudginess) so 3 covers the whole screen; sampled through the rect helper
 	float dirt_v = tex2D(TESR_LensSampler, rectToScreen(uv)).r;
-	dirt_v = pow(max(dirt_v, 0.0f), max(3.0f - smudginess_v, 0.0f));
+	float dirt_exp = max(3.0f - smudginess_v, 0.0f);
+	dirt_v = dirt_exp < 1.0e-4f ? 1.0f : pow(max(dirt_v, 1.0e-6f), dirt_exp);
 
 	float3 added_v = dirt_v * shaped_bloom * strength_v;
 	float3 linear_color = linearize(source_v) + added_v;

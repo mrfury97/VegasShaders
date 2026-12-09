@@ -193,7 +193,7 @@ void main() {
         const vec2 screenSlope = vec2(dot(worldSlope, cb.cam[0].xyz), -dot(worldSlope, cb.cam[1].xyz));
         const float worldDisp = cb.draw.w * tileSize;
         const vec2 uvShift = screenSlope * (worldDisp / max(2.0 * viewZ * vec2(cb.cam[0].w, cb.cam[1].w), vec2(0.1)));
-        const ivec2 pxShift = clamp(ivec2(round(uvShift * vec2(cb.texSize.xy))), ivec2(-6), ivec2(6));
+        const ivec2 pxShift = clamp(ivec2(round(uvShift * vec2(cb.viewport.zw))), ivec2(-6), ivec2(6));
         if (pxShift.x != 0 || pxShift.y != 0) {
             const ivec2 boxMin = cb.viewport.xy;
             const ivec2 boxMax = cb.viewport.xy + cb.viewport.zw - ivec2(1);

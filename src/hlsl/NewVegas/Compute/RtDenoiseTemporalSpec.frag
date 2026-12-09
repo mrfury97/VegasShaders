@@ -132,7 +132,7 @@ vec3 PointAt(vec2 at, out float z) {
     const vec2 q = at / pc.rect.xy;
     return (pc.forward.xyz + pc.right.xyz * (2.0 * q.x - 1.0) - pc.up.xyz * (2.0 * q.y - 1.0)) * z;
 }
-vec3 NormalAt(vec2 at) { return normalize(textureLod(sampler2D(t_normals, SMP), at, 0.0).xyz * 2.0 - 1.0); }
+vec3 NormalAt(vec2 at) { return safeNormalize3(textureLod(sampler2D(t_normals, SMP), at, 0.0).xyz * 2.0 - 1.0); }
 // (pt-mirrors) the surface's curvature (1 / radius) here: how fast its normal turns per unit of surface, from the neighbours of the same
 // surface (depth within 5 %), both screen axes. 0 on a flat mirror; a sphere of radius R gives 1 / R. (Its sign is not known: a concave
 // mirror is taken as convex; its virtual history then fails the hit test and the surface's is used, as before.)
@@ -164,10 +164,11 @@ void main() {
     // misses at its edges, and only the pixels whose ray was the specular lobe's know one)
     const bool mirrorOn = pc.spec.z > 0.5, mirror = mirrorOn && noisy.a < 0.0;   // (pt-mirrors) PTDenoiseMirrorSurface
     const float known = mirrorOn ? 0.9 : 0.0;   // (pt-mirrors: a marked pixel's -0.5 = its hit not known this frame)
+    const vec2 lo = 0.5 * pc.params.zw, hi = max(pc.rect.xy - 0.5 * pc.params.zw, lo);
     float hit = 1.0e9;
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++) {
-            const float hq = abs(textureLod(sampler2D(t_noisy, SMP), uv + vec2(x, y) * pc.params.zw, 0.0).a);   // (pt-mirrors: < 0 marked)
+            const float hq = abs(textureLod(sampler2D(t_noisy, SMP), clamp(uv + vec2(x, y) * pc.params.zw, lo, hi), 0.0).a);   // (pt-mirrors: < 0 marked)
             if (hq > known) hit = min(hit, hq);
         }
     if (hit > 1.0e8) hit = 0.0;
@@ -212,18 +213,22 @@ void main() {
         float virtualPx = 1.0e9;   // (pt-mirrors) how far the virtual point moved on screen since last frame (pixels)
         if (pc.spec.y > 0.5 && hit > 0.0 && !isVm) {
             const float d = length(point);
-            // (pt-mirrors) a marked curved mirror's virtual point lies hit / (1 + 2 hit k) behind it (a flat one's: the whole hit)
-            const float behind = mirror ? hit / max(1.0 + 2.0 * hit * Curvature(uv, point, viewZ), 1.0) : hit;
-            const vec4 clip = pc.prevViewProj * vec4(point / d * (d + behind) + pc.move.xyz, 1.0);
-            if (clip.w > 0.0) {
-                const vec2 prevUv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-                virtualPx = length((prevUv - s) / pc.params.zw);
-                // last frame's surface under the virtual point: its depth is not known before the lookup; this frame's +- 15 %
-                if (all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0))))
-                    hv = Gather(prevUv, viewZ, 0.15 * viewZ + 4.0, rough, hit, true, mirrorKind);
+            if (d > 1.0e-4) {
+                // (pt-mirrors) a marked curved mirror's virtual point lies hit / (1 + 2 hit k) behind it (a flat one's: the whole hit)
+                const float behind = mirror ? hit / max(1.0 + 2.0 * hit * Curvature(uv, point, viewZ), 1.0) : hit;
+                const vec4 clip = pc.prevViewProj * vec4(point / d * (d + behind) + pc.move.xyz, 1.0);
+                if (clip.w > 0.0) {
+                    const vec2 prevUv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+                    virtualPx = length((prevUv - s) / pc.params.zw);
+                    // last frame's surface under the virtual point: its depth is not known before the lookup; this frame's +- 15 %
+                    if (all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0))))
+                        hv = Gather(prevUv, viewZ, 0.15 * viewZ + 4.0, rough, hit, true, mirrorKind);
+                }
             }
         }
-        const float sOk = hs.weight > 0.25 ? 1.0 : 0.0, vOk = hv.weight > 0.25 ? 1.0 : 0.0;
+        const bool hsBad = any(isnan(hs.a)) || any(isinf(hs.a)) || any(isnan(hs.b)) || any(isinf(hs.b));
+        const bool hvBad = any(isnan(hv.a)) || any(isinf(hv.a)) || any(isnan(hv.b)) || any(isinf(hv.b));
+        const float sOk = !hsBad && hs.weight > 0.25 ? 1.0 : 0.0, vOk = !hvBad && hv.weight > 0.25 ? 1.0 : 0.0;
         const float vShare = vOk * (sOk > 0.0 ? 1.0 - smoothstep(0.1, 0.5, rough) : 1.0);
         c.z = vShare;
         if (sOk + vOk > 0.0) {
@@ -242,7 +247,7 @@ void main() {
                 vec3 m1 = vec3(0.0), m2 = vec3(0.0);
                 for (int dy = -1; dy <= 1; dy++)
                     for (int dx = -1; dx <= 1; dx++) {
-                        const vec3 v = textureLod(sampler2D(t_noisy, SMP), uv + vec2(dx, dy) * pc.params.zw, 0.0).rgb;
+                        const vec3 v = textureLod(sampler2D(t_noisy, SMP), clamp(uv + vec2(dx, dy) * pc.params.zw, lo, hi), 0.0).rgb;
                         m1 += v; m2 += v * v;
                     }
                 m1 /= 9.0; m2 /= 9.0;

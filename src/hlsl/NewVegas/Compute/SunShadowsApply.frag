@@ -229,7 +229,8 @@ float GetLightAmount(vec4 positionWS, vec3 normal) {
 void main() {
     vec2 ruv = toRectUV(uv);
     vec4 Shadow = sampleShadow(ruv);
-    Shadow = pow(Shadow, vec4(cb.screenSpaceData.w));
+    float sExp = max(cb.screenSpaceData.w, 0.0);
+    Shadow = sExp < 1.0e-4 ? vec4(1.0) : mix(vec4(0.0), pow(max(Shadow, vec4(1.0e-6)), vec4(sExp)), greaterThan(Shadow, vec4(0.0)));
     if (cb.shadowFade.y == 0.0) { o_color = Shadow; return; }
 
     // FORWARD_SHADOWS as compiled: the forward lookups running (TESR_ShadowForwardData.x 0) leave the cascades to the object shaders.

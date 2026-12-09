@@ -241,8 +241,8 @@ bool WeaponAt(vec2 uv) {
 // UNOFFICIAL 2026-11-20 the smooth normal (the vertex normal before the normal map): TESR_NormalsBuffer, which is t_smoothNormals while
 // t_normals holds the normal-mapped normals (film.z), else t_normals itself.
 vec3 SmoothViewNormal(vec2 uv) {
-    return cb.film.z > 0.5 ? normalize(textureLod(sampler2D(t_smoothNormals, POINT_S), uv, 0.0).xyz * 2.0 - 1.0) :
-        normalize(textureLod(sampler2D(t_normals, POINT_S), uv, 0.0).xyz * 2.0 - 1.0);
+    return cb.film.z > 0.5 ? safeNormalize3(textureLod(sampler2D(t_smoothNormals, POINT_S), uv, 0.0).xyz * 2.0 - 1.0) :
+        safeNormalize3(textureLod(sampler2D(t_normals, POINT_S), uv, 0.0).xyz * 2.0 - 1.0);
 }
 
 // UNOFFICIAL 2026-11-20 how much of the normal map's bump the reflection follows (film.z: the normal-mapped normals), 0-1.
@@ -291,12 +291,12 @@ float BumpKeep(vec2 uv) {
 // real detail (tile edges, dents, cobbles: 5 degrees and more) keeps bending the ray.
 const float BumpCodecFloor = 0.045, BumpCodecFull = 0.09;
 vec3 ViewNormal(vec2 uv) {
-    vec3 n = normalize(textureLod(sampler2D(t_normals, POINT_S), uv, 0.0).xyz * 2.0 - 1.0);
+    vec3 n = safeNormalize3(textureLod(sampler2D(t_normals, POINT_S), uv, 0.0).xyz * 2.0 - 1.0);
     if (cb.film.z > 0.5) {
         vec3 s = SmoothViewNormal(uv);
         vec3 bend = n - s;
         float keep = BumpKeep(uv) * smoothstep(BumpCodecFloor, BumpCodecFull, length(bend));
-        if (keep < 1.0) n = normalize(s + bend * keep);
+        if (keep < 1.0) n = safeNormalize(s + bend * keep, s);
     }
     return n;
 }
@@ -423,8 +423,8 @@ float FilmWetness(vec2 uv, out float roughness) {
             vec2 px = 2.0 * cb.reciprocalResolution.xy;
             for (int k = 0; k < 5; k++) {
                 vec2 q = uv + (k == 0 ? vec2(0.0) : k == 1 ? vec2(px.x, 0.0) : k == 2 ? vec2(-px.x, 0.0) : k == 3 ? vec2(0.0, px.y) : vec2(0.0, -px.y));
-                vec3 nb = normalize(textureLod(sampler2D(t_normals, POINT_S), q, 0.0).xyz * 2.0 - 1.0);
-                vec3 ns = normalize(textureLod(sampler2D(t_smoothNormals, POINT_S), q, 0.0).xyz * 2.0 - 1.0);
+                vec3 nb = safeNormalize3(textureLod(sampler2D(t_normals, POINT_S), q, 0.0).xyz * 2.0 - 1.0);
+                vec3 ns = safeNormalize3(textureLod(sampler2D(t_smoothNormals, POINT_S), q, 0.0).xyz * 2.0 - 1.0);
                 bend += 1.0 - dot(nb, ns);
             }
             bend *= 0.2;

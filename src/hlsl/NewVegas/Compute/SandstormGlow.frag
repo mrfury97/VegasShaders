@@ -12,7 +12,7 @@ layout(set = 1, binding = 0) uniform texture2D t_depth;      // TESR_DepthBuffer
 void main() {
     vec2 vpos = floor(gl_FragCoord.xy);
     vec2 uvc = (vpos + 0.5) * QuarterTexel - 0.5 * QuarterTexel + 1.5 * TESR_ReciprocalResolution.xy;   // pixel (1, 1) of the 4 x 4 block
-    float depth = readDepthLod(uvc);
+    float depth = readDepthLod(ClampRectUV(uvc * TESR_RenderScale.xy));
     float visibility = TESR_SandstormData.z;
     float dist = depth / farZ >= 0.9961 ? visibility * 6.0 : length(toWorld(uvc) * depth);   // as ViewDistance
     vec3 dir = normalize(toWorld(uvc));

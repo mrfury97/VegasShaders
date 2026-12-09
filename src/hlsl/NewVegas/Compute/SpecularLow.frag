@@ -50,7 +50,7 @@ void main() {
     }
     vec3 meanNormal = sum / weight;
     float agreement = saturate(length(meanNormal));              // 1: all the same; less where they disagree
-    vec3 N = normalize(viewToWorld(meanNormal));
+    vec3 N = safeNormalize3(viewToWorld(meanNormal));
 
     // Water has its own reflections.
     vec3 worldPos = cb.cameraPosition.xyz + eyeVector;
@@ -65,8 +65,8 @@ void main() {
     float alpha2 = saturate(alpha * alpha + cb.specularEffects.x * 2.0 * variance);
     float roughAA = sqrt(sqrt(alpha2));
 
-    vec3 L = normalize(cb.sunDirection.xyz);
-    vec3 Hv = normalize(L + V);
+    vec3 L = safeNormalize3(cb.sunDirection.xyz);
+    vec3 Hv = safeNormalize(L + V, N);
     float NdotL = saturate(dot(N, L));
     float NdotV = max(dot(N, V), 0.0001);
     float NdotH = saturate(dot(N, Hv));

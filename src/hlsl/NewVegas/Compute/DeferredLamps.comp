@@ -451,7 +451,7 @@ vec3 PBRFull(float metal, float r, vec3 baseColor, vec3 N, vec3 V, vec3 L, vec3 
     const float rawNdotL = shades(N, L);
     const float NdotL = max(rawNdotL, 0.00001);
     const float NdotV = max(shades(N, V), 0.00001);
-    const vec3 halfV = normalize(V + L);
+    const vec3 halfV = safeNormalize(V + L, N);
     const float NdotH = shades(N, halfV);
     const float LdotH = shades(L, halfV);
 #ifdef DL_FAST_PATH
@@ -562,7 +562,7 @@ vec3 SkinTransmittance(float d) {
 }
 
 vec3 SkinSheen(vec3 N, vec3 V, vec3 L, vec3 light) {
-    const vec3 H = normalize(V + L);
+    const vec3 H = safeNormalize(V + L, N);
     const float NdotL = clamp(dot(N, L), 1.0e-5, 1.0);
     const float NdotV = clamp(abs(dot(N, V)) + 1.0e-5, 0.0, 1.0);
     const float NdotH = clamp(dot(N, H), 0.0, 1.0);
@@ -597,7 +597,7 @@ void SkinLampBoth(vec3 albedo, vec3 N, vec3 Ngeo, vec3 Nsoft, vec3 V, vec3 L, ve
     // Dual-lobe GGX specular (FDSkinLampSpecular) + subtle velvet peach-fuzz sheen
     const float r0 = clamp(skinRough * kSkinLobe0, 0.04, 1.0);
     const float r1 = clamp(skinRough * kSkinLobe1, 0.04, 1.0);
-    const vec3 H = normalize(V + L);
+    const vec3 H = safeNormalize(V + L, N);
     const float NdotL = max(shades(N, L), 0.00001);
     const float NdotV = max(shades(N, V), 0.00001);
     const float NdotH = shades(N, H);
@@ -647,7 +647,7 @@ vec3 SkinSpecularSun(vec3 N, vec3 V, vec3 L, vec3 light, float skinRough, float 
     L = SkinSunSpecularDir(N, V, L);
     const float n0 = SkinSunNormalization(r0);
     const float n1 = SkinSunNormalization(r1);
-    const vec3 H = normalize(V + L);
+    const vec3 H = safeNormalize(V + L, N);
     const float NdotL = max(shades(N, L), 0.00001);
     const float NdotV = max(shades(N, V), 0.00001);
     const float NdotH = shades(N, H);
@@ -1415,9 +1415,9 @@ void main() {
             if (filmWetActive) {
                 vec3 along = V - filmN * dot(V, filmN);
                 along *= inversesqrt(max(dot(along, along), 1.0e-8));
-                vec3 Hfilm = normalize(L + V);
+                vec3 Hfilm = safeNormalize(L + V, filmN);
                 float VdotHfilm = saturate(dot(V, Hfilm));
-                Hfilm = normalize(Hfilm - along * (dot(Hfilm, along) * (1.0 - filmStretch)));
+                Hfilm = safeNormalize(Hfilm - along * (dot(Hfilm, along) * (1.0 - filmStretch)), filmN);
                 float r2film = max(filmRough * filmRough, 0.002);
                 float powerFilm = 2.0 / (r2film * r2film) - 2.0;
                 float specFilm = pow(saturate(dot(filmN, Hfilm)), powerFilm) * ((powerFilm + 8.0) * 0.0397887);
@@ -1467,9 +1467,9 @@ void main() {
             if (filmWetActive) {
                 vec3 along = V - filmN * dot(V, filmN);
                 along *= inversesqrt(max(dot(along, along), 1.0e-8));
-                vec3 Hfilm = normalize(L + V);
+                vec3 Hfilm = safeNormalize(L + V, filmN);
                 float VdotHfilm = saturate(dot(V, Hfilm));
-                Hfilm = normalize(Hfilm - along * (dot(Hfilm, along) * (1.0 - filmStretch)));
+                Hfilm = safeNormalize(Hfilm - along * (dot(Hfilm, along) * (1.0 - filmStretch)), filmN);
                 float r2film = max(filmRough * filmRough, 0.002);
                 float powerFilm = 2.0 / (r2film * r2film) - 2.0;
                 float specFilm = pow(saturate(dot(filmN, Hfilm)), powerFilm) * ((powerFilm + 8.0) * 0.0397887);

@@ -186,7 +186,7 @@ float3 SkinSpecular(float3 N, float3 V, float3 L, float3 light, bool sun) {
         n0 = SkinSunNormalization(r0);
         n1 = SkinSunNormalization(r1);
     }
-    const float3 H = normalize(V + L);
+    const float3 H = safeNormalize(V + L, N);
     const float NdotL = max(shades(N, L), 0.00001f);
     const float NdotV = max(shades(N, V), 0.00001f);
     const float NdotH = shades(N, H);

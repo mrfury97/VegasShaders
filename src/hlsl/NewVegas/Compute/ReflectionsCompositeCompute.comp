@@ -181,7 +181,7 @@ vec3 FlashlightHighlight(vec3 P, vec3 N, float roughness, vec3 F0) {
     const float falloff = cb.flashLook.x > 0.0 ? window * window / (1.0 + cb.flashLook.x * q) : window;
     const float NdotL = dot(N, L), NdotV = dot(N, V);
     if (NdotL <= 0.0 || NdotV <= 0.0) return vec3(0.0);
-    const vec3 H = normalize(L + V);
+    const vec3 H = safeNormalize(L + V, N);
     const float NdotH = saturate(dot(N, H)), VdotH = saturate(dot(V, H));
     const float a = max(roughness * roughness, 0.002), a2 = a * a;
     const float dd = NdotH * NdotH * (a2 - 1.0) + 1.0;
