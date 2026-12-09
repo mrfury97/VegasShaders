@@ -619,23 +619,23 @@ FogStrength = 1.0    # UNOFFICIAL (2026-11-12) [0.0-4.0], live. Scales the scope
 AngleBias = 1.6                         # Value to increase the contribution of closer samples for more detail in creases.
 BlurDropThreshold = 8.0                 # Distance cutoff for areas that shouldn't be blurred together (edge aware denoise).
 BlurRadiusMultiplier = 2.0              # Blur radius to denoise AO.
-ClampStrength = 0.25                    # Lower limit to AO darkness (0 for pure black and 1 for pure white).
+ClampStrength = 0.25 # [0.0-1.0] Lower limit to AO darkness (0 for pure black and 1 for pure white).
 Enabled = true                          # Enable Ambient occlusion in exteriors.
 LumThreshold = 0.7                      # Treshold to reduce AO strength on bright surfaces.
-Range = 30.0                            # Distance for sampling. Larger values create a softer AO, smaller creates sharper details.
+Range = 30.0 # [1.0-150.0] Distance for sampling. Larger values create a softer AO, smaller creates sharper details.
 Samples = 5                             # Not used (currently hardcoded).
-StrengthMultiplier = 1.0                # Global AO strength/darkness multiplier.
+StrengthMultiplier = 1.0 # [0.0-5.0] Global AO strength/darkness multiplier.
 
 [_Shaders.AmbientOcclusion.Interiors]
 AngleBias = 0.0                         # Value to increase the contribution of closer samples for more detail in creases.
 BlurDropThreshold = 8.0                 # Distance cutoff for areas that shouldn't be blurred together (edge aware denoise).
 BlurRadiusMultiplier = 2.0              # Blur radius to denoise AO.
-ClampStrength = 0.2                     # Lower limit to AO darkness (0 for pure black and 1 for pure white).
+ClampStrength = 0.2 # [0.0-1.0] Lower limit to AO darkness (0 for pure black and 1 for pure white).
 Enabled = true                          # Enable Ambient occlusion in exteriors.
 LumThreshold = 0.5                      # Treshold to reduce AO strength on bright surfaces.
-Range = 30.0                            # Distance for sampling. Larger values create a softer AO, smaller creates sharper details.
+Range = 30.0 # [1.0-150.0] Distance for sampling. Larger values create a softer AO, smaller creates sharper details.
 Samples = 5                             # Not used (currently hardcoded).
-StrengthMultiplier = 1.0                # Global AO strength/darkness multiplier.
+StrengthMultiplier = 1.0 # [0.0-5.0] Global AO strength/darkness multiplier.
 
 [_Shaders.AmbientOcclusion.GTAO]
 Enabled = false                      # UNOFFICIAL (2026-10-16): ground-truth ambient occlusion (GTAO, Jimenez et al. 2016) instead of the old SSAO: open flat ground is no longer greyed, corners and creases darken by how closed they really are, no halo round things in front. Uses the same Range, strength and fade settings. Applies immediately
@@ -643,7 +643,7 @@ MaxRadius = 64.0                     # [4-256] Largest search radius on screen, 
 
 [_Shaders.AmbientOcclusion.Skylighting]
 Enabled = false                        # UNOFFICIAL (2026-10-17, new): outdoors, the sky's light is taken away where something above blocks the sky: under roofs, porches, bridges, overhangs and at the foot of cliffs. Uses a top-down map of the world round you and needs the ambient occlusion or (UNOFFICIAL 2026-10-20) AmbientLight on. Version 2 takes away only the sky's share of the light, so sunlit spots keep their sunlight.
-Version = 2                            # UNOFFICIAL 2026-10-17: 2 = the sky's share only, its own clean and rarely redrawn map, quarter resolution (about 0.1-0.2 ms); 1 = the first version (darkens through the ambient occlusion, whole pixel, map redrawn every 4th frame).
+Version = 2 # [1-2] UNOFFICIAL 2026-10-17: 2 = the sky's share only, its own clean and rarely redrawn map, quarter resolution (about 0.1-0.2 ms); 1 = the first version (darkens through the ambient occlusion, whole pixel, map redrawn every 4th frame).
 Strength = 1.0                         # [0.0-1.0] How much of the blocked sky light is taken away.
 Distance = 800.0                       # [64-4000] How far (game units) to look for something above. Larger: big overhangs and cliffs count from further away; smaller: only close cover. (Version 1 was tuned at 600.)
 ShareApply = true                      # Version 2: take away only the sky's share of the light (false: the whole pixel, as a comparison).
@@ -802,13 +802,13 @@ Enabled = true                      # UNOFFICIAL: ambient occlusion and bounce l
 [_Shaders.Bloom]
 
 [_Shaders.Bloom.Main]
-Blending = 0.04                         # Blending between the base and bloom. Low values are preferable. Works for the mod and vanilla.
-Strength = 1.0                          # Scales the bloom. Works for the mod and vanilla.
-Passes = 8                              # Passes to apply, 2-8.
-PassBlending = 0.0                      # 0: Use additive blending, 0-1: Linear blending coefficient.
-Spread = 0.0                            # UNOFFICIAL: 0 = as before. Higher = bigger, wider glows (each wider blur level counts 1 + Spread times as much as the one before; try 0.3-1); below 0 = tighter. Only with PassBlending 0.
-GlowBoost = 0.0                         # UNOFFICIAL: 0 = as before. Extra glow from bright lights (neon signs, lamps, fire): they count up to 1 + GlowBoost times as much as the rest of the image (try 2-6).
-GlowLightLevel = 1.5                    # UNOFFICIAL, all times of day: what gets GlowBoost: brighter than this many times a white surface lit by the scene's own light (sky and sun or moon outdoors, the cell's light indoors). Lower = more things glow (1-3).
+Blending = 0.04 # [0.0-1.0] Blending between the base and bloom. Low values are preferable. Works for the mod and vanilla.
+Strength = 1.0 # [0.0-5.0] Scales the bloom. Works for the mod and vanilla.
+Passes = 8 # [2-8] Passes to apply.
+PassBlending = 0.0 # [0.0-1.0] 0: Use additive blending, 0-1: Linear blending coefficient.
+Spread = 0.0 # [-0.5-2.0] UNOFFICIAL: 0 = as before. Higher = bigger, wider glows (each wider blur level counts 1 + Spread times as much as the one before; try 0.3-1); below 0 = tighter. Only with PassBlending 0.
+GlowBoost = 0.0 # [0.0-10.0] UNOFFICIAL: 0 = as before. Extra glow from bright lights (neon signs, lamps, fire): they count up to 1 + GlowBoost times as much as the rest of the image (try 2-6).
+GlowLightLevel = 1.5 # [1.0-3.0] UNOFFICIAL, all times of day: what gets GlowBoost: brighter than this many times a white surface lit by the scene's own light (sky and sun or moon outdoors, the cell's light indoors). Lower = more things glow (1-3).
 LinearLight = false                     # UNOFFICIAL, all times of day: blurs the light the way it really adds up (as a camera lens spreads it): bright lights on a dark background keep much more of their glow, the rest glows a little less. Off = as before.
 AntiFlicker = false                     # UNOFFICIAL, all times of day: steadier glow where tiny bright highlights flicker in and out (small glints count less). Off = as before.
 
@@ -832,12 +832,12 @@ GlowBoost = 0.0                         # UNOFFICIAL: 0 = as before. Extra glow 
 Enabled = true                          # Replace the vanilla bloom. Requires tonemapping shader to be applied. Also impacts Dirt Lens and Rain shaders
 
 [_Shaders.BloomLegacy.Exteriors]
-BloomIntensity = 1.4
-BloomSaturation = 1.2
+BloomIntensity = 1.4 # [0.0-5.0] Linear strength of the bloom glow.
+BloomSaturation = 1.2 # [0.0-3.0] Color saturation of the bloom glow.
 Luminance = 0.06
 MiddleGray = 0.18
-OriginalIntensity = 1.0
-OriginalSaturation = 1.0
+OriginalIntensity = 1.0 # [0.0-2.0] Brightness multiplier for the unbloomed base image.
+OriginalSaturation = 1.0 # [0.0-2.0] Color saturation multiplier for the base image.
 WhiteCutOff = 0.8
 
 [_Shaders.BloomLegacy.Interiors]
@@ -853,13 +853,13 @@ WhiteCutOff = 0.8
 Enabled = false                         # Increases the blurriness and light bleed caused by bright lights.
 
 [_Shaders.Cinema.Main]
-AspectRatio = 2.35                      # Letterbox/black bars effect. Use the value of Width/Height of the visible window (1 to disable).
-ChromaticAberration = 1.0               # Lens distortion effect that separates the red/green and blue channels slightly as a real lens would.
-FilmGrainAmount = 0.3                   # Animated cinema grain at 24fps like film.
-Mode = 3                                # Chose when the letterbox effect is activated 0: always, 1: not during dialog, 2: only during dialog.
-OverlayStrength = 0.1                   # Overlays the screen image onto itself to increase color intensity and contrast.
-VignetteDarkness = 1.2                  # Darkening of the edges of the screen.
-VignetteRadius = 0.6                    # Distance to the center for the start of the Vignette effect.
+AspectRatio = 2.35 # [1.0-4.0] Letterbox/black bars effect. Use the value of Width/Height of the visible window (1 to disable).
+ChromaticAberration = 1.0 # [0.0-10.0] Lens distortion effect that separates the red/green and blue channels slightly as a real lens would.
+FilmGrainAmount = 0.3 # [0.0-5.0] Animated cinema grain at 24fps like film.
+Mode = 3 # Chose when the letterbox effect is activated 0: always, 1: not during dialog, 2: only during dialog, 3: persuasion only, 4: dialog or persuasion.
+OverlayStrength = 0.1 # [0.0-1.0] Overlays the screen image onto itself to increase color intensity and contrast.
+VignetteDarkness = 1.2 # [0.0-3.0] Darkening of the edges of the screen.
+VignetteRadius = 0.6 # Distance from the outer edge for the start of the Vignette effect (start radius = 1 - value; raising moves it nearer the center).
 LetterBoxDepth = 0.0                    # Depth of the letter box bars
 
 [_Shaders.Cinema.Status]
@@ -867,21 +867,21 @@ Enabled = true                           # A collection of tweaks to give a more
 
 [_Shaders.Coloring.Default]
 BaseGamma = 1.6
-Bleach = 0.1
+Bleach = 0.1 # [0.0-1.0] Bleach-bypass luminance blend strength.
 BleachLuma = 0.2
 ColorCurve = 1.2
 ColorCurveB = 1.0
 ColorCurveG = 1.0
 ColorCurveR = 0.9
-Contrast = 0.8
+Contrast = 0.8 # [0.0-2.0] Linear contrast multiplier from black.
 EffectGamma = 0.9
 EffectGammaB = 1.0
 EffectGammaG = 1.0
 EffectGammaR = 1.0
-Fade = 0.0
+Fade = 0.0 # [0.0-1.0] Green/blue channel cross-fade amount.
 Linearization = 1.1
-Saturation = -0.1
-Strength = 0.5
+Saturation = -0.1 # [-1.0-1.0] Saturation adjustment (negative boosts saturation, positive desaturates).
+Strength = 0.5 # [0.0-1.0] Overall effect blend weight.
 
 [_Shaders.Coloring.Status]
 Enabled = false                        #
@@ -890,7 +890,7 @@ Enabled = false                        #
 DayLUT          = 'neutral_lut.png'    # Filename of the day LUT in Data/Textures/VegasShaders/LUTs/: a .cube file, or a PNG/DDS/BMP horizontal strip N*N wide and N high (256x16, 1024x32, 1089x33, 4096x64...). Other image shapes are ignored and logged.
 NightLUT        = 'neutral_lut.png'    # Filename of the night LUT.
 InteriorLUT     = 'neutral_lut.png'    # Filename of the interior LUT.
-Strength        = 1.0                  # Overall LUT blend strength (0.0 = no effect, 1.0 = full).
+Strength        = 1.0 # [0.0-1.0] Overall LUT blend strength (0.0 = no effect, 1.0 = full).
 PreTonemapping  = false                # Apply LUT before game tonemapping (HDR input). Requires HDR LUTs or HDRCompat mode.
 HDRCompat       = true                 # Normalize HDR input to LUT range using max-channel scale. Disable if using a converted float16 DDS HDR LUT.
 
@@ -906,11 +906,11 @@ Enabled = false                        # Displays debug information: depth, norm
 [_Shaders.DepthOfField.Bokeh]
 Bokeh = false                          # UNOFFICIAL (2026-10-26), needs the DXVK fork (the fork's d3d9.dll); does nothing on native D3D9 or stock DXVK. With the autofocus depth of field on (Enabled in a view), bright out-of-focus lights become real bokeh: each highlight is scattered by a compute pass as a disc or polygon of light with a hard edge, as a camera lens draws it, instead of the soft smudge the blur gives. Near and far fields follow the same focus and autofocus; a far light is hidden by an in-focus object in front of it. Off = exactly the old depth of field.
 BokehShape = 6                         # UNOFFICIAL, with Bokeh: the aperture's shape: 0 = disc, 5 to 8 = a polygon with that many sides (6 = hexagon).
-BokehThreshold = 0.75                  # UNOFFICIAL, with Bokeh: brightness (0-1, of the displayed colour) above which a highlight that stands out of its surroundings becomes a bokeh sprite.
-BokehIntensity = 1.0                   # UNOFFICIAL, with Bokeh: brightness of the bokeh sprites.
-BokehSize = 12.0                       # UNOFFICIAL, with Bokeh: radius in pixels (at 1080p, scaled with the screen height) of a fully out-of-focus light's bokeh.
+BokehThreshold = 0.75 # [0.0-1.0] UNOFFICIAL, with Bokeh: brightness (0-1, of the displayed colour) above which a highlight that stands out of its surroundings becomes a bokeh sprite.
+BokehIntensity = 1.0 # [0.0-10.0] UNOFFICIAL, with Bokeh: brightness of the bokeh sprites.
+BokehSize = 12.0 # [1.0-64.0] UNOFFICIAL, with Bokeh: radius in pixels (at 1080p, scaled with the screen height) of a fully out-of-focus light's bokeh.
 BokehRotation = 0.0                    # UNOFFICIAL, with Bokeh: rotation of the polygon shape, in degrees.
-BokehMaxSprites = 4096                 # UNOFFICIAL, with Bokeh: most highlights scattered per frame (256-16384); the cost grows with the number of lights in view and their size.
+BokehMaxSprites = 4096 # [256-16384] UNOFFICIAL, with Bokeh: most highlights scattered per frame; the cost grows with the number of lights in view and their size.
 
 [_Shaders.DepthOfField.Modern]
 AdsApertureScale = 0.75                # [0.35-2.0] Aperture f-stop multiplier while aiming down sights (<1 = shallower cinematic focus on your target; 1 = unchanged).
@@ -956,7 +956,7 @@ TemporalStability = 0.82               # [0.0-0.95] Motion-reprojected temporal 
 WeaponBlur = 0.0                       # [0.0-1.0] Hip-fire first-person weapon near-field blur (0 = weapon always razor-sharp while hip-firing; >0 softens close receiver when looking far).
 
 [_Shaders.DepthOfField.FirstPersonView]
-BaseBlurRadius = 1.0                   # Strength of the blurriness caused by depth of Field.
+BaseBlurRadius = 1.0 # [0.0-10.0] Tap blur radius for bokeh passes and distant blur in first person.
 BlurFallOff = 1.5                      # Hyperfocal distance (x1000). Before this distance, near and far field are blurred. After, only the near field is.
 DiameterRange = 0.8                    # Bokeh treshold. Areas with brightness above this value will bloom in a bokeh like effect.
 DistantBlur = true                     # Activate a constant blurriness in the far distance to hide LOD.
@@ -966,14 +966,14 @@ DistantBlurStartRange = 30000          # Start of the area blurred in the distan
 Enabled = false                        # Wether to activate the DOF effect in first person.
 Mode = 0                               # Chose when the DOF is activated: 0: always, 1: not during dialog, 2: only in dialog.
 NearBlurCutOff = 100                   # Close up range that doesn't get blurred to avoid blurry gun/player character.
-Radius = 1.5                           # Radius for the bokeh blur.
+Radius = 1.5 # [0.0-10.0] Tap blur radius for the plain blur pass in first person.
 
 [_Shaders.DepthOfField.Status]
 Enabled = true                         # Depth of Field blurriness with animated autofocus. Simulates a real camera autofocus with a focus on playability.
 JitterFix = true                       # UNOFFICIAL (2026-11-01), BUG FIX, applies immediately: with TAA, FSR or DLSS at native size the blur read the depth a fraction of a pixel off the picture (the depth keeps the frame's jitter), so blocks flickered along roofs and the skyline. On: the depth is read where the picture is. Off: as before.
 
 [_Shaders.DepthOfField.ThirdPersonView]
-BaseBlurRadius = 2.0                   # Strength of the blurriness caused by depth of Field.
+BaseBlurRadius = 2.0 # [0.0-10.0] Tap blur radius for bokeh passes and distant blur in third person.
 BlurFallOff = 1.5                      # Hyperfocal distance (x1000). Before this distance, near and far field are blurred. After, only the near field is.
 DiameterRange = 0.8                    # Bokeh treshold. Areas with brightness above this value will bloom in a bokeh like effect.
 DistantBlur = true                     # Activate a constant blurriness in the far distance to hide LOD.
@@ -983,10 +983,10 @@ DistantBlurStartRange = 30000          # Start of the area blurred in the distan
 Enabled = false                        # Wether to activate the DOF effect in third person.
 Mode = 0                               # Chose when the DOF is activated: 0: always, 1: not during dialog, 2: only in dialog.
 NearBlurCutOff = 200                   # Close up range that doesn't get blurred to avoid blurry gun/player character.
-Radius = 1.5                           # Radius for the bokeh blur.
+Radius = 1.5 # [0.0-10.0] Tap blur radius for the plain blur pass in third person.
 
 [_Shaders.DepthOfField.VanityView]
-BaseBlurRadius = 2.0                   # Strength of the blurriness caused by depth of Field.
+BaseBlurRadius = 2.0 # [0.0-10.0] Tap blur radius for bokeh passes and distant blur in vanity camera.
 BlurFallOff = 1.5                      # Hyperfocal distance (x1000). Before this distance, near and far field are blurred. After, only the near field is.
 DiameterRange = 0.8                    # Bokeh treshold. Areas with brightness above this value will bloom in a bokeh like effect.
 DistantBlur = true                     # Activate a constant blurriness in the far distance to hide LOD.
@@ -996,7 +996,7 @@ DistantBlurStartRange = 30000          # Start of the area blurred in the distan
 Enabled = false                        # Wether to activate the DOF effect in vanity camera (free rotation camera).
 Mode = 0                               # Chose when the DOF is activated: 0: always, 1: not during dialog, 2: only in dialog.
 NearBlurCutOff = 0                     # Close up range that doesn't get blurred to avoid blurry gun/player character.
-Radius = 1.5                           # Radius for the bokeh blur.
+Radius = 1.5 # [0.0-10.0] Tap blur radius for the plain blur pass in vanity camera.
 [_Shaders.Exposure.Main]
 Mode = 0                               # UNOFFICIAL, live: 0 = the classic exposure (the settings above). 1 = eye adaptation (after Polyphony Digital's SIGGRAPH 2025 paper for Gran Turismo 7): two-stage auto-exposure (fast pupil and slow receptor adaptation, light faster than dark, limited so sunny days stay mildly glaring and nights stay dark) that meters the light reaching the eye from the whole field of view outdoors (sky dome, sky openness and sun shadow, not only the screen), plus auto white balance. Calibrate the Tonemapping Exposure once in full midday sun: its limits follow it. Uses the D3D9 pass (AvgLumaCompute and Histogram stand aside); the Adapt values below set it, MinBrightness / MaxBrightness / the adapt speeds do not.
 AdaptExposure = 1.0                 # [0.0-1.0] UNOFFICIAL, with Mode 1 (eye adaptation): strength of the eye adaptation's auto-exposure by day. 1 = full, 0 = off (the white balance can stay on).
@@ -1005,8 +1005,8 @@ AdaptWeatherLight = 1.0                 # [0.0-1.0] UNOFFICIAL, with Mode 1 (eye
 Histogram = false                      # UNOFFICIAL (2026-10-26), CHANGES THE IMAGE, needs the DXVK fork (does nothing on native D3D9 or stock DXVK): the auto exposure measures the screen with a brightness histogram and leaves out the darkest and the brightest pixels (below), so a sun disc, a lamp or a bright doorway no longer pulls the whole picture darker, and black corners no longer brighten it. Same units as before (MinBrightness / MaxBrightness keep their meaning). Applies immediately.
 HistogramLowPercent = 10               # UNOFFICIAL [0-90] With Histogram: the share of the darkest pixels left out of the exposure's average, in percent.
 HistogramHighPercent = 5               # UNOFFICIAL [0-90] With Histogram: the share of the brightest pixels left out of the exposure's average, in percent.
-DarkAdaptSpeed = 0.2                  # Speed for the exposure to adjust when the screen gets darker, in brightness units per second. UNOFFICIAL: 0.2 since P50, so it adjusts over a second or two; the old default 50 followed every blinking sign within a few frames and made the screen flicker (the Strip). A saved 50 is moved to 0.2 once.
-LightAdaptSpeed = 0.2                  # Speed for the exposure to adjust when the screen gets brighter, in brightness units per second. UNOFFICIAL: 0.2 since P50 (was 50, which flickered); see DarkAdaptSpeed.
+DarkAdaptSpeed = 0.2 # [0.01-5.0] Speed for the exposure to adjust when the screen gets darker, in brightness units per second. UNOFFICIAL: 0.2 since P50, so it adjusts over a second or two; the old default 50 followed every blinking sign within a few frames and made the screen flicker (the Strip). A saved 50 is moved to 0.2 once.
+LightAdaptSpeed = 0.2 # [0.01-5.0] Speed for the exposure to adjust when the screen gets brighter, in brightness units per second. UNOFFICIAL: 0.2 since P50 (was 50, which flickered); see DarkAdaptSpeed.
 MaxBrightness = 0.5                    # Brightness treshold above which the screen will be darkened.
 MinBrightness = 0.2                    # Brightness treshold below which the screen will be brightened.
 
@@ -1142,7 +1142,7 @@ PositionLagSeconds = 0.08              # [0.0-2.0] How tightly the bend follows 
 Debug = false                          # Tints the grass the bend reaches red and logs the bend strength every two seconds (NewVegasReloaded.log), to check the bend follows you.
 
 [_Shaders.Grass.LOD]
-Enabled = true                         # Grass fades by how big it looks, not only how far it is (after Community Shaders' Grass Optimizations): small pieces go sooner, big clumps last longer, and grass too small to see is skipped before it is shaded. Works under the game's own grass fade distance.
+Enabled = true  # Grass fades by how big it looks, not only how far it is (after Community Shaders' Grass Optimizations): small pieces go sooner, big clumps last longer, and grass too small to see is skipped before it is shaded. Works under the game's own grass fade distance (note: turning it on with high MinPixels culls tufts closer than fGrassStartFadeDistance).
 MinPixels = 8.0                        # [0-200] Grass shorter than this on screen, in pixels (at your resolution), is gone. Raise for more speed, lower to keep small grass longer. 0 turns the size fade off but keeps the detail bias.
 FadePixels = 6.0                       # [0.5-200] It fades in over this many pixels above MinPixels, so nothing pops.
 DetailVertices = 300.0                 # [1-65535] A grass mesh with this many vertices or more counts as fully detailed (rocks, flowers, dense clumps).
@@ -1191,13 +1191,13 @@ Log = 0                                # (2026-10-20) DIAGNOSTIC: 1 = a log line
 SkipEmpty = false                     # UNOFFICIAL (2026-10-16), DROPPED (off): skip the god rays' blurs when the light mask is empty. Measured in game: the mask is never empty in daylight, so it only added a 0.07 ms check. Applies immediately
 SkipIdle = true                       # PLAYTEST ON (2026-10-18; release default off): UNOFFICIAL, MAY CHANGE THE IMAGE: draw no god rays at all while the sun is high (20+ degrees up) and well outside the view (12+ degrees beyond the frame) and the sky is too dim to cast rays. Then the rays are exactly nothing and the picture is the one without them; every 4th frame a cheap check (sky mask + a 1-pixel occlusion query, ~0.15 ms, answered a frame later without waiting) tells whether the sky is still dim. Measured at game hours 8-16: the god rays cost ~0.45 ms, with this on ~0.04 ms on frames where the sun is not in view; nothing changes when the sun is in view (the full effect runs on that very frame). Not exact in one case: the sky turning bright within a few frames without the sun (a lightning flash): the rays then start up to ~8 frames late. Also makes the god rays pass return its input exactly where the rays are 0 (the old pass darkens most texels by one fp16 step, ~0.05 %). Needs occlusion queries, otherwise does nothing. Applies immediately
 ProbeLog = 0                          # UNOFFICIAL DIAGNOSTIC (development builds only, release builds ignore it): leave 0. 1 = every 8th frame the largest sky-mask and light-mask values are read back (a GPU stall) and logged as GODRAYS PROBE.
-DayMultiplier = 1.0                   # Strength of godrays during the day.
+DayMultiplier = 1.0 # [0.0-4.0] Strength of godrays during the day.
 LightShaftPasses = 8                  # Not used.
 Luminance = 0.8                       # Treshold for minimum luminosity of areas casting rays. Lower means more of the sky will cast rays.
-NightMultiplier = 0.5                 # Strength of godrays during the night.
+NightMultiplier = 0.5 # [0.0-4.0] Strength of godrays during dusk/dawn transition (godrays do not render once full night begins).
 RayDensity = 1.0                      # Curve for reduction of the intensity of godrays near the sunglare.
-RayIntensity = 1.0                    # Multiplier for the intensity of the bright areas being blurred to create the rays.
-RayLength = 1.0                       # Multiplier for the length of rays.
+RayIntensity = 1.0 # [0.0-4.0] Multiplier for the intensity of the bright areas being blurred to create the rays.
+RayLength = 1.0 # [0.0-3.0] Multiplier for the length of rays.
 RayVisibility = 50.0                  # Exponent for the godrays contrast.
 SunGlareEnabled = true                # Strength of the effect will be scaled with the weather sunglare setting.
 TimeEnabled = false                    # Strength of the effect will be strongest around sunset/sunrise and not at all during noon.
@@ -1207,7 +1207,7 @@ SunsetGlareFix = true                 # UNOFFICIAL (2026-10-29), CHANGES THE IMA
 RayR = 1.0                            # Red channel for custom coloring of the godrays. Use Saturate setting to tweak the global influence.
 RayG = 1.0                            # Green channel for custom coloring of the godrays. Use Saturate setting to tweak the global influence.
 RayB = 1.0                            # Blue channel for custom coloring of the godrays. Use Saturate setting to tweak the global influence.
-Saturate = 0.0                        # Influence of the coloring setting. 0: use the sky/sun color 1: use only the specified color.
+Saturate = 0.0 # [0.0-1.0] Influence of the coloring setting. 0: use the sky/sun color 1: use only the specified color.
 
 
 [_Shaders.GodRays.Status]
@@ -1243,10 +1243,10 @@ TonemappingMode = 10                  # Tonemapping Algorithm -  0:None (vanilla
 Exposure = 2.5                        # Scales the engine lighting strength/brightness range before tonemap, useful for HDR rendering UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 1.5.
 Gamma = 2.2                           # Gamma modifier to be applied after tonemapping, delinearises output. If placed at 1.0, outputs at linear space for HDR (UI unaffected)
 Linearization = 2.2                   # Converts image to corrected linear space before tonemapping. 1.0 is non-linear, if so place Gamma at 1.0 as well
-SkyMultiplier = 0.6                   # Scales the brightness of the sky/sun textures. Requires Sky shader enabled UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 1.0.
+SkyMultiplier = 0.6 # [0.0-3.0] Scales the brightness of the sky/sun textures. Requires Sky shader enabled UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 1.0.
 WeatherModifier = 1.0                 # Influence of the vanilla weather modifiers (brightness, contrast, saturation)
 WeatherContrast = 0.0                 # Influence of the vanilla contrast setting, applies post-tonemap. Scales atop WeatherModifier, can cause black crush
-Saturation = 1.0                      # Saturation of the image before tonemapping
+Saturation = 1.0 # [0.0-2.0] Vanilla weather cinematic saturation/contrast/brightness scale applied before tonemapping.
 ToneMappingColor = 1.0                # Changes the strength of the vanilla tint influence (not fades)
 TonemapContrast = 1.0                 # Contrast setting for Lottes, Uchimura. UNOFFICIAL (2026-11-13) also AgX (mode 9): contrast round mid grey before its curve; 1 = AgX as it was, 1.15-1.3 = punchier, bright things reach white sooner (no hard cut)
 TonemapBrightness = 1.0               # Brightness setting for Lottes, Uncharted, Uchimura
@@ -1307,7 +1307,7 @@ Enabled = true                        # Replaces vanilla HDR tonemapping shaders
 
 
 [_Shaders.DitherBuster.Main]
-Strength = 1.0                        # AA blend strength (0.0 = off, 1.0 = full).
+Strength = 1.0 # [0.0-1.0] AA blend strength (0.0 = off, 1.0 = full).
 MaskPower = 0.5                       # Edge detection sensitivity, as the exponent in pow(0.002, MaskPower). Because the base is below 1, RAISING this LOWERS the threshold and antialiases MORE edges - the opposite of what this line used to claim. 0.5 gives a threshold of 0.045, 1.0 gives 0.002.
 DitherThreshold = 0.08                # [0.0-1.0, 0 disables] Catches isolated pixels that disagree with all four neighbours at once - alpha test dither, which the edge mask above is mathematically blind to because central differences cancel on a checkerboard. Those pixels get an isotropic average instead of the directional pass. Lower catches more dither; too low and it will start averaging fine texture detail and thin geometry like wires.
 Radius = 1.0                          # [0.0-3.0] How far along the edge the directional samples reach, in texels. The samples were previously offset by the raw luma difference, which on an ordinary edge is a few hundredths of a texel - six samples of the same pixel, doing nothing. Normalising the direction and scaling it by this is what NFAA and BIAA do. 0 restores the old raw behaviour; above about 1.5 it starts to smear.
@@ -1363,7 +1363,7 @@ ReactiveMax = 0.9                      # [0.0-1.0] The most reactive a pixel get
 ReactiveThreshold = 0.04               # [0.0-1.0] Changes below this count as none (noise, faint fog).
 ReactiveMaxDistance = 12000.0         # [0-300000] World units (about 70 to a metre): farther than this nothing is reactive (the sky and the distant land are drawn after the main list too; they change only with the camera, which FSR handles).
 ReactiveDebug = false                  # Diagnostic: the reactive mask shown in place of the world (white = reactive; before the ReactiveMaxDistance cut, which FSR's prep applies).
-RenderScale = 1.0                      # [0.33-1.0] UNOFFICIAL (2026-10-27), needs the DXVK fork and Enabled above: real upscaling. Below 1 the world is drawn at this fraction of the screen's width and height (0.77 = 59% of the pixels, 0.67 = 45%, 0.5 = 25%, 0.33 = 11%, the lowest) and FSR 3.1 upscales it to the screen straight after, before the first-person weapon, the HUD, menus and every effect, which all stay at full resolution. Saves part of the game's own world drawing time (more where that is the expensive part: 1440p and up, many objects); costs FSR's passes, so it pays only where the world is slow. Turn the game's MSAA off (FSR anti-aliases). 1 = off: FSR runs at native resolution before tonemapping, exactly as before. Applies immediately. UNOFFICIAL (2026-11-12) default was 1.0; 0.67 is FSR's Quality mode.
+RenderScale = 1.0 # [0.33-1.0] UNOFFICIAL (2026-10-27), needs the DXVK fork and Enabled above: real upscaling. Below 1 the world (and by default the first-person weapon and pre-tonemap effects, unless EffectsAfterUpscale is true) is drawn at this fraction of the screen's width and height (0.77 = 59% of the pixels, 0.67 = 45%, 0.5 = 25%, 0.33 = 11%, the lowest) before FSR 3.1 upscales it to the screen, while HUD/menus always stay at full resolution. Saves part of the game's own world drawing time (more where that is the expensive part: 1440p and up, many objects); costs FSR's passes, so it pays only where the world is slow. Turn the game's MSAA off (FSR anti-aliases). 1 = off: FSR runs at native resolution before tonemapping, exactly as before. Applies immediately. UNOFFICIAL (2026-11-12) default was 1.0; 0.67 is FSR's Quality mode.
 DebugView = 0                          # [0-3] UNOFFICIAL (2026-10-27), RenderScale below 1 only: 1 shows the world as drawn at the internal resolution, in its corner of the screen (the rest black), proof of the lower resolution; 2 the same picture stretched to the screen without FSR (blocky, nearest pixels); 3 FSR's motion input (red/green = horizontal/vertical, full at 16 px per frame; black standing still). 0 off.
 EffectsAfterUpscale = false            # DEVELOPER TEST (2026-11-01), applies immediately: below RenderScale 1 (FSR and DLSS) the mod's effects before the tonemap (AmbientLight, shadows, fog, clouds, reflections...) always run in the small frame before FSR / DLSS, which then smooth their noise along with the world; that is faster too. True = the old order (the world upscaled first, the effects after it at full size: about 9 ms more at 1440p and shimmering grass). Replaces LowResEffects, which is no longer read.
 SmoothEffects = true                   # UNOFFICIAL (2026-11-01), applies immediately, only for frames upscaled BEFORE the effects (EffectsAfterUpscale, or when the effects cannot run in the small frame: RenderPreTonemapping off): TAA's own resolve runs after the effects so their noise is averaged over frames. Normally the effects run before FSR / DLSS and this does nothing.
@@ -1394,10 +1394,10 @@ Enabled = true                         # Temporal anti-aliasing: blends each fra
 
 
 [_Shaders.ImageAdjust.Main]
-Brightness = 1.0                      # Overall image brightness.
-Saturation = 1.0                      # Overall image saturation.
-Contrast = 1.0                        # Overall image contrast.
-Strength = 1.0                        # Strength of the effect.
+Brightness = 1.0 # [0.0-3.0] Overall image brightness.
+Saturation = 1.0 # [0.0-2.0] Overall image saturation.
+Contrast = 1.0 # [0.0-2.0] Overall image contrast.
+Strength = 1.0 # [0.0-1.0] Strength of the effect.
 DarkColorR = 1.0                      # Red channel multiplier for darker tones.
 DarkColorG = 1.0                      # Green channel multiplier for darker tones.
 DarkColorB = 1.0                      # Blue channel multiplier for darker tones.
@@ -1434,9 +1434,9 @@ Enabled = true                        # Basic Image adjustment controls.
 
 
 [_Shaders.Lens.Main]
-Strength = 0.4                  # Global effect strength multiplier.
+Strength = 0.4 # [0.0-3.0] Global effect strength multiplier.
 BloomExponent = 0.7             # Determins how far from the light source the dirt particles are lit 
-Smudginess = 0.0                # Scales the texture so that more of the screen is affected 
+Smudginess = 0.0 # [0.0-3.0] Scales the texture so that more of the screen is affected 
 
 [_Shaders.Lens.Night]
 Strength = 0.4                  # Global effect strength multiplier.
@@ -1452,12 +1452,12 @@ Smudginess = 0.2                # Scales the texture so that more of the screen 
 Enabled = false                 # Simulates lens smudges refracting light around brightest areas of the screen.
 
 [_Shaders.LowHF.Main]
-BlurMultiplier = 0.2
-DarknessMultiplier = 1.0
+BlurMultiplier = 0.2 # [0.0-2.0] Low-health screen blur strength.
+DarknessMultiplier = 1.0 # [0.0-2.0] Vignette brightness floor offset at low health (higher = lighter/less dark).
 FatigueLimit = 0.25
-HealthLimit = 0.5
+HealthLimit = 0.5 # [0.01-1.0] Fraction of health below which the low-health effect starts.
 LumaMultiplier = 1.0
-VignetteMultiplier = 1.0
+VignetteMultiplier = 1.0 # [0.0-3.0] Low-health vignette strength.
 
 [_Shaders.LowHF.Status]
 Enabled = false                       # Screen and sound effects when the player health is low.
@@ -1465,14 +1465,14 @@ Enabled = false                       # Screen and sound effects when the player
 [_Shaders.MotionBlur.FirstPersonView]
 BlurCutOff = 15.0
 BlurOffsetMax = 24.0
-BlurScale = 4.0
+BlurScale = 4.0 # [0.0-10.0] Camera-turn blur scale in first person.
 Enabled = true
 GaussianWeight = 6.0
 
 [_Shaders.MotionBlur.ThirdPersonView]
 BlurCutOff = 15.0
 BlurOffsetMax = 24.0
-BlurScale = 4.0
+BlurScale = 4.0 # [0.0-10.0] Camera-turn blur scale in third person.
 Enabled = false
 GaussianWeight = 6.0
 
@@ -1481,10 +1481,10 @@ Enabled = false                      # Blur in direction of the camera when turn
 
 [_Shaders.Particles.Main]
 Strength = 1.0                       # [0-1] UNOFFICIAL, optional: how much blood, smoke, dust and debris particles follow the lighting (0 = as the game draws them, unlit; 1 = fully lit).
-SunShare = 0.6                       # How much of the sun a particle catches outdoors (they are thin and see the sun from all sides). Shaded particles get only the ambient and lamps.
+SunShare = 0.6 # [0.0-2.0] How much of the sun a particle catches outdoors (they are thin and see the sun from all sides). Shaded particles get only the ambient and lamps.
 SunPhase = 0.3                       # [-0.9-0.9] UNOFFICIAL 2026-11-09: how the sun on particles depends on where you look from (Henyey-Greenstein anisotropy). Above 0, smoke and dust glow toward the sun when it is behind them and read darker from the sun's side; the average over all directions stays SunShare's. 0 = the old even share (exactly the old shader path).
-SoftScale = 0.25                     # UNOFFICIAL 2026-11-04 soft particles (after Vanilla Plus Particles): smoke, dust, blood and spark particle systems fade where they meet the ground, walls and objects behind them, over their own size times this, instead of cutting a hard line. 0 = off. Needs Enabled below on at startup.
-MeshSoftScale = 0.25                 # The same for unlit effect meshes (glows, lamp cards, muzzle and impact flashes, the dust storm walls), over the mesh's bounding radius times this. Big meshes such as the dust storm fade over a long way: lower this if they look too faint near the ground. 0 = off.
+SoftScale = 0.25 # [0.0-2.0] UNOFFICIAL 2026-11-04 soft particles (after Vanilla Plus Particles): smoke, dust, blood and spark particle systems fade where they meet the ground, walls and objects behind them, over their own size times this, instead of cutting a hard line. 0 = off. Needs Enabled below on at startup.
+MeshSoftScale = 0.25 # [0.0-2.0] The same for unlit effect meshes (glows, lamp cards, muzzle and impact flashes, the dust storm walls), over the mesh's bounding radius times this. Big meshes such as the dust storm fade over a long way: lower this if they look too faint near the ground. 0 = off.
 
 [_Shaders.Particles.Status]
 Enabled = false                      # UNOFFICIAL, optional: lights blood, smoke, dust and debris particles and the blood decals on characters by the ambient, the sun (through the sun shadows) and nearby lamps, so they no longer glow in the shade, at night or indoors. With SoftScale / MeshSoftScale above 0, every particle and unlit effect (muzzle flashes, fire, sparks, glows) also fades softly where it meets the scene. Off = exactly the game's own particle shaders.
@@ -1521,24 +1521,24 @@ LampDistanceFix = true               # UNOFFICIAL, BUG FIX (2026-10-22), needs a
 LampSums = true                      # UNOFFICIAL, BUG FIX (2026-10-21; on by default 2026-10-25: owner, the hard steps in indoor lamp light at tile and object edges), needs a restart (then live), with linear lighting: surfaces reached by 3 or more lamps (many floors and walls indoors) add the light of their extra lamps exactly, the way a surface lit in one pass does. The game draws those lamps in a pass of their own and adds it on top, which with linear lighting came out too bright: lamp-rich rooms like the Ultra-Luxe hazier and brighter than the same surface lit in one pass (with FoldHighlights on, what is left of that). On, those rooms get darker and cleaner; costs about 0.3-0.4 ms indoors where such surfaces are on screen (one copy of the frame). Off: the shaders and passes exactly as before.
 HighlightSums = true                 # UNOFFICIAL, BUG FIX (2026-10-25), needs a restart (then live), with linear lighting: the highlight layers the game adds on top of some objects (parallax rubble, rocks and roads above all, and anything FoldHighlights cannot handle) are added in linear light, like the rest of the object, instead of in the stored curve. Lamp-rich pieces (3 or more lamps reaching them, common in towns like Novac even by day) came out a lot lighter than identical pieces next to them, with sharp edges, and lowering Roughness or the linear Gamma only hid it. Off: those layers exactly as before.
 Roughness = 1.0                      # Non-_rmaos (vanilla) roughness scale outdoors in dry daylight. _rmaos.dds maps use RoughnessScale instead.
-AmbientScale = 0.5                   # Ambient lighting scale.
-SkylightingScale = 0.5               # Sky-colour ambient boost. 0 disables it.
+AmbientScale = 0.5 # [0.0-3.0] Ambient lighting scale.
+SkylightingScale = 0.5 # [0.0-3.0] Sky-colour ambient boost. 0 disables it.
 SkylightingMode = 0                  # 0 spherical harmonics, 1 directional sample. Recompiles shaders.
 SmoothObjectNormals = true           # UNOFFICIAL (2026-10-24), needs a restart (recompiles shaders): clothing, armour, hair and the older skin shaders take the smooth vertex normal for their sun and lamp shadow lookups and for the sky-colour ambient, instead of a normal built per triangle. Fixes characters whose every triangle showed as a flat facet with hard edges in lamp-lit interiors (and softer versions of it outdoors). false = as before.
 DecoupleGlowMaps = true              # UNOFFICIAL (2026-11-23), applies immediately: decouples self-illuminated glow maps from scene lighting (sun, ambient, skylight, lamps, and deferred light) so glowing weapon sights and emissive displays keep their colour outdoors instead of blowing out to white when AmbientScale or LightingScale is raised.
 GlowScale = 1.0                      # [0.0-4.0] UNOFFICIAL (2026-11-23), applies immediately: brightness multiplier for self-illuminated glow maps when DecoupleGlowMaps is on (1.0 = default).
 SkylightingDirectionality = 0.6      # Mode 1 only: 0 samples straight up, 1 along the normal.
-SkylightingSaturation = 1.0           # UNOFFICIAL: colour strength of the sky light (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
-LightingScale = 1.15                # Directional and point light scale. UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 0.725.
-Saturation = 1.0                     # Color saturation.
+SkylightingSaturation = 1.0 # [0.0-2.0] UNOFFICIAL: colour strength of the sky light (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
+LightingScale = 1.15 # [0.0-3.0] Directional and point light scale. UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 0.725.
+Saturation = 1.0 # [0.0-2.0] Color saturation.
 MetalnessScale = 1.0                 # [0.0-2.0] UNOFFICIAL (2026-10-18; universal since 2026-12-01), applies immediately: universal metalness multiplier across all surfaces (with or without _rmaos maps, including first-person weapons) in this weather/time. 1.0 = as authored, 0.0 = non-metal, up to 2.0.
 AOScale = 1.0                        # [0.0-2.0] UNOFFICIAL (2026-10-18; universal since 2026-12-01), applies immediately: universal crevice ambient occlusion and micro-cavity multiplier across all surfaces (scales both _rmaos occlusion and ShadowDetail cavity/IBL AO) in this weather/time. 1.0 = as authored, 0.0 = off, up to 2.0.
 RoughnessScale = 1.07                # [0.25-2.0] UNOFFICIAL (2026-10-18; universal since 2026-12-01), applies immediately: universal roughness multiplier across all surfaces (with or without _rmaos maps) in this weather/time (<1 smoother, >1 rougher, clamped to [0.04, 1]). 1.0 = as authored.
 
 [_Shaders.PBR.Rain]
 Roughness = 1.0                      # Non-_rmaos (vanilla) roughness scale outdoors in rain. _rmaos.dds maps use RoughnessScale instead.
-AmbientScale = 0.5                   # Ambient lighting scale.
-SkylightingScale = 0.5               # Sky-colour ambient boost. 0 disables it.
+AmbientScale = 0.5 # [0.0-3.0] Ambient lighting scale.
+SkylightingScale = 0.5 # [0.0-3.0] Sky-colour ambient boost. 0 disables it.
 SkylightingDirectionality = 0.6      # Mode 1 only: 0 samples straight up, 1 along the normal.
 SkylightingSaturation = 1.0           # UNOFFICIAL: colour strength of the sky light (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
 LightingScale = 1.15                # Directional and point light scale. UNOFFICIAL (2026-11-12), was 1.0: the dry value ([Shaders.PBR.Main]) had gone to 0.725 and this one had not, so rain lit objects brighter than dry weather. Now the same as dry. UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 0.725.
@@ -1549,8 +1549,8 @@ RoughnessScale = 1.0                 # [0.25-2.0] UNOFFICIAL (2026-10-18; univer
 
 [_Shaders.PBR.Night]
 Roughness = 1.0                      # Non-_rmaos (vanilla) roughness scale outdoors at night. _rmaos.dds maps use RoughnessScale instead.
-AmbientScale = 0.5                   # Ambient lighting scale.
-SkylightingScale = 0.5               # Sky-colour ambient boost. 0 disables it.
+AmbientScale = 0.5 # [0.0-3.0] Ambient lighting scale.
+SkylightingScale = 0.5 # [0.0-3.0] Sky-colour ambient boost. 0 disables it.
 SkylightingDirectionality = 0.6      # Mode 1 only: 0 samples straight up, 1 along the normal.
 SkylightingSaturation = 1.0           # UNOFFICIAL: colour strength of the sky light (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
 LightingScale = 1.0                  # Directional and point light scale.
@@ -1561,8 +1561,8 @@ RoughnessScale = 1.0                 # [0.25-2.0] UNOFFICIAL (2026-10-18; univer
 
 [_Shaders.PBR.NightRain]
 Roughness = 1.0                      # Non-_rmaos (vanilla) roughness scale outdoors in night rain. _rmaos.dds maps use RoughnessScale instead.
-AmbientScale = 0.5                   # Ambient lighting scale.
-SkylightingScale = 0.5               # Sky-colour ambient boost. 0 disables it.
+AmbientScale = 0.5 # [0.0-3.0] Ambient lighting scale.
+SkylightingScale = 0.5 # [0.0-3.0] Sky-colour ambient boost. 0 disables it.
 SkylightingDirectionality = 0.6      # Mode 1 only: 0 samples straight up, 1 along the normal.
 SkylightingSaturation = 1.0           # UNOFFICIAL: colour strength of the sky light (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
 LightingScale = 1.0                  # Directional and point light scale.
@@ -1739,8 +1739,8 @@ Exclude = "pipboy"                   # Meshes whose name holds one of these (com
 [_Shaders.PBR.Linear]
 ExactPassSums = 0                    # UNOFFICIAL TEST (2026-10-16): objects lit in several passes add them up in linear light (the extra lamp passes and the highlight passes were each added in the stored curve: up to 3.7x too bright indoors). 0 off, 1 lamps, 2 highlights, 3 both (the numbers were listed the other way round until 2026-10-25). Test only (a full-screen fold-in per run); LampSums and HighlightSums are the play versions. Applies immediately
 PreDecode = true                     # UNOFFICIAL (2026-10-17), needs a restart: with linear lighting on, the light and ambient colours of each object are converted to linear once (on the CPU, as the game sends them) instead of again in every pixel. Same picture; measured indoors: lit objects up to -0.47 ms. Off: as before.
-Gamma = 2.2                          # [1.0-3.0] The gamma the colours are decoded with, live. 2.2 is standard; 1.0 looks the same as off.
-NightGamma = 0.0                     # [0, 1.0-3.0] UNOFFICIAL (2026-10-20), live: linear lighting's gamma outside at night; Gamma blends into it over dusk and dawn like the other day/night settings (Transitions curve). Interiors keep Gamma. 0 = the same as Gamma (off).
+Gamma = 2.2 # [1.0-3.0] The gamma the colours are decoded with, live. 2.2 is standard; 1.0 acts as off when the deferred renderer is off (with deferred rendering active, <= 1.0 falls back to 2.2).
+NightGamma = 0.0 # [0, 1.0-3.0] UNOFFICIAL (2026-10-20), live: linear lighting's gamma outside at night; Gamma blends into it over dusk and dawn like the other day/night settings (Transitions curve). Interiors keep Gamma. 0 = the same as Gamma (under the deferred renderer, <= 1.0 also follows Gamma).
 FalloffMatch = 1.0                   # [0.0-1.0] UNOFFICIAL (2026-10-20), live: 1 = each lamp reaches exactly as far and as strongly as in the game (its distance falloff is decoded like its colour); lamps still add up in linear light. 0 = the falloff used as is in linear light, as before: lamps 2-3.5x brighter along their reach, big rooms like Rivet City's hangar about twice too bright
 
 [_Shaders.PBR.LampFalloff]
@@ -1778,11 +1778,11 @@ Enabled = true                       # Parallax mapping on object shaders to sim
 
 [_Shaders.Precipitations.Main]
 Bloom = 0.5                          # Rain effect that is blocked by objects above and refracts light.
-Coloring = 1.1                       # Base coloring amount added to the refracted color.
-Opacity = 1.0                        # Opacity of the drops.
-Refraction = 1.0                     # Distance of the refraction of the screen image by the droplets.
-Speed = 3.0                          # Multiplier for the rain speed.
-VerticalScale = 1.6                  # Multiplier for the length of the drops/streaks.
+Coloring = 1.1 # [0.0-5.0] Base coloring amount added to the refracted color.
+Opacity = 1.0 # [0.0-2.0] Opacity of the drops.
+Refraction = 1.0 # [0.0-2.0] Distance of the refraction of the screen image by the droplets.
+Speed = 3.0 # [0.0-10.0] Multiplier for the rain speed.
+VerticalScale = 1.6 # [0.1-5.0] Vertical UV tiling for raindrops/streaks (lower stretches longer streaks; higher makes shorter droplets).
 SkipHiddenLayers = true              # UNOFFICIAL: skips the rain layers that lie behind walls and ground (they add nothing): same picture, less work. Off = as before.
 ForceRain = false                    # UNOFFICIAL TEST AID (2026-10-25), live: the rain effects act as if it rained outdoors in any weather (FalloutNV.esm has no rainy weather; the DLCs and weather mods do), like Snow's ForceSnow. Leave off for play.
 
@@ -1816,8 +1816,8 @@ CharacterShadowReach = 0.5          # UNOFFICIAL (2026-10-22), live, with Forwar
 CasterReachEverywhere = false        # UNOFFICIAL (2026-10-22), a TEST switch, needs a restart: CharacterShadowReach's limit on every forward shader (armour, clothes, ground, walls), not only skin. Expect fine stripes on flat surfaces at a low sun; here for A/B checks only.
 CharacterObjectReach = false         # UNOFFICIAL (2026-10-23), needs a restart to switch on (live after that): CharacterShadowReach's limit also on the parts of a character drawn with the ordinary object shaders that sit on the head: hair, face masks, eyes, hats and helmets (any mesh skinned to head and neck bones only, or hung under the head bone). Fixes a face mask losing the hair's and nose's shadow sooner than the skin face next to it as the camera zooms out. Body armour and clothes keep their normal limit (no stripes at a low sun). Off = as before.
 CharacterObjectReachLog = false      # UNOFFICIAL (2026-10-23), diagnostic: with CharacterObjectReach, log which meshes count as head parts (the first 400).
-Darkness = 0.75                      # Darkness of shadows.
-NightMinDarkness = 0.65              # Darkness of shadows during dark moon phase. Set to 0 to disable shadows completely when there is no moon.
+Darkness = 0.75 # [0.0-1.0] Darkness of shadows.
+NightMinDarkness = 0.65 # [0.0-1.0] Darkness of shadows during dark moon phase. Set to 0 to disable shadows completely when there is no moon.
 SkipWhenFaded = true                 # UNOFFICIAL: around sunrise and sunset the sun's shadows are faded out completely; while they are, the lit shaders skip their shadow lookups, and the screen-space contact shadows and the shadow maps are not drawn when nothing reads them (the volumetric fog's sun glow reads the shadow maps, so with the fog on they are kept). The picture is the same. false: everything runs anyway.
 SkipWhenFadedCheck = 0               # UNOFFICIAL, DIAGNOSTIC (development builds only, release builds ignore it): leave 0. 1 = what SkipWhenFaded skips is filled with "full shadow", so anything still reading it would show; 2 = the same, skipping even what is still read (a test that the checks matter: the picture changes); 3 = the lit shaders' sun shadow lookups off at any hour (to measure their cost: by day the sun shadows disappear); 4 = the shadow maps filled with 'full shadow' at any hour, nothing skipped (shows that 1 and 2 reach the shaders).
 SunCascadeStats = 0                  # UNOFFICIAL, DIAGNOSTIC (development builds only, release builds ignore it): leave 0. Every 240 frames (or per auto-test shot) the log gets 'SUN CASCADE STATS' lines: 1 = the sun shadow cascades' CPU time per frame; 2 = also how it splits into walking the loaded cells and drawing, with counts of objects tested and drawn and of state changes between draws (the timers themselves add a little).
@@ -1911,17 +1911,17 @@ Terrain = true                       # Whether to include Terrain when rendering
 Trees = true                         # Whether to include Trees when rendering ortho map.
 
 [_Shaders.ShadowsExteriors.ScreenSpace]
-BlurRadius = 1.0                     # Blur strength for denoising screenspace shadows. Keep low, otherwise a lot of pixelation will occur.
+BlurRadius = 1.0 # [0.1-5.0] Blur strength for denoising screenspace shadows. Keep low, otherwise a lot of pixelation will occur.
 Enabled = true                       # Wether to render screen space contact/detail shadows
 RenderDistance = 180000              # Max distance at which to compute screen space shadows
-Intensity = 0.315                    # Rescale the intensity of screenspace shadows, to combat jitter and blur making them very faint even at maximum brightness.
+Intensity = 0.315 # [0.0-2.0] Rescale the intensity of screenspace shadows, to combat jitter and blur making them very faint even at maximum brightness.
 NearFade = 400.0                     # UNOFFICIAL (2026-10-27), applies immediately: contact shadows fade in with distance from the camera, none nearer than half of this, full from this (game units, 70 = 1 m). Up close the sharp sun shadows already show the real shapes, and the contact shadows drew low-poly noses, brows and collars as hard triangles on characters (the 'facets', worst with Sharp). 0 = everywhere, as before.
 Sharp = false                        # UNOFFICIAL: sharper, steadier contact shadows for less: the ray toward the sun followed in 16 even steps instead of 4 random ones smoothed by two big blurs (about a third of the cost). With forward shadows (the default). BlurRadius is not used with it on.
 FastPaths = true                     # UNOFFICIAL (2026-10-17): the same contact shadows for less GPU time: the march's early exits (too far, surface turned away from the sun) really skip work (the shader compiler had turned them into work every pixel did). Off = the original pass. Applies immediately
 
 [_Shaders.ShadowsExteriors.SSShadows]
 Enabled = true                       # UNOFFICIAL (2026-11-26), a LOOK OPTION, live (turning it on from off at start needs a restart): Bottled Shaders' Screen-Space Shadows (Bend Studio's), ported one to one: fine contact shadows of the sun from the depth buffer, made each frame before the deferred sun pass and multiplied into the sun's light only (not the ambient), outdoors, on every deferred surface at every distance. Needs the deferred renderer and the Vegas Shaders DXVK (fork) d3d9.dll; without them nothing changes. Where they draw, the old contact shadows ([ScreenSpace]) stand aside.
-SampleCount = 1                      # [1-4] UNOFFICIAL (2026-11-26), live: Bottled Shaders' Sample Count Multiplier: how far each shadow reaches across the screen (60 samples per ray at 1080p times this, scaled with the render size); more costs more GPU.
+SampleCount = 1 # [1-4] UNOFFICIAL (2026-11-26), live: Bottled Shaders' Sample Count Multiplier: how far each shadow reaches across the screen (40 samples per ray at 1080p times this, scaled with the render size); more costs more GPU.
 SurfaceThickness = 0.02              # [0.005-0.05] UNOFFICIAL (2026-11-26), live: Bottled Shaders' Surface Thickness: how thick each surface is assumed to be behind what the screen shows. Lower = thinner, more precise shadows.
 BilinearThreshold = 0.02             # [0.02-1.0] UNOFFICIAL (2026-11-26), live: Bottled Shaders' Bilinear Threshold: depth steps bigger than this (relative) are read sharp instead of smoothed, so the edges of objects cast and do not bleed.
 ShadowContrast = 1.0                 # [0.0-4.0] UNOFFICIAL (2026-11-26), live: Bottled Shaders' Shadow Contrast: above 1 the shadows get darker and harder, below 1 lighter.
@@ -1943,7 +1943,7 @@ HandoverBlend = 70                   # UNOFFICIAL (2026-10-21), live, every Qual
 PlayerInNear = 0                     # UNOFFICIAL (2026-10-23), live: in third person, keep your character's head in the sharpest sun shadow cascade while the camera is within this distance of it, in world units (420 is about 6 m; 70 = 1 m). Fixes the hair's, nose's and brow's shadows on your face showing only once the camera zooms in close (about 1.5-2 m): further out the head was in the next, coarser cascade, which blurs shadows that thin away. The sharp cascade grows to reach the head, so its shadows get a little softer everywhere while the camera is far back. 0 = off (as before).
 PlayerInNearLog = false              # UNOFFICIAL (2026-10-23), diagnostic: with PlayerInNear, log the camera-to-head distance and the sharp cascade's size once a second.
 CharacterShadowMap = true            # UNOFFICIAL (2026-10-23), ON by default since P82 v4, needs a restart to switch on or off (live after that): a small extra sun shadow map of your own character alone, fitted round the head and upper body (1-3 mm texels instead of the 4-10 mm of the sun cascades), read by the skin and clothing shaders where your character is on screen. Keeps the hair's, nose's and hat brim's shadows on the face sharp and steady at any third-person zoom. The sun cascades are drawn exactly as before (your shadow on the ground, and the world's shadows on you, stay theirs); this map only adds back the fine self-shadow they blur away. Third person only. Costs one small shadow map per frame (measured about 0.04 ms to draw; F10 profile: "Character shadow map").
-CharacterShadowMapResolution = 1024  # UNOFFICIAL (2026-10-23), live: the map's size in texels (256-4096, rounded to 256). 1024 = about 1.4 mm texels round the head; 2048 = half that, four times the memory (16 MB) and fill.
+CharacterShadowMapResolution = 1024 # [256-4096] UNOFFICIAL (2026-10-23), live: the map's size in texels (rounded to 256). 1024 = about 1.4 mm texels round the head; 2048 = half that, four times the memory (16 MB) and fill.
 CharacterShadowMapFit = 0            # UNOFFICIAL (2026-10-23), live: what the map is fitted round. 0 = the head and upper body (the Spine2 bone to the head bone, plus the margin): the sharpest. 1 = the whole character (its bound sphere): the arms' and weapon's shadows on the body too, about twice the texel size.
 CharacterShadowMapMargin = 24        # UNOFFICIAL (2026-10-23), live: world units added round the fit (70 = 1 m), for hat brims, hair and shoulders; the sun is at an angle, so the box needs room on every side. Larger = coarser texels.
 CharacterShadowMapBlend = 12         # UNOFFICIAL (2026-10-23), live: world units inside the map's edge over which it hands over to the sun cascades, so the border never shows as a line.
@@ -1951,8 +1951,8 @@ CharacterShadowMapBias = 0.15        # UNOFFICIAL (2026-10-23), live: constant d
 CharacterShadowMapOthers = false     # UNOFFICIAL (2026-10-23), live: other characters standing inside the map's box are drawn into it too, so their shadow on you is as sharp as your own. A little CPU per frame (the loaded cells' references are scanned for them).
 CharacterShadowMapTarget = 0         # UNOFFICIAL (2026-10-31), live, off (root plan A2): 1 = in first person (where the map had nothing to do) it is fitted round the nearest person whose head is in front of you within CharacterShadowMapNpcDistance, so the faces you talk to keep their sharp sun self-shadow (hair, nose, hat brim) too. 0 = your own character in third person only, as before.
 CharacterShadowMapNpcDistance = 400.0 # UNOFFICIAL (2026-10-31), live: world units (70 = 1 m) from the camera to that person's head (CharacterShadowMapTarget's person, and the people CharacterShadowMapNpcs gives maps to).
-CharacterShadowMapNpcs = 0           # UNOFFICIAL (2026-11-08), live, OFF by default: give the nearest people (0-4) the same sharp close-up sun shadows your own character gets from the map above, so NPC faces, hair and hat brims stop looking blocky up close. Each one gets its own small map (fitted round the head and upper body, drawn each frame), only people whose head is within CharacterShadowMapNpcDistance of the camera; first and third person. Needs CharacterShadowMap on. Costs one small shadow map per person (F10 profile: "Character shadow maps (NPCs)").
-CharacterShadowMapNpcResolution = 1024 # UNOFFICIAL (2026-11-08), live: the size of each NPC's map in texels (256-4096, rounded to 256), as CharacterShadowMapResolution. 512 halves the sharpness and quarters the memory (4 MB each at 1024).
+CharacterShadowMapNpcs = 0 # [0-4] UNOFFICIAL (2026-11-08), live, OFF by default: give the nearest people the same sharp close-up sun shadows your own character gets from the map above, so NPC faces, hair and hat brims stop looking blocky up close. Each one gets its own small map (fitted round the head and upper body, drawn each frame), only people whose head is within CharacterShadowMapNpcDistance of the camera; first and third person. Needs CharacterShadowMap on. Costs one small shadow map per person (F10 profile: "Character shadow maps (NPCs)").
+CharacterShadowMapNpcResolution = 1024 # [256-4096] UNOFFICIAL (2026-11-08), live: the size of each NPC's map in texels (rounded to 256), as CharacterShadowMapResolution. 512 halves the sharpness and quarters the memory (4 MB each at 1024).
 CharacterShadowMapLog = false        # UNOFFICIAL (2026-10-23), diagnostic: log the fit, texel size and caster count once a second.
 CharacterShadowMapDebug = 0          # UNOFFICIAL (2026-10-24), diagnostic view, live: inside the map's box the sun shadow is replaced by 1 = the map's own verdict alone (white lit, black shadowed), 2 = the depth the map holds there (black = the map is empty or not bound, white = nothing drawn there, gray = a caster), 3 = the point's own depth in the box. 0 = off.
 SmoothFilter = false					 # UNOFFICIAL (2026-10-15), PCF shadows (Mode 3): a smoother, slightly wider filter on the sun shadow maps (a 4 x 4 cubic B-spline instead of 3 x 3). Rounds off the stair steps that show where one shadow-map texel covers several pixels: shadows on your character in third person, a low sun across steep surfaces. Costs a little (16 compares per lookup instead of 9).
@@ -2035,10 +2035,10 @@ AlphaEnabled = true                  # Wether to take into account alpha of obje
 Apparatus = true                     # Wether to include objects with "Apparatus" flag when rendering shadowmaps.
 Books = true                         # Wether to include objects with "Books" flag when rendering shadowmaps.
 Containers = true                    # Wether to include objects with "Containers" flag when rendering shadowmaps.
-Darkness = 0.65                      # Darkness of shadows.
+Darkness = 0.65 # [0.0-1.0] Darkness of shadows.
 Doors = true                         # Wether to include objects with "Doors" flag when rendering shadowmaps.
 Furniture = true                     # Wether to include objects with "Furniture" flag when rendering shadowmaps.
-LightPoints = 24                     # How many lamps can cast shadows at once (24 = default). UNOFFICIAL: indoors with forward shadows ([Shaders.ShadowsInteriors.Forward] Enabled) up to 64; each lamp past 12 needs about 6 MB of video memory at ShadowCubeMapSize 512 (12 MB with people near it, RedrawActorsOnly) and about 0.3-0.4 ms whenever its shadow is redrawn whole (lamps with nothing moving near them are drawn once; with RedrawActorsOnly, lamps with people near them redraw only the people). Outdoors, and indoors without forward shadows, at most 12.
+LightPoints = 24 # [0-64] How many lamps can cast shadows at once (24 = default). UNOFFICIAL: indoors with forward shadows ([Shaders.ShadowsInteriors.Forward] Enabled) up to 64; each lamp past 12 needs about 6 MB of video memory at ShadowCubeMapSize 512 (12 MB with people near it, RedrawActorsOnly) and about 0.3-0.4 ms whenever its shadow is redrawn whole (lamps with nothing moving near them are drawn once; with RedrawActorsOnly, lamps with people near them redraw only the people). Outdoors, and indoors without forward shadows, at most 12.
 ExteriorLightPoints = 12             # UNOFFICIAL (2026-10-13) [0-44]: OUTDOORS, how many lamps cast shadows (needs [Shaders.ShadowsExteriors.Main] UsePointShadowsDay/Night on). 12 = as before. Above 12 the shadow pass is drawn in batches of 11 lamps (about 0.3 ms each at 1440p) and each lamp needs a shadow cube map (about 6 MB at ShadowCubeMapSize 512, plus its drawing whenever things near it move).
 LightRadiusMult = 1.5                # A muliplier for the lights radius to render shadows for.
 MinRadius = 10.0                     # Wether to include objects with a radius of less than x pixels on the screen in the shadowmaps.
@@ -2062,7 +2062,7 @@ Statics = true                       # Wether to include objects with "Statics" 
 TorchesCastShadows = true            # Used in Oblivion to enable shadows on torches.
 SkinnedAlphaTest = true              # UNOFFICIAL BUG FIX (2026-11-02), live: in lamp shadows, characters' alpha-tested parts (hair cards, fringes, ragged cloth) cast only where their texture is solid. Before, the whole card cast, so hair under a lamp sat in its own shadow and came out near black. false = as before.
 TwoSidedCasters = false              # UNOFFICIAL (2026-10-29), live, TEST: lamp shadows drawn from both sides of every object, as the sun's are. Without it a lamp's shadow map kept the side of each object turned AWAY from the lamp, so open or thin things (cups, glasses, bowls, characters near a lamp) cast rings or shadows that trace the inside of the mesh. false = as before.
-DrawDistance = 4000                  # Max distance for point light shadow rendering.
+DrawDistance = 4000 # [500-20000] Max distance for point light shadow rendering.
 PlayerShadowThirdPerson = true       # Enable shadows for Player Model in third person in pointlights shadows
 PlayerShadowFirstPerson = false      # Enable shadows for Player Model in first person in pointlights shadows
 
@@ -2237,10 +2237,10 @@ FillLightShadowStrength = -1.0       # UNOFFICIAL (2026-11-13) [-1-1], a LOOK OP
 Enabled = true                      # Post process pointlights shadows in exteriors.
 
 [_Shaders.BounceLight.Main]
-Strength = 1.5                      # UNOFFICIAL, optional: how much light bounces from lit surfaces onto nearby ones (0 = none).
-Radius = 150.0                      # How far the bounce reaches, in world units (about 70 = 1 m).
+Strength = 1.5 # [0.0-5.0] UNOFFICIAL, optional: how much light bounces from lit surfaces onto nearby ones (0 = none).
+Radius = 150.0 # [10.0-1000.0] How far the bounce reaches, in world units (about 70 = 1 m).
 DrawDistance = 6000.0               # Distance from the camera where the effect has faded out.
-BlurRadius = 1.5                    # Smoothing of the bounce's grain, in pixels (x6 each way).
+BlurRadius = 1.5 # [0.0-5.0] Smoothing of the bounce's grain, in pixels (x6 each way).
 QuarterResolution = true            # Works the bounce out on a quarter of the pixels instead of half (about 1.2 instead of 1.9 ms at 1440p on a GTX 1070, no visible difference). Off = half resolution.
 OffScreenLight = 1.0                # [0-4] UNOFFICIAL: light for bounce samples that land off the screen (or behind your weapon), guessed from the ambient light and what is seen nearby, so the bounce no longer fades out toward the screen edges. 0 = off (they add nothing, as before).
 MultiBounce = 1.0                   # [0-2] UNOFFICIAL: more than one bounce: the bounce light each surface shows is passed on again the next frame (1 = all of it, up to 2). Subtle, mostly in corners. 0 = one bounce, as before.
@@ -2856,12 +2856,12 @@ AthmosphereThickness = 2.0          # Determins the height of the athmosphere on
 SunInfluence = 1.0                  # How wide a side of the athmosphere will the sky lit up.
 SunStrength = 1.0                   # How strong is the sun brighness when reflected by athmosphere
 GlareStrength = 1.0                 # How much influence does the Sun have over Glare, inversed
-StarStrength = 1.0                  # Multiplier for stars brightness
+StarStrength = 1.0 # [0.0-5.0] Multiplier for stars brightness
 UseSunDiskColor = false             # Uses the color from the sun disk from the game weather to calculate the sky tint. Otherwise uses the sun lighting
 SunsetR = 0.5                       # Color boost for sunset/sunrise sun color (Red)
 SunsetG = 0.0                       # Color boost for sunset/sunrise sun color (Green)
 SunsetB = 0.03                      # Color boost for sunset/sunrise sun color (Blue)
-StarTwinkle = 1.0                   # Speed of the star twinkling
+StarTwinkle = 1.0 # [0.0-5.0] Speed of the star twinkling
 ColorLook = true                    # UNOFFICIAL (2026-10-28), live: the master switch for the mod's sky colour settings below (TintDay / TintNight, the horizon tints, SaturationDay / SaturationNight) and the sunset colour boost (SunsetR / G / B). Off = all of them stand aside (on the sky, the sky light on objects and the fog's sky colours) and the sky is the weather's own (or the physical sky's). For checking whether a colour on the sky comes from these settings. true = as before.
 TintDayR = 0.55                     # UNOFFICIAL (2026-10-25), live: colour of the sky by day (a colour wheel in the menu). The sky, the sky the clouds blend into, and the sky light on objects are multiplied by it. White = no change. Fades into TintNight over dusk on the same curve as SkyMultiplier. UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 1.0.
 TintDayG = 0.78                     # UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 1.0.
@@ -2887,7 +2887,7 @@ Enabled = true                      # UNOFFICIAL: a physical sky. The sky's colo
 Brightness = 1.0                    # [0.0-4.0] Brightness against the weather's sky (1 = the same overall brightness).
 WeatherTint = 0.35                  # [0.0-1.0] How much of the weather's own sky colour to keep (0 = the air's colours only, 1 = the weather's colours with the air's light and shade).
 Haze = 1.0                          # [0.0-10.0] Dust and haze in the air: a wider, whiter glow round the sun and a paler horizon. Desert air is dusty: 1.5-3 looks hazier.
-ExactSunlight = false               # UNOFFICIAL, off by default (a precision fix that moves the picture at a low sun). The sun's light through the air is worked out exactly (a table) instead of by the closed-form estimate the physical sky started with, which is 5-17% short in air at a low sun (Hillaire 2020 / Bruneton 2008 method): sunsets and sunrises get redder at the horizon (blue-to-red ratio about -25% at 5 degrees of sun, -5% at 15), the brightness at 15 degrees and above changes under 1% and a high sun not at all to the eye. Live switch, a few ms once when it is turned on. Needs the physical sky on.
+ExactSunlight = false # UNOFFICIAL, exact solar atmospheric transmittance table (Hillaire 2020 / Bruneton 2008) instead of closed-form estimate, fixing 5-17% air underestimation at low sun angles. Live switch; allocates a lightweight CPU transmittance table once. Needs the physical sky on.
 MultipleScattering = false          # UNOFFICIAL, off by default (a look change). Adds the light that has scattered more than once in the air (Hillaire, EGSR 2020) and the light the ground sends back into it: the horizon is brighter and the sky bluer and softer, the zenith relatively darker; the weather's overall sky brightness is kept. Includes ExactSunlight. Live switch; the tables behind it are drawn once (and again when Haze or GroundAlbedo change). Needs the physical sky on.
 GroundAlbedo = 0.3                  # [0.0-1.0] With MultipleScattering: how much sunlight the ground reflects back into the air (0.3 = desert and soil, 0.1 dark rock, 0.8 fresh snow). Lifts the horizon most at a high sun.
 LightsObjects = false               # UNOFFICIAL (2026-10-25), live, off by default (the physical sky's light on surfaces double-dipped with the terrain / PBR sky settings): the physical sky also lights the world (the sky-colour light on objects, terrain, skin, hair and grass). false (default) = they take the game's own sky light, as without the physical sky, while the sky itself, the fog and the clouds keep it: for setups whose terrain / PBR sky settings already tint the surfaces (the light would otherwise count twice).
@@ -2895,15 +2895,15 @@ LightsObjects = false               # UNOFFICIAL (2026-10-25), live, off by defa
 [_Shaders.Sky.Clouds]
 UseNormals = false                  # EXPERIMENTAL-Uses the R & G channels of the clouds texture to calculate normals for lighting. Requires special textures
 SphericalNormals = false            # EXPERIMENTAL-Uses this setting if the normals of the clouds point to the center of the panoramic texture
-Transparency = 1.0                  # Clouds base transparency
-Brightness = 1.0                    # Clouds base brightness
+Transparency = 1.0 # [0.0-1.0] Clouds base transparency
+Brightness = 1.0 # [0.0-3.0] Clouds base brightness
 
 [_Shaders.Sky.Status]
 Enabled = true                      # Replaces the sky and cloud shaders to add more subtle sky shading.
 
 [_Shaders.Snow.Main]
 Flakes = 0.5
-Speed = 1.4                         # Speed multiplier for snow falling
+Speed = 1.4 # [0.0-5.0] Speed multiplier for snow falling
 ForceSnow = false                   # UNOFFICIAL (2026-10-19): the mod's snow acts as if it is snowing outdoors in any weather (falling snow, snow cover building up), to try the snow effects without a snow weather mod. Snow and Snow accumulation must be on
 WorldSpace = false                  # UNOFFICIAL (2026-11-09, macintroll's world-space snow) false = the snow as before (flake layers that follow the camera). true = his new snow: each flake has a place in the world, so the snow stays put when you turn and you walk through it; flakes are small pictures from a flake sheet, drift with the cloud wind, stop under roofs, and are lit by the sun and sky colour. Needs Textures\Precipitations\fx_weather_snow01.dds (without it no flakes show). Costs more than the old snow (see docs/next/SNOW-WORLDSPACE-2026-11-09.md). With the DXVK fork it runs as a D3D9 pass (no Vulkan version yet). Live.
 WorldFlakeSize = 1.8                # [0.5-3] (WorldSpace) Half the width of a flake in game units (70 = 1 m); each flake varies from 0.65 to 1.35 times this, and 2.9 is the largest a flake is drawn. Live.
@@ -2920,9 +2920,9 @@ Enabled = false                     # Snow precipitation shader.
 [_Shaders.SnowAccumulation.Main]
 BlurNormDropThreshhold = 120        # Distance for ortho average sampling around ortho covered area
 BlurRadiusMultiplier = 2.0          # Screen space blur radius for ortho coverage smoothing
-Decrease = 12.0                     # Time in game Hours for the snow to disappear
-Increase = 0.3                      # Time in game Hours for the snow to accumulate
-SunPower = 1.0                      # Multiplier for the lighting strength
+Decrease = 12.0 # [0.0-48.0] Time in game Hours for the snow to disappear
+Increase = 0.3 # [0.0-6.0] Time in game Hours for the snow to accumulate
+SunPower = 1.0 # [0.0-3.0] Multiplier for the lighting strength
 SnowColorR = 0.9                    # Red chanel for the color of snow coverage
 SnowColorG = 0.9                    # Green chanel for the color of snow coverage
 SnowColorB = 0.8                    # Blue chanel for the color of snow coverage
@@ -3130,10 +3130,10 @@ Enabled = true                      # Post Process underwater fog/godrays/causti
 [_Shaders.VolumetricFog.Main]
 ClassicLook = 0                     # [0-2] UNOFFICIAL (2026-10-18), outdoors and indoors, applies immediately: 1 = the fog looks as in the original this build grew from (upstream master, September 2026): its drifting patches painted on the surfaces at their own spot (not averaged through the air along the view), its sunlight shaded by the sun's shadow at that spot, its sky colour and sky light from the game's own sky (not the physical sky), and the full glow round a low sun (SunGlow is ignored). Keeps this build's speed-ups. FogVolume does nothing while it is on. 2 = the same, every pixel worked out at full resolution in one pass, as the original drew it (exact, slower). 0 = the fog as it is now. LegacyFog wins over it.
 FogVolume = true                    # Outdoors, with the volumetric light's Froxels on: the fog's patches and its sunlight are worked out through the air along each view (its density, drifting noise and the sun's shadow on a 3D grid), instead of from four noise points and the shadow at the far end. Fog in shade stays dark, patches sit in the air. The fog's amount and colours are unchanged.
-Amount = 0.4                        # Global multiplier for the final fog strength in exteriors.
+Amount = 0.4 # [0.0-4.0] Global multiplier for the final fog strength in exteriors.
 StartDistance = 0.0                 # [0-100000] UNOFFICIAL, outdoors, applies immediately: distance from you (game units, 70 = 1 m) where volumetric fog begins. Nothing nearer gets volumetric fog. 0 = starts right at the camera. Works with Current, Classic, and Legacy fog.
-FogSaturation = 1.7                 # Tune the saturation of the fog color.
-BaseDensity = 0.2                   # mod-authored fog density baseline, independent of vanilla weather fog.
+FogSaturation = 1.7 # [0.0-3.0] Tune the saturation of the fog color.
+BaseDensity = 0.2 # [0.0-2.0] mod-authored fog density baseline, independent of vanilla weather fog.
 WeatherImpact = 0.5                 # How much the vanilla weather's own fog near/far/power/color feeds into density and color, on top of BaseDensity. 0 = ignore vanilla weather fog, 1 = fully vanilla-driven.
 FoggyWeatherImpact = -1.0           # UNOFFICIAL (2026-11-13), outdoors, applies immediately, -1 = off (WeatherImpact for every weather, as before). 0-2: WeatherImpact for FOGGY weather. One WeatherImpact either greys clear days from 50 m or strips the fog from foggy ones; with this set, WeatherImpact counts in clear weather and this in fog, by the weather's own fog distance (the two keys below).
 FoggyWeatherFar = 12000.0           # UNOFFICIAL (2026-11-13), with FoggyWeatherImpact: a weather whose fog far distance is this or nearer (game units) counts as fully foggy.
@@ -3153,9 +3153,9 @@ HeightInfluence = 1.0               # 1 = normal height-based falloff. 0 = unifo
 Extinction = 3.0                    # Light lost to absorption when seen through the fog.
 Inscattering = 1.6                  # Light gained from scattering when seen through the fog.
 WindAngle = 45.0                    # Compass direction (degrees) the fog's density noise drifts toward.
-WindSpeed = 0.3                     # Speed of the fog's density noise animation.
+WindSpeed = 0.3 # [0.0-5.0] Speed of the fog's density noise animation.
 NoiseScale = 1.0                    # World-space frequency of the procedural 3D density noise.
-NoiseStrength = 0.7                 # How much the procedural noise modulates density (0 = flat, 1 = fully noise-driven).
+NoiseStrength = 0.7 # [0.0-2.0] How much the procedural noise modulates density (0 = flat, 1 = fully noise-driven).
 PhaseAsymmetry = 0.6                # Henyey-Greenstein scattering asymmetry toward the sun (higher = stronger "silver lining" look facing the sun).
 SunGlow = 0.25                         # UNOFFICIAL (2026-10-15) [0-2]: the fog's bright glow round the sun (strongest with a low sun and distant fog toward it). 0.25 keeps a soft glow about as bright as the sun without fog; 1 = as in the mod before (the sun looked blown out with the fog on). 0: no glow.
 ShadowStrength = 1.0                # Blend of the shadow-cascade visibility term on the sun's in-scattered light (0 = skip shadow sampling entirely, cheaper).
@@ -3171,7 +3171,7 @@ AerialTintG = 0.7                   # Manual aerial-perspective tint color (gree
 AerialTintB = 1.0                   # Manual aerial-perspective tint color (blue), used when AerialTintBlend > 0.
 DistantFogStart = -1.0              # [-1-150000] UNOFFICIAL, outdoors, applies immediately: hard start distance (game units, 70 = 1 m) overriding DistantFogRange for distant horizon fog. -1 = use DistantFogRange.
 DistantFogRange = 0.9               # Range of the distance fog that blends mountains/terrain into the sky near the horizon.
-DistantFogBlend = 0.3               # Blending power of the distant fog.
+DistantFogBlend = 0.3 # [0.0-2.0] Blending power of the distant fog.
 DistantFogHeight = 0.3              # Height limit for the distant fog. If set to 0, uses the sky as a mask instead.
 EdgeAA = 0.4                        # Strength of the inverted distant-fog term that specifically feathers the terrain/sky silhouette edge, to hide aliasing there.
 MinDensityFloor = 0.0               # Guarantees at least this fraction of the flat/distance-only density everywhere, regardless of height -- a single height falloff tuned to look right in low-lying terrain (river valleys, lowlands) can crush to unnaturally clear air on terrain well above that reference (hills, mountains, plateaus elsewhere on the map). Raising this adds a height-agnostic baseline haze there without diluting the height-based falloff's own shape near the ground, where it's already denser than the floor. 0 = disabled, matches prior behavior exactly.
@@ -3208,15 +3208,15 @@ Saturation = 0.85                   # [0.0-2.0] UNOFFICIAL (2026-11-28), live: c
 
 [_Shaders.VolumetricFog.Night]
 GameFogFloorScale = 1.0             # UNOFFICIAL (2026-10-30), [0-2], with [Shaders.VolumetricFog.Main] GameFogFloor: its share by night, fading in through dusk as the other Night settings do. 1 = the game's fog by night too (the game's night fog is heavy: about 32 % at 20000 units in clear weather); 0 = the mod's own night fog only.
-DensityScale = 1.0                  # Multiplier on the mod-authored density (BaseDensity and its noise/wind animation) specifically at night, fading in smoothly through dusk the same way NightAmbientStrength does. 1.0 = no change from daytime. Raise for moodier, thicker night fog; lower for clearer nights. Has no effect on the vanilla-weather-anchored portion of density (WeatherImpact) or in interiors.
-AmountScale = 1.0                   # Multiplier on the final fog Amount (Main's) specifically at night, fading in the same way as DensityScale. 1.0 = no change. Use this for an overall night fog opacity push/pull independent of density shape.
+DensityScale = 1.0 # [0.0-4.0] Multiplier on the mod-authored density (BaseDensity and its noise/wind animation) specifically at night, fading in smoothly through dusk the same way NightAmbientStrength does. 1.0 = no change from daytime. Raise for moodier, thicker night fog; lower for clearer nights. Has no effect on the vanilla-weather-anchored portion of density (WeatherImpact) or in interiors.
+AmountScale = 1.0 # [0.0-3.0] Multiplier on the final fog Amount (Main's) specifically at night, fading in the same way as DensityScale. 1.0 = no change. Use this for an overall night fog opacity push/pull independent of density shape.
 StartDistance = -1.0                # [-1-100000] UNOFFICIAL, outdoors, applies immediately: distance from you (game units, 70 = 1 m) where volumetric fog begins at night, fading through dusk. -1 = use daytime StartDistance.
-HeightFalloffScale = 1.0            # Multiplier on HeightFalloff specifically at night, fading in the same way as DensityScale. 1.0 = no change. Raise for fog that hugs the ground tighter at night; lower to let it spread higher.
+HeightFalloffScale = 1.0 # [0.0-3.0] Multiplier on HeightFalloff specifically at night (the shader divides height by this value), fading in the same way as DensityScale. 1.0 = no change. Lower for fog that hugs the ground tighter at night; raise to let it spread higher.
 MaxHeightOffset = 0.0                # Additive offset (same thousands-of-units convenience scale as Main's MaxHeight) applied to the height-fog reference specifically at night, fading in the same way as DensityScale. 0.0 = no change. Raise to have fog appear to pool higher at night ("sea level" rising after dark); lower to sink it.
 NoiseStrengthScale = 1.0            # Multiplier on NoiseStrength specifically at night, fading in the same way as DensityScale. 1.0 = no change. Raise for patchier, more uneven night fog; lower for a flatter, more uniform night layer.
 WindSpeedScale = 1.0                # Multiplier on WindSpeed specifically at night, fading in the same way as DensityScale. 1.0 = no change. Lower for stiller, more settled-looking night fog; raise for faster night drift.
 ExtinctionScale = 1.0               # Multiplier on Extinction specifically at night, fading in the same way as DensityScale. 1.0 = no change. Raise to make night fog obscure more of what's behind it; lower to keep it thinner/more see-through.
-InscatteringScale = 1.0             # Multiplier on Inscattering specifically at night, fading in the same way as DensityScale. 1.0 = no change. Raise for brighter, more self-luminous-looking night fog; lower for darker, more light-absorbing fog.
+InscatteringScale = 1.0 # [0.0-3.0] Multiplier on Inscattering specifically at night, fading in the same way as DensityScale. 1.0 = no change. Raise for brighter, more self-luminous-looking night fog; lower for darker, more light-absorbing fog.
 TintR = 1.0                         # Red channel of a multiplicative color tint applied to the fog color specifically at night, fading in the same way as DensityScale. 1.0/1.0/1.0 (with TintG/TintB) = no change. Lower to push night fog color away from white, e.g. toward blue/grey.
 TintG = 1.0                         # Green channel of the night fog color tint. See TintR.
 TintB = 1.0                         # Blue channel of the night fog color tint. See TintR.
@@ -3269,25 +3269,25 @@ LampHazeShadowTemporal = 0.8        # UNOFFICIAL (2026-11-12), [0-0.95], with La
 Enabled = true                      # Volumetric fog shader tinted by the sun. Rendered after shadows and other effects for more accurate effect.
 
 [_Shaders.Water.Default]
-causticsStrength = 3.0              # Caustic strength underwater. Caustics seen from above water not currently supported
+causticsStrength = 3.0 # [0.0-10.0] Caustic strength underwater. Caustics seen from above water not currently supported
 causticsStrengthS = 0.2             # Godrays intensity underwater.
-choppiness = 0.7                    # Exponent for the waves normals. A higher value will create more defined wave crests.
-depthDarkness = 1.0                 # How much light reaches the bottom of the water.
+choppiness = 0.7 # [0.0-3.0] Linear steepness multiplier for wave normals. Higher values create sharper, taller wave crests.
+depthDarkness = 1.0 # [0.0-10.0] How dark water gets with depth (0.0-1.0 controls surface clarity; higher increases underwater absorption).
 inExtCoeff_B = 1.0                  # Underwater fog color tint (blue component).
 inExtCoeff_G = 1.0                  # Underwater fog color tint (green component).
 inExtCoeff_R = 1.0                  # Underwater fog color tint (red component).
 inScattCoeff = 1.0                  # Underwater scattering modifier, higher values lead to less brightness.
-reflectivity = 1.0                  # Multiplier for the strength of reflections on the surface.
-shoreFactor = 6.0                   # Size of the shore fading area on shallow slope areas.
+reflectivity = 1.0 # [0.0-2.0] Multiplier for the strength of reflections on the surface.
+shoreFactor = 6.0 # [0.0-8.0] Size of the shore fading area on shallow slope areas.
 shoreMovement = 0.3                 # Speed of wave movement in the shore.
-turbidity = 3.0                     # Water murkiness.
-waveSpeed = 0.7                     # Speed multiplier for waves animation.
-waveWidth = 0.8                     # Multiplier for the wave texture size.
-refractionPower = 0.2               # Multiplier for the refraction.
+turbidity = 3.0 # [0.0-10.0] Water murkiness.
+waveSpeed = 0.7 # [0.0-4.0] Speed multiplier for waves animation.
+waveWidth = 0.8 # [0.1-4.0] UV frequency multiplier for the wave texture (higher tiles smaller ripples; lower stretches larger waves).
+refractionPower = 0.2 # [0.0-2.0] Multiplier for the refraction.
 
 [_Shaders.Water.Interiors]
 choppiness = 0.5                    # Exponent for the waves normals. A higher value will create more defined wave crests.
-depthDarkness = 10.0                # How much light reaches the bottom of the water.
+depthDarkness = 10.0 # [0.0-20.0] How dark underwater becomes indoors with depth.
 reflectivity = 0.0                  # Multiplier for the strength of reflections on the surface.
 shoreFactor = 6.0                   # Size of the shore fading area on shallow slope areas.
 shoreMovement = 0.6                 # Speed of wave movement in the shore.
@@ -3298,7 +3298,7 @@ refractionPower = 0.2               # Multiplier for the refraction.
 
 [_Shaders.Water.Placed]
 choppiness = 0.5                    # Exponent for the waves normals. A higher value will create more defined wave crests.
-depthDarkness = 10.0                # How much light reaches the bottom of the water.
+depthDarkness = 10.0 # [0.0-20.0] How much light reaches the bottom of placed water planes (above 1.0 gives full clarity attenuation).
 reflectivity = 0.0                  # Multiplier for the strength of reflections on the surface.
 shoreFactor = 6.0                   # Size of the shore fading area on shallow slope areas.
 shoreMovement = 0.6                 # Speed of wave movement in the shore.
@@ -3311,11 +3311,11 @@ refractionPower = 0.2               # Multiplier for the refraction.
 Enabled = true                      # Replaces water shaders with a custom shader.
 
 [_Shaders.WaterLens.Main]
-Amount = 0.1
+Amount = 0.1 # [0.0-1.0] Refraction drop strength when exiting water.
 Time = 180.0
 TimeMultA = 0.1
 TimeMultB = 0.2
-Viscosity = 0.05
+Viscosity = 0.05 # [0.0-1.0] Refraction normal bend multiplier.
 
 [_Shaders.WaterLens.Status]
 Enabled = true                      # Short refraction water drop animation on the lens when exiting water.

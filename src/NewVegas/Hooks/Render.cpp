@@ -36,6 +36,7 @@
 #include "../../core/PlantWind.h"	// UNOFFICIAL 2026-10-20 plant wind ([Shaders.Plants.Wind])
 #include "../../core/EffectSelfTest.h"
 #include "../../core/MaterialRules.h"
+#include "../../core/MaterialEditor.h"
 #include "../../core/PbrPop.h"	// UNOFFICIAL 2026-10-18 PBR pop-in: SpecularFade, SpecularLODPasses (+ test diagnostic)
 #include "../../core/CasterView.h"	// UNOFFICIAL 2026-10-28, diagnostic: which objects cast into the sun cascade that covers them
 #include "../../core/LinearScene.h"	// UNOFFICIAL 2026-10-28 LinearScene: the world's main list kept in linear light
@@ -1861,6 +1862,55 @@ namespace MaterialRulesDraw {
 	static std::unordered_set<std::string> LoggedMatches;	// deduplicates LogMatches lines per (texture, resolved class)
 	static float Current[12] = {};
 	static bool Active = false;		// Current holds a rule's values (sent; resent after each bind)
+	static std::unordered_map<std::string, MaterialRules::Rule> LiveOverrides;
+
+	static std::string NormalizedDiffuseOf(NiGeometry* geometry, const NiSourceTexture** outDiffuse = nullptr) {
+		if (!geometry) return {};
+		BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
+		if (!property) return {};
+		const UInt32 vtable = *(UInt32*)property;
+		if (vtable != 0x10AE0D0 && vtable != 0x10B9910) return {};
+		if (property->ulFlags[0] & BSShaderProperty::Landscape) return {};
+		BSShaderPPLightingProperty* lighting = (BSShaderPPLightingProperty*)property;
+		const NiSourceTexture* diffuse = lighting->ppTextures[0] ? lighting->ppTextures[0][0] : nullptr;
+		if (!diffuse || !diffuse->ddsPath1 || !diffuse->ddsPath1[0]) return {};
+		if (outDiffuse) *outDiffuse = diffuse;
+		return MaterialRules::Normalize(diffuse->ddsPath1);
+	}
+
+	static const MaterialRules::Rule* LiveOverrideOf(NiGeometry* geometry) {
+		if (LiveOverrides.empty() || !geometry) return nullptr;
+		const std::string norm = NormalizedDiffuseOf(geometry);
+		if (norm.empty()) return nullptr;
+		auto it = LiveOverrides.find(norm);
+		return it != LiveOverrides.end() ? &it->second : nullptr;
+	}
+
+	static void InvalidateCaches() {
+		ByTexture.clear();
+		ByMeshName.clear();
+		LoggedMatches.clear();
+		Active = false;
+	}
+
+	static void ReloadFromDisk() {
+		Loaded = true;
+		const std::string pathText = Paths::ReadPath(Paths::ModuleDir(), Paths::File::Materials);
+		const char* path = pathText.c_str();
+		std::ifstream file(path, std::ios::binary);
+		if (!file) {
+			Table = MaterialRules::Table();
+			InvalidateCaches();
+			Logger::Log("MaterialRules: %s not found on reload, rules cleared.", path);
+			return;
+		}
+		std::stringstream text;
+		text << file.rdbuf();
+		std::string errors;
+		if (!Table.Load(text.str(), errors)) Logger::Log("MaterialRules: lines skipped in %s:\n%s", path, errors.c_str());
+		InvalidateCaches();
+		Logger::Log("MaterialRules: reloaded %d classes from %s.", Table.Count() - 1, path);
+	}
 
 	static void Load() {
 		Loaded = true;
@@ -1974,6 +2024,8 @@ namespace MaterialRulesDraw {
 	static int SssModelFor(NiGeometry* geometry, int ruleHint = -1) {
 		if (!geometry) return 0;
 		if (!Loaded) Load();
+		if (const MaterialRules::Rule* live = LiveOverrideOf(geometry))
+			return MaterialRules::SssModelId(live->Sss);
 		int rule;
 		if (LeanHooks::On && ruleHint >= 0) {
 			rule = ruleHint;
@@ -1996,14 +2048,16 @@ namespace MaterialRulesDraw {
 			return -1;
 		}
 		if (!Loaded) Load();
-		const int index = pass && pass->geometry ? RuleFor(pass->geometry, pbr->MaterialRulesSettings.LogMatches) : 0;
-		const int hint = pass && pass->geometry ? index : -1;
+		const MaterialRules::Rule* live = pass && pass->geometry ? LiveOverrideOf(pass->geometry) : nullptr;
+		const int index = (!live && pass && pass->geometry) ? RuleFor(pass->geometry, pbr->MaterialRulesSettings.LogMatches) : 0;
+		const int hint = live ? -2 : ((pass && pass->geometry) ? index : -1);
 		float values[12] = {
 			0.0f, 0.0f, 0.0f, 1.0f,
 			-1.0f, -1.0f, pbr->MaterialRough.z, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f };
-		if (index) {
-			const MaterialRules::Rule& rule = Table.Get(index);
+		const MaterialRules::Rule* resolvedRule = live ? live : (index ? &Table.Get(index) : nullptr);
+		if (resolvedRule) {
+			const MaterialRules::Rule& rule = *resolvedRule;
 			const bool metal = pbr->MaterialRulesSettings.MetalOn && rule.Metal != MaterialRules::MetalOff;
 			values[0] = 1.0f;
 			values[1] = metal ? rule.Strength : 0.0f;
@@ -2035,9 +2089,10 @@ namespace MaterialRulesDraw {
 bool RtMaterialRuleOf(NiGeometry* geometry, float* roughness, float* metal) {
 	*roughness = -1.0f; *metal = -1.0f;
 	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
-	const int index = geometry ? MaterialRulesDraw::RuleFor(geometry, false) : 0;
-	if (!index) return false;
-	const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(index);
+	const MaterialRules::Rule* live = geometry ? MaterialRulesDraw::LiveOverrideOf(geometry) : nullptr;
+	const int index = (!live && geometry) ? MaterialRulesDraw::RuleFor(geometry, false) : 0;
+	if (!live && !index) return false;
+	const MaterialRules::Rule& rule = live ? *live : MaterialRulesDraw::Table.Get(index);
 	if (rule.RoughMin >= 0.0f && rule.RoughMax >= 0.0f) *roughness = 0.5f * (rule.RoughMin + rule.RoughMax);
 	if (rule.Metal == MaterialRules::MetalFull) *metal = rule.Strength;
 	else if (rule.Metal == MaterialRules::MetalOff) *metal = 0.0f;
@@ -2048,6 +2103,8 @@ bool RtMaterialRuleOf(NiGeometry* geometry, float* roughness, float* metal) {
 // RtCore's glass panes ("glass") and foliage cards ("plant") for the path tracer
 const char* RtMaterialClassOf(NiGeometry* geometry) {
 	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
+	if (const MaterialRules::Rule* live = geometry ? MaterialRulesDraw::LiveOverrideOf(geometry) : nullptr)
+		return live->Name.c_str();
 	const int index = geometry ? MaterialRulesDraw::RuleFor(geometry, false) : 0;
 	return index ? MaterialRulesDraw::Table.Get(index).Name.c_str() : "";
 }
@@ -2068,7 +2125,7 @@ namespace RmaosDraw {
 	// LastSeenMs: UNOFFICIAL 2026-11-12, the texture's size over all mip levels, when a draw last used it (BudgetClockMs) and when a
 	// draw last asked for this path at all (FrameNowMs))
 	struct Map { std::string File; IDirect3DTexture9* Texture = nullptr; bool Missing = false; bool Queued = false; double ArrivedMs = 0.0;
-		bool InBsa = false; ID3D9NvrExtSharedImage* SharedImg = nullptr; uint64_t RemoteId = 0;
+		bool InBsa = false; ID3D9NvrExtSharedImage* SharedImg = nullptr; uint64_t RemoteId = 0; UInt32 AssetWidth = 0, AssetHeight = 0;
 		std::string CoatFile; IDirect3DTexture9* CoatTexture = nullptr; bool CoatMissing = false; bool CoatQueued = false; unsigned long long CoatBytes = 0;
 		bool CoatInBsa = false; ID3D9NvrExtSharedImage* CoatSharedImg = nullptr; uint64_t CoatRemoteId = 0;
 		float ReflRough = -1.0f; unsigned ReflGeneration = 0;	// UNOFFICIAL 2026-10-21 RoughnessOverrides (core/ReflMaterial.h), cached per map
@@ -2113,6 +2170,35 @@ namespace RmaosDraw {
 	static float FadeSeconds = 0.0f;
 	static double FrameNowMs = 0.0;
 	static int Loaded = 0;
+	struct EditorBackup {
+		IDirect3DTexture9* Tex = nullptr;
+		ID3D9NvrExtSharedImage* SharedImg = nullptr;
+		uint64_t RemoteId = 0;
+		UInt32 AssetWidth = 0;
+		UInt32 AssetHeight = 0;
+		unsigned long long Bytes = 0;
+		std::string File;
+		bool Missing = true;
+		bool InBsa = false;
+		IDirect3DTexture9* CoatTexture = nullptr;
+		ID3D9NvrExtSharedImage* CoatSharedImg = nullptr;
+		uint64_t CoatRemoteId = 0;
+		unsigned long long CoatBytes = 0;
+		std::string CoatFile;
+		bool CoatMissing = true;
+		bool CoatInBsa = false;
+		IDirect3DTexture9* PreviewTex = nullptr;
+	};
+	static std::unordered_map<std::string, EditorBackup> EditorPreviews;
+
+	static bool IsPreviewMap(const Map* map) {
+		if (!map || EditorPreviews.empty()) return false;
+		for (const auto& kv : EditorPreviews) {
+			auto it = ByPath.find(kv.first);
+			if (it != ByPath.end() && &it->second == map) return true;
+		}
+		return false;
+	}
 	// UNOFFICIAL 2026-11-09 FromGameData ([Shaders.PBR.EnvMaps] FromGameData, restart to compile it in, then live; Includes/Object.hlsl
 	// NVR_EnvData): per object, pixel c94 = { 1 on, the env-map strength (0: no Environment_Mapping flag, or an eye / window), 1 = its "_m"
 	// mask (texture slot 5) is bound on s2, the NoMask share }. Eyes have their own variant and windows are glass: neither is made metal.
@@ -2150,6 +2236,33 @@ namespace RmaosDraw {
 		return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 	}
 
+	static void BuildCandidateRelPaths(const std::string& path, std::vector<std::string>& outCandidates, std::string& outDefaultRel) {
+		outCandidates.clear();
+		outDefaultRel.clear();
+		if (path.size() < 13 || path.compare(path.size() - 4, 4, ".dds") != 0) return;
+		const std::string base = path.substr(0, path.size() - 4);
+		std::vector<std::string> stems = { base };
+		if (base.size() > 2 && base.compare(base.size() - 2, 2, "_d") == 0) stems.push_back(base.substr(0, base.size() - 2));
+		// Fallback for 1st-person viewmodel textures ("1stperson<gun>.dds" or "1stperson_<gun>.dds") whose _rmaos shares the world filename
+		{
+			const size_t slash = base.find_last_of("\\/");
+			const size_t nameStart = (slash == std::string::npos) ? 0 : slash + 1;
+			if (base.compare(nameStart, 9, "1stperson") == 0) {
+				const size_t stripLen = (base.size() > nameStart + 9 && base[nameStart + 9] == '_') ? 10 : 9;
+				if (base.size() > nameStart + stripLen) {
+					const std::string stripped = base.substr(0, nameStart) + base.substr(nameStart + stripLen);
+					stems.push_back(stripped);
+					if (stripped.size() > 2 && stripped.compare(stripped.size() - 2, 2, "_d") == 0)
+						stems.push_back(stripped.substr(0, stripped.size() - 2));
+				}
+			}
+		}
+		for (const std::string& stem : stems) outCandidates.push_back(stem + "_rmaos.dds");
+		if (base.compare(0, 13, "textures\\pbr\\") != 0)
+			for (const std::string& stem : stems) outCandidates.push_back("textures\\pbr\\" + stem.substr(9) + "_rmaos.dds");
+		outDefaultRel = outCandidates.empty() ? std::string() : outCandidates[0];
+	}
+
 	// The map for a normalised diffuse path ("textures\...\x.dds"), looked up on disk the first time.
 	static Map* Find(const std::string& path, bool log) {
 		auto known = ByPath.find(path);
@@ -2175,9 +2288,8 @@ namespace RmaosDraw {
 			}
 		}
 		std::vector<std::string> candidates;
-		for (const std::string& stem : stems) candidates.push_back(stem + "_rmaos.dds");
-		if (base.compare(0, 13, "textures\\pbr\\") != 0)
-			for (const std::string& stem : stems) candidates.push_back("textures\\pbr\\" + stem.substr(9) + "_rmaos.dds");
+		std::string unusedDefaultRel;
+		BuildCandidateRelPaths(path, candidates, unusedDefaultRel);
 		for (const std::string& c : candidates) {
 			const std::string file = "Data\\" + c;
 			if (Exists(file)) {
@@ -2228,7 +2340,7 @@ namespace RmaosDraw {
 		if (!CapTextureLookup(ByTexture, ByTextureCap, ByTextureCleared) || ByPath.size() < 16384) return;
 		for (auto entry = ByPath.begin(); entry != ByPath.end();) {
 			const Map& map = entry->second;
-			if (!map.Texture && !map.CoatTexture && !map.Queued && !map.CoatQueued && FrameNowMs - map.LastSeenMs > 600000.0) entry = ByPath.erase(entry); else ++entry;
+			if (!map.Texture && !map.CoatTexture && !map.Queued && !map.CoatQueued && FrameNowMs - map.LastSeenMs > 600000.0 && EditorPreviews.find(entry->first) == EditorPreviews.end()) entry = ByPath.erase(entry); else ++entry;
 		}
 	}
 
@@ -2282,19 +2394,26 @@ namespace RmaosDraw {
 	// Not held anywhere else: the object shaders' sampler is NVR_RmaosMap, not a TESR_ one, so no ShaderRecord caches the pointer
 	// (ShaderManager::ClearShaderSamplers has nothing to clear); ReflMaterial takes a yes / no and a roughness, not the texture; state
 	// blocks and the effects' GetTexture saves hold their own reference. A stage that could not be read counts as holding it if it is 2.
+	static void DetachTexture(IDirect3DTexture9* tex, Stages& stages) {
+		if (!tex) return;
+		GpuDrivenWorld::ForgetRawTexture(tex);
+		NiDX9RenderState* state = TheRenderManager ? TheRenderManager->renderState : nullptr;
+		IDirect3DDevice9* dev = TheRenderManager ? TheRenderManager->device : nullptr;
+		if (!dev) return;
+		for (DWORD stage = 0; stage < 16; stage++) {
+			const bool onDevice = stages.Known[stage] ? stages.Bound[stage] == tex : stage == 2;
+			if (!onDevice && (!state || state->unk10A0[stage] != (UInt32)tex)) continue;
+			dev->SetTexture(stage, nullptr);
+			if (state) state->NoteDeviceTexture(stage, nullptr);
+			stages.Bound[stage] = nullptr;
+			stages.Known[stage] = true;
+		}
+	}
+
 	static void Drop(Map& map, Stages& stages) {
-		NiDX9RenderState* state = TheRenderManager->renderState;
 		auto dropTex = [&](IDirect3DTexture9*& tex, unsigned long long& bytes, ID3D9NvrExtSharedImage*& sharedImg, uint64_t& remoteId) {
 			if (!tex) return;
-			GpuDrivenWorld::ForgetRawTexture(tex);
-			for (DWORD stage = 0; stage < 16; stage++) {
-				const bool onDevice = stages.Known[stage] ? stages.Bound[stage] == tex : stage == 2;
-				if (!onDevice && state->unk10A0[stage] != (UInt32)tex) continue;
-				TheRenderManager->device->SetTexture(stage, nullptr);
-				state->NoteDeviceTexture(stage, nullptr);
-				stages.Bound[stage] = nullptr;
-				stages.Known[stage] = true;
-			}
+			DetachTexture(tex, stages);
 			if (sharedImg) {
 				if (auto* asset = AssetBank::GetExtAsset())
 					asset->SetTextureOverride(tex, nullptr);
@@ -2322,22 +2441,27 @@ namespace RmaosDraw {
 	static void ShutdownAssetBank() {
 		PendingAssets.clear();
 		auto* asset = AssetBank::GetExtAsset();
+		auto clean = [&](IDirect3DTexture9* tex, ID3D9NvrExtSharedImage*& sharedImg, uint64_t& remoteId) {
+			if (tex) GpuDrivenWorld::ForgetRawTexture(tex);
+			if (sharedImg) {
+				if (asset && tex) asset->SetTextureOverride(tex, nullptr);
+				sharedImg->Release();
+				sharedImg = nullptr;
+			}
+			if (remoteId) {
+				AssetBank::ReleaseRemoteResource(remoteId);
+				remoteId = 0;
+			}
+		};
 		for (Map* map : Held) {
 			if (!map) continue;
-			auto clean = [&](IDirect3DTexture9* tex, ID3D9NvrExtSharedImage*& sharedImg, uint64_t& remoteId) {
-				if (tex) GpuDrivenWorld::ForgetRawTexture(tex);
-				if (sharedImg) {
-					if (asset && tex) asset->SetTextureOverride(tex, nullptr);
-					sharedImg->Release();
-					sharedImg = nullptr;
-				}
-				if (remoteId) {
-					AssetBank::ReleaseRemoteResource(remoteId);
-					remoteId = 0;
-				}
-			};
 			clean(map->Texture, map->SharedImg, map->RemoteId);
 			clean(map->CoatTexture, map->CoatSharedImg, map->CoatRemoteId);
+		}
+		for (auto& kv : EditorPreviews) {
+			EditorBackup& bk = kv.second;
+			clean(bk.Tex, bk.SharedImg, bk.RemoteId);
+			clean(bk.CoatTexture, bk.CoatSharedImg, bk.CoatRemoteId);
 		}
 	}
 
@@ -2453,7 +2577,7 @@ namespace RmaosDraw {
 		static std::vector<Map*> unseen;
 		unseen.clear();
 		const double before = BudgetClockMs - 1000.0 * EffectiveKeepSeconds;
-		for (Map* map : Held) if (map->LastDrawMs <= before) unseen.push_back(map);
+		for (Map* map : Held) if (map->LastDrawMs <= before && !IsPreviewMap(map)) unseen.push_back(map);
 		if (unseen.empty()) {
 			ScanAtMs = FrameNowMs + 1000.0;	// nothing old enough: looked at again in a second, not every frame
 			if (HeldBytes > budget && !ToldAllInUse) {
@@ -2518,7 +2642,7 @@ namespace RmaosDraw {
 			bool& dstMissing = p.IsCoat ? target.CoatMissing : target.Missing;
 
 			if (item.comp.status == 0 && item.image) {
-				if (dstTex) {
+				if (dstTex || IsPreviewMap(&target)) {
 					item.image->Release();
 					if (item.comp.resourceId) AssetBank::ReleaseRemoteResource(item.comp.resourceId);
 					dstQueued = false;
@@ -2534,6 +2658,7 @@ namespace RmaosDraw {
 					dstTex = stub;
 					dstShared = item.image;
 					dstRemote = item.comp.resourceId;
+					if (!p.IsCoat) { target.AssetWidth = item.comp.width; target.AssetHeight = item.comp.height; }
 					dstBytes = item.comp.allocationSize;
 					if (!p.IsCoat) target.ArrivedMs = CpuTimer::NowMs();
 					target.LastDrawMs = BudgetClockMs;
@@ -2590,6 +2715,12 @@ namespace RmaosDraw {
 			// texture is counted: its bytes, in Held, and as drawn now, so it has KeepSeconds to be seen before it can be released.
 			// (A map that already has a texture cannot come here, one read at a time; if it ever did, the new one is not kept.)
 			Map& target = *job.Target;
+			if (IsPreviewMap(&target)) {
+				if (texture) texture->Release();
+				if (job.IsCoat) target.CoatQueued = false;
+				else target.Queued = false;
+				continue;
+			}
 			if (job.IsCoat) {
 				target.CoatQueued = false;
 				if (texture && target.CoatTexture) texture->Release();
@@ -2877,6 +3008,310 @@ namespace RmaosDraw {
 	}
 
 	int LoadedCount() { return Loaded; }
+
+	static bool SetLivePreview(const std::string& normPath, IDirect3DTexture9* previewTex) {
+		EnsureChecked();
+		if (normPath.empty() || !previewTex) return false;
+		Map* map = Find(normPath, false);
+		if (!map) return false;
+		Stages stages;
+		auto it = EditorPreviews.find(normPath);
+		if (it == EditorPreviews.end()) {
+			EditorBackup bk;
+			bk.Tex = map->Texture;
+			bk.SharedImg = map->SharedImg;
+			bk.RemoteId = map->RemoteId;
+			bk.AssetWidth = map->AssetWidth;
+			bk.AssetHeight = map->AssetHeight;
+			bk.Bytes = map->Bytes;
+			bk.File = map->File;
+			bk.Missing = map->Missing;
+			bk.InBsa = map->InBsa;
+			bk.CoatTexture = map->CoatTexture;
+			bk.CoatSharedImg = map->CoatSharedImg;
+			bk.CoatRemoteId = map->CoatRemoteId;
+			bk.CoatBytes = map->CoatBytes;
+			bk.CoatFile = map->CoatFile;
+			bk.CoatMissing = map->CoatMissing;
+			bk.CoatInBsa = map->CoatInBsa;
+			it = EditorPreviews.emplace(normPath, std::move(bk)).first;
+		}
+		EditorBackup& bk = it->second;
+		if (bk.PreviewTex == previewTex) {
+			// Same texture object updated in place: force bindless/device refresh without leaking refs.
+			DetachTexture(previewTex, stages);
+			ByTexture.clear();
+			return true;
+		}
+		if (bk.PreviewTex) {
+			DetachTexture(bk.PreviewTex, stages);
+			bk.PreviewTex->Release();
+			bk.PreviewTex = nullptr;
+		}
+		if (map->Texture && map->Texture != bk.PreviewTex) DetachTexture(map->Texture, stages);
+		if (map->CoatTexture) DetachTexture(map->CoatTexture, stages);
+		previewTex->AddRef();
+		bk.PreviewTex = previewTex;
+		map->Texture = previewTex;
+		map->SharedImg = nullptr;
+		map->RemoteId = 0;
+		map->Missing = false;
+		map->InBsa = false;
+		map->Queued = false;
+		map->CoatTexture = nullptr;
+		map->CoatSharedImg = nullptr;
+		map->CoatRemoteId = 0;
+		map->CoatMissing = true;
+		map->CoatQueued = false;
+		map->ArrivedMs = -1.0e9;
+		map->LastSeenMs = FrameNowMs;
+		map->LastDrawMs = BudgetClockMs;
+		map->ReflGeneration = 0;
+		ByTexture.clear();
+		return true;
+	}
+
+	static void ClearLivePreview(const std::string& normPath) {
+		auto it = EditorPreviews.find(normPath);
+		if (it == EditorPreviews.end()) return;
+		Stages stages;
+		EditorBackup bk = std::move(it->second);
+		EditorPreviews.erase(it);
+		if (bk.PreviewTex) {
+			DetachTexture(bk.PreviewTex, stages);
+			bk.PreviewTex->Release();
+		}
+		auto mapIt = ByPath.find(normPath);
+		if (mapIt != ByPath.end()) {
+			Map& map = mapIt->second;
+			map.Texture = bk.Tex;
+			map.SharedImg = bk.SharedImg;
+			map.RemoteId = bk.RemoteId;
+			map.AssetWidth = bk.AssetWidth;
+			map.AssetHeight = bk.AssetHeight;
+			map.Bytes = bk.Bytes;
+			map.File = bk.File;
+			map.Missing = bk.Missing;
+			map.InBsa = bk.InBsa;
+			map.CoatTexture = bk.CoatTexture;
+			map.CoatSharedImg = bk.CoatSharedImg;
+			map.CoatRemoteId = bk.CoatRemoteId;
+			map.CoatBytes = bk.CoatBytes;
+			map.CoatFile = bk.CoatFile;
+			map.CoatMissing = bk.CoatMissing;
+			map.CoatInBsa = bk.CoatInBsa;
+			map.ReflGeneration = 0;
+			map.LastSeenMs = FrameNowMs;
+		}
+		ByTexture.clear();
+	}
+
+	static void ClearAllLivePreviews() {
+		if (EditorPreviews.empty()) return;
+		std::vector<std::string> keys;
+		keys.reserve(EditorPreviews.size());
+		for (const auto& kv : EditorPreviews) keys.push_back(kv.first);
+		for (const std::string& k : keys) ClearLivePreview(k);
+	}
+
+	static bool CommitSavedLooseMap(const std::string& normPath, const std::string& fullFilePath, const std::vector<char>& ddsBytes) {
+		EnsureChecked();
+		if (normPath.empty() || ddsBytes.empty() || !TheRenderManager || !TheRenderManager->device) return false;
+		IDirect3DTexture9* fresh = nullptr;
+		std::vector<char> loadBytes = ddsBytes;
+		char why[256] = {};
+		DdsTranscode::ToLegacy(loadBytes, why, sizeof(why));
+		if (FAILED(D3DXCreateTextureFromFileInMemoryEx(TheRenderManager->device, loadBytes.data(), (UINT)loadBytes.size(),
+			D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+			D3DX_DEFAULT, D3DX_DEFAULT, 0, nullptr, nullptr, &fresh)) || !fresh) {
+			return false;
+		}
+
+		Map* map = Find(normPath, false);
+		if (!map) {
+			fresh->Release();
+			return false;
+		}
+		Stages stages;
+		bool hadHeldEntry = std::find(Held.begin(), Held.end(), map) != Held.end();
+		auto it = EditorPreviews.find(normPath);
+		if (it != EditorPreviews.end()) {
+			EditorBackup bk = std::move(it->second);
+			EditorPreviews.erase(it);
+			if (bk.PreviewTex) {
+				DetachTexture(bk.PreviewTex, stages);
+				bk.PreviewTex->Release();
+			}
+			map->Texture = bk.Tex;
+			map->SharedImg = bk.SharedImg;
+			map->RemoteId = bk.RemoteId;
+			map->Bytes = bk.Bytes;
+			map->CoatTexture = bk.CoatTexture;
+			map->CoatSharedImg = bk.CoatSharedImg;
+			map->CoatRemoteId = bk.CoatRemoteId;
+			map->CoatBytes = bk.CoatBytes;
+			map->CoatFile = bk.CoatFile;
+			map->CoatMissing = bk.CoatMissing;
+			map->CoatInBsa = bk.CoatInBsa;
+		}
+
+		if (map->Texture) {
+			DetachTexture(map->Texture, stages);
+			if (map->SharedImg) {
+				if (auto* asset = AssetBank::GetExtAsset()) asset->SetTextureOverride(map->Texture, nullptr);
+				map->SharedImg->Release();
+				map->SharedImg = nullptr;
+			}
+			if (map->RemoteId) {
+				AssetBank::ReleaseRemoteResource(map->RemoteId);
+				map->RemoteId = 0;
+			}
+			map->Texture->Release();
+			map->Texture = nullptr;
+			HeldBytes -= (std::min)(HeldBytes, map->Bytes);
+			map->Bytes = 0;
+			if (Loaded > 0) Loaded--;
+		}
+
+		map->File = fullFilePath;
+		map->Missing = false;
+		map->InBsa = false;
+		map->Queued = false;
+		map->Texture = fresh;
+		map->Bytes = BytesOf(fresh);
+		map->ArrivedMs = -1.0e9;
+		map->LastDrawMs = BudgetClockMs;
+		map->LastSeenMs = FrameNowMs;
+		map->ReflGeneration = 0;
+		HeldBytes += map->Bytes;
+		Loaded++;
+		if (!hadHeldEntry) Held.push_back(map);
+
+		ByTexture.clear();
+		Logger::Log("[MaterialEditor] Saved & hot-loaded _rmaos map: %s", fullFilePath.c_str());
+		return true;
+	}
+}
+
+namespace MaterialEditorBridge {
+	bool QueryRule(const std::string& normPath, const char* meshName, MaterialRules::Rule& outRule, bool& outIsFileRule, bool& outHasLiveOverride) {
+		outIsFileRule = false;
+		outHasLiveOverride = false;
+		if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
+		if (normPath.empty()) {
+			outRule = MaterialRules::Rule();
+			return false;
+		}
+		const MaterialRules::MatchResult base = MaterialRulesDraw::Table.MatchDetailed(normPath);
+		outIsFileRule = (base.Kind == MaterialRules::MatchKind::Exact);
+		auto ovIt = MaterialRulesDraw::LiveOverrides.find(normPath);
+		if (ovIt != MaterialRulesDraw::LiveOverrides.end()) {
+			outHasLiveOverride = true;
+			outRule = ovIt->second;
+			return true;
+		}
+		MaterialRules::MeshSignals sig = {};
+		sig.MeshName = meshName ? meshName : "";
+		sig.HasSpecular = true;
+		const int idx = MaterialRulesDraw::Table.RefineWithMesh(base, sig, nullptr, -1, false);
+		outRule = MaterialRulesDraw::Table.Get(idx);
+		return idx > 0;
+	}
+
+	void SetLiveRuleOverride(const std::string& normPath, const MaterialRules::Rule& rule) {
+		if (normPath.empty()) return;
+		MaterialRulesDraw::LiveOverrides[normPath] = rule;
+		MaterialRulesDraw::InvalidateCaches();
+	}
+
+	void ClearLiveRuleOverride(const std::string& normPath) {
+		if (MaterialRulesDraw::LiveOverrides.erase(normPath))
+			MaterialRulesDraw::InvalidateCaches();
+	}
+
+	void ClearAllLiveRuleOverrides() {
+		if (MaterialRulesDraw::LiveOverrides.empty()) return;
+		MaterialRulesDraw::LiveOverrides.clear();
+		MaterialRulesDraw::InvalidateCaches();
+	}
+
+	void ReloadMaterialRulesFromDisk() {
+		MaterialRulesDraw::ReloadFromDisk();
+	}
+
+	RmaosStatus QueryRmaos(const std::string& normPath) {
+		RmaosStatus st;
+		if (normPath.empty()) return st;
+		RmaosDraw::EnsureChecked();
+		std::vector<std::string> candidates;
+		std::string defaultRel;
+		RmaosDraw::BuildCandidateRelPaths(normPath, candidates, defaultRel);
+		const std::string& gameRoot = Paths::GameRoot();
+		auto fullDataPath = [&gameRoot](const std::string& rel) {
+			return gameRoot.empty() ? ("Data\\" + rel) : (gameRoot + "\\Data\\" + rel);
+		};
+		for (const std::string& c : candidates) {
+			const std::string f = "Data\\" + c;
+			if (!st.hasLoose && RmaosDraw::Exists(fullDataPath(c))) {
+				st.hasLoose = true;
+				st.activeFile = f;
+				break;
+			}
+		}
+		for (const std::string& c : candidates) {
+			const std::string f = "Data\\" + c;
+			if (AssetBank::HasBsaSidecar(c)) {
+				st.hasBsa = true;
+				if (st.activeFile.empty()) st.activeFile = f;
+				break;
+			}
+		}
+		st.canonicalSaveFile = !st.activeFile.empty() ? st.activeFile : (!defaultRel.empty() ? ("Data\\" + defaultRel) : std::string());
+		auto bkIt = RmaosDraw::EditorPreviews.find(normPath);
+		if (bkIt != RmaosDraw::EditorPreviews.end()) {
+			st.liveTex = bkIt->second.Tex;
+			st.isAssetBankStub = (bkIt->second.SharedImg != nullptr);
+			st.assetWidth = bkIt->second.AssetWidth;
+			st.assetHeight = bkIt->second.AssetHeight;
+			return st;
+		}
+		if (const RmaosDraw::Map* map = RmaosDraw::Find(normPath, false)) {
+			st.liveTex = map->Texture;
+			st.isAssetBankStub = (map->SharedImg != nullptr);
+			st.assetWidth = map->AssetWidth;
+			st.assetHeight = map->AssetHeight;
+		}
+		return st;
+	}
+
+	bool SetLiveRmaosPreview(const std::string& normPath, IDirect3DTexture9* previewTex) {
+		return RmaosDraw::SetLivePreview(normPath, previewTex);
+	}
+
+	void ClearLiveRmaosPreview(const std::string& normPath) {
+		RmaosDraw::ClearLivePreview(normPath);
+	}
+
+	void ClearAllLiveRmaosPreviews() {
+		RmaosDraw::ClearAllLivePreviews();
+	}
+
+	bool CommitSavedRmaos(const std::string& normPath, const std::string& fullFilePath, const std::vector<char>& ddsBytes) {
+		return RmaosDraw::CommitSavedLooseMap(normPath, fullFilePath, ddsBytes);
+	}
+
+	std::string MaterialsFilePath() {
+		const std::string readPath = Paths::ReadPath(Paths::ModuleDir(), Paths::File::Materials);
+		const DWORD attrs = GetFileAttributesA(readPath.c_str());
+		if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+			return readPath;
+		return Paths::WritePath(Paths::ModuleDir(), Paths::File::Materials);
+	}
+
+	bool IsRmaosCompiled() {
+		RmaosDraw::EnsureChecked();
+		return RmaosDraw::Compiled;
+	}
 }
 
 using SetShadersMethod = void(__thiscall*)(BSShader*, UInt32);
