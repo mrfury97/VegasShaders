@@ -424,6 +424,7 @@ void ShaderManager::Initialize() {
 		{ "TESR_SunPosition", &sm->ShaderConst.SunPosition },
 		{ "TESR_SunTiming", &sm->ShaderConst.SunTiming },
 		{ "TESR_SunAmount", &sm->ShaderConst.SunAmount },
+		{ "TESR_MoonDisc", &sm->ShaderConst.MoonDisc },
 		{ "TESR_GameTime", &sm->ShaderConst.GameTime },
 		{ "TESR_CapturedNormalsData", &CapturedNormals::Data },	// UNOFFICIAL 2026-10-28 CapturedNormals
 		{ "TESR_MaterialBufferData", &CapturedNormals::MaterialData },
@@ -916,6 +917,7 @@ void ShaderManager::EndExtraCamera() {
 
 void ShaderManager::InitializeConstants() {
 	ShaderConst.pWeather = nullptr;	// no weather seen yet
+	ShaderConst.MoonDisc = D3DXVECTOR4(0.0f, 0.0f, 1.0f, 2.0f);
 	if (Effects.WaterLens) Effects.WaterLens->Reset();	// UNOFFICIAL 2026-11-20: clear WaterLens state on save load / init
 
 	// x, y: one pixel in uv; z: the aspect ratio; w: kept for the field of view (0 until set).
@@ -1214,8 +1216,13 @@ void ShaderManager::UpdateConstants() {
 	}
 	D3DXVECTOR3 moonDir;
 	float moonDist = 0.0f, moonRad = 0.0f;
-	const bool followMoonDisc = GameState.isExterior && GameState.dayLight <= 0.5f &&
-		VolumetricCloudsEffect::MoonPlace(theSky, moonDir, moonDist, moonRad) && moonDir.z > 0.05f;
+	const bool haveMoon = GameState.isExterior && VolumetricCloudsEffect::MoonPlace(theSky, moonDir, moonDist, moonRad);
+	if (haveMoon && moonDist > 1.0f && moonRad > 0.0f && moonRad < moonDist && moonDir.z > -0.15f) {
+		ShaderConst.MoonDisc = D3DXVECTOR4(moonDir.x, moonDir.y, moonDir.z, cosf(atan2f(moonRad * 0.68f, moonDist)));
+	} else {
+		ShaderConst.MoonDisc = D3DXVECTOR4(0.0f, 0.0f, 1.0f, 2.0f);
+	}
+	const bool followMoonDisc = haveMoon && GameState.dayLight <= 0.5f && moonDir.z > 0.05f;
 	const int effectiveSunPath = realSunPathCfg > 0 ? realSunPathCfg : ((physSunCfg && physSunArcCfg) ? 1 : 0);
 	const bool realSunActive = !followMoonDisc && effectiveSunPath > 0 && GameState.isExterior && GameState.dayLight > 0.45f;
 	if (!realSunActive && haveWrittenSunPos) {

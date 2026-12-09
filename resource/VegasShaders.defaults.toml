@@ -1033,8 +1033,9 @@ Enabled = true                         # Modulates screen gamma to correct expos
 
 [_Shaders.Flashlight.Main]
 Dimmer = 4.0                           # [0-50] How bright the flashlight is at the centre of its beam, in the lamps' units (1 is about a bright lamp up close). Its colour is your Pip-Boy's HUD colour (the game's display settings).
-Distance = 1000                        # How far the beam reaches, in game units (it fades out well before this: see Deferred's Falloff).
+Distance = 1000                        # [10-12000] How far the beam reaches, in game units (it fades out well before this: see Deferred's Falloff).
 AttachToWeapon = true                  # The flashlight rides the weapon instead of the camera (in third person: the head). It rides the weapon while aiming either way.
+AttachToMuzzle = true                  # UNOFFICIAL (2026-12-08, live): when riding a firearm, attaches to the front muzzle node (ProjectileNode) of the equipped gun (with mods/suppressors) and aligns 1st-person world space properly instead of falling back to the hand grip.
 UseOwnColour = false                   # UNOFFICIAL (2026-11-11): the beam takes ColorR/G/B below instead of your Pip-Boy's HUD colour (their hue: how bright it is stays Dimmer's). false = the Pip-Boy colour, as before.
 ColorR = 2.0                           # [0-10] UNOFFICIAL (2026-11-11): red of the beam's own colour (only with UseOwnColour; 2, 2, 1 the old flashlight's warm white).
 ColorG = 2.0                           # [0-10] UNOFFICIAL (2026-11-11): green of the beam's own colour (only with UseOwnColour).
@@ -1063,7 +1064,9 @@ JitterExact = true                     # UNOFFICIAL (2026-11-16), BUG FIX, live 
 SpecularBit = true                     # UNOFFICIAL (2026-11-16), BUG FIX, live (docs/next/FD-BATCH-A.md item 6): with the deferred renderer, surfaces the game draws without a highlight (matte walls, plain props) take the beam without one, as they did before the renderer and as its lamps already do. Before, the beam put a small sharp shiny hot spot on them. false = as before (a highlight on every surface).
 TestForceOn = false                    # TEST, for automatic tests: the flashlight on as if the Pip-Boy light were (and the game's Pip-Boy light switched on). Leave off.
 GameLightTest = 0                      # test only [0-99], for the bench (core/FlashlightLamp.h): 10 or more = 60 frames after each change of the value one frame of the flashlight's game light is written to the log (FLASHLAMP lines: every pass that lists it, its shaders, the device's lamp constants); a last digit of 2 = that light is never switched off for objects the light pass lights (they are then lit twice). Leave 0.
-ViewModelFromEye = true            # UNOFFICIAL (2026-11-24 fd-complete batch 2, live): with DeferredFirstPerson, the beam lights the held gun and hands from 16 units behind the eye (even, viewer-side light, as forward looked); false = from the flashlight's real place (the Pip-Boy light, low on the left: it skims the gun).
+ViewModelFromEye = false           # UNOFFICIAL (2026-11-24 fd-complete batch 2, live): with DeferredFirstPerson, the beam lights the held gun and hands from 16 units behind the eye (even, viewer-side light, as forward looked); false = from the flashlight's real place (directional cone from the weapon muzzle, not illuminating hands/scope behind the muzzle).
+BeamStrength = 1.0                     # [0.0-3.0] UNOFFICIAL (2026-12-08, live): shadowed volumetric air beam shaft for the flashlight cone (0 = off).
+BeamAnisotropy = 0.45                  # [0.0-0.92] UNOFFICIAL (2026-12-08, live): Henyey-Greenstein forward scattering asymmetry for the flashlight air beam.
 
 [_Shaders.Flashlight.Interiors]
 ColorR = -1.0                          # [-1-10] UNOFFICIAL (2026-11-11): the flashlight indoors (Main is everywhere else). Red of its own colour (only with Main's UseOwnColour). -1 = the same as Main.
@@ -1071,7 +1074,7 @@ ColorG = -1.0                          # [-1-10] UNOFFICIAL (2026-11-11): green 
 ColorB = -1.0                          # [-1-10] UNOFFICIAL (2026-11-11): blue of its own colour indoors (only with UseOwnColour). -1 = the same as Main.
 Dimmer = -1.0                          # [-1-50] UNOFFICIAL (2026-11-11): how bright the beam is indoors. -1 = the same as Main.
 Angle = -1.0                           # [-1-63] UNOFFICIAL (2026-11-11): the beam's cone indoors, degrees from its centre to its edge (5 at least). -1 = the same as Main.
-Distance = -1.0                        # [-1-...] UNOFFICIAL (2026-11-11): how far the beam reaches indoors, game units (10 at least). -1 = the same as Main.
+Distance = -1.0                        # [-1-12000] UNOFFICIAL (2026-11-11): how far the beam reaches indoors, game units (10 at least). -1 = the same as Main.
 NearFade = -1.0                        # [-1-1000] UNOFFICIAL (2026-11-11): Main's NearFade indoors (0 off). -1 = the same as Main.
 HotspotLimit = -1.0                    # [-1-10] UNOFFICIAL (2026-11-11): Main's HotspotLimit indoors (0 off). -1 = the same as Main.
 
@@ -1751,7 +1754,8 @@ MatchEverywhere = false              # UNOFFICIAL (2026-10-21) With linear light
 Enabled = true                       # Adds PBR specular formula to object shaders
 
 [_Shaders.POM.Main]
-HeightMapScale = 0.4                 # Parallax mapping scale. Keep 0.4 for a widely working value.
+HeightMapScale = 0.4                 # [0.0-2.0] Parallax mapping scale. Keep 0.4 for a widely working value.
+ShadowsMaxDistance = 2048.0          # [0.0-8192.0] Maximum distance for object parallax self-shadows (0 disables).
 
 [_Shaders.POM.Displacement]
 Enabled = false                      # EXPERIMENTAL (2026-10-28): real bumps on rocks, cliffs and the other objects with a parallax height map (the ones this page's parallax works on), through the same tessellation as the land: near the camera their triangles are split into small ones and moved in and out by the object's own height map, so a rock's or cliff's outline gets real bumps against the sky and its depth follows them (fog, AO, reflections). Needs [Main.Main.Performance] NvrDxvkDisplacement on when the game starts (under the DXVK fork; with it on, these objects' shaders are compiled in the layout this needs, whatever this says; 2026-10-28: except with [Main.Main.Quality] CapturedNormals on, where that layout is used only when this is on at startup, as it leaves no room for the rocks' smooth normal: then turning this on needs a restart). Off by default. Live. Costs: every such object within FadeEnd is drawn as many small triangles in each of its passes (lit, lamp and highlight passes, the water's reflection). Not yet: the bumps cast no shadows of their own (the sun's shadow maps keep the flat object).
@@ -2445,7 +2449,7 @@ RoughnessOverrides = "nv_ultralux_centertiles:0.1, ul_marbleblack:0.12" # With M
 MaterialMaxRoughness = 0.5             # [0.05-1.0] With MaterialAware: known materials at least this rough do not reflect (they fade out from 60% of it). Lower: only polished surfaces; higher: satin ones too.
 CloudSky = true                        # UNOFFICIAL, EXPERIMENTAL (2026-10-30, the Vulkan passes of the DXVK fork only, outdoors with [Shaders.VolumetricClouds]): wet ground, puddles and glass that reflect open sky show the volumetric clouds there, also where you never looked (the clouds are marched once more over the whole sky into a small map, ~0.2 ms on an iGPU, one band of the sky a frame). Off: the plain sky colours where the surroundings cube has not seen the sky.
 MaterialBufferRoughness = false        # UNOFFICIAL, EXPERIMENTAL (2026-10-30; since 2026-10-31 also the D3D9 effect when MaterialAware = 1; needs [Main.Main.Quality] MaterialBuffer in a build that has it): floors without a material map take the roughness and metal the game's own shader lit them with, instead of one DryRoughness and no metal for all: polished floors stay sharp, carpets and dirt blur, metal floors and plates reflect tinted (and get no rays with [Shaders.Reflections.RT]). Off: DryRoughness everywhere, as before.
-GlassReflect = 0.0                     # [0.0-2.0] UNOFFICIAL, EXPERIMENTAL (2026-10-29, the Vulkan passes of the DXVK fork only): windows, bottles and shop glass reflect what is around them (on screen, the surroundings cube, and with [Shaders.Reflections.RT] the ray-traced scene), at the glass's own angle; the reflection follows the usual Fresnel (strong at grazing angles). Costs one extra draw per glass draw to mark where glass is (glass is a few draws a frame). Not during a sandstorm (glass then writes no depth). 0: off, nothing extra drawn.
+GlassReflect = 1.0                     # [0.0-2.0] UNOFFICIAL, EXPERIMENTAL (2026-10-29, the Vulkan passes of the DXVK fork only): windows, bottles and shop glass reflect what is around them (on screen, the surroundings cube, and with [Shaders.Reflections.RT] the ray-traced scene), at the glass's own angle; the reflection follows the usual Fresnel (strong at grazing angles). Costs one extra draw per glass draw to mark where glass is (glass is a few draws a frame). Not during a sandstorm (glass then writes no depth). 0: off, nothing extra drawn.
 GlassRoughness = 0.03                  # [0.01-0.5] UNOFFICIAL (2026-12-01), live: reflection roughness on glass windows, bottles and shop fronts (0.01-0.03 sharp mirror, higher = frosted/blurred glass).
 WaterReflect = true                    # UNOFFICIAL (2026-12-01 unified reflections step 4), live, Vulkan passes: lakes, rivers and interior autowater reflect via the unified SSR + 3D world cubemap pass (automatically upgrading to RT rays when [Shaders.Reflections.RT] Enabled is on), reprojected, cubemap-filled on fast camera turns, and bent by water waves. Off: vanilla planar map.
 WaterSkipPlanar = true                 # UNOFFICIAL (2026-12-01 unified reflections step 4), live, with WaterReflect: skips only the game's planar water reflection camera sub-passes (~0.7 ms CPU saved) while letting TESWaterSystem::UpdateWaterSystem update DepthMap, shorelines and wading every frame. Off-screen water areas use the 3D world cubemap (TESR_ReflectionsEnv) and SkyPanorama.
@@ -2785,8 +2789,9 @@ DebugView = 0                        # [0-1] UNOFFICIAL (2026-11-28), live, test
 [_Shaders.BloodFluid.Status]
 Enabled = false                      # UNOFFICIAL (2026-11-28), live, needs DeferredRenderer + NVR DXVK: simulates viscous FP32 blood flow, pulsing arterial geysers, dripping wall blasts, and bloody bootprints in the deferred G-buffer so real shadows and lights shade it naturally.
 [_Shaders.Skin.Main]
-SpecularStrength = 1.0              # (2026-10-25) Skin highlight strength: two layers, a tight oily sheen and a broad pore haze, at real skin's reflectance (not the plastic-like shine of the object shaders). 1 reads a half-grey specular mask as full skin; 0 none; 2 double.
-Roughness = 0.45                    # (2026-10-25) Skin roughness, 0.1-1: lower is oilier (tighter, brighter highlights), higher is matte.
+SpecularStrength = 0.70             # (2026-10-25) Skin highlight strength: two layers, a tight oily sheen and a broad pore haze, at real skin's reflectance (not the plastic-like shine of the object shaders). 1 reads a half-grey specular mask as full skin; 0 none; 2 double.
+Roughness = 0.56                    # (2026-10-25) Skin roughness, 0.1-1: lower is oilier (tighter, brighter highlights), higher is matte.
+Saturation = 1.0                    # [0-2] Skin colourfulness outdoors (1 unaltered, 0 greyscale, 2 vivid).
 VanillaMatchedHighlights = 0.0      # [0-1] (2026-11-05, PB NVR's skin lighting) 1 makes skin highlights as strong as vanilla's own (its Blinn-Phong pass peaked at the specular mask), keeping the physically based shape; 0 the physically based strength. Matters most with a high Roughness.
 Scattering = 1.0                    # (2026-10-25) How far light spreads under the skin, worked out per pixel from the surface's curvature: light wraps past the shadow line (red furthest) and small features soften (nose, ears, lips, fingers). 1 = twice real skin's measured spread (the true width barely shows on a head at game distances); 0 = plain shading; up to 4. Where the screen-space blur runs ([Shaders.Skin.Scattering]) the blur takes over.
 Translucency = 0.5                  # (2026-10-25) Red light glowing through thin parts (ears, nostrils, fingers) against the light. 0 off, 2 strong.
@@ -2797,8 +2802,9 @@ MuteGameHighlights = true           # (2026-10-25) The skin shader draws its own
 OverrideVanillaPlusSkin = true      # (2026-10-25) With the Vanilla Plus Skin mod installed: true = this build's skin shader is used anyway; false = VPS's own lighting, with the mod's sun shadows added, which also needs the optional Vanilla Plus Skin compatibility files (SkinVPSTemplate.hlsl, Includes\\SkinVPS.hlsl, a separate download since 2026-11-02; without them this build's skin shader is used). Needs a restart.
 
 [_Shaders.Skin.Interiors]
-SpecularStrength = 1.0              # (2026-10-25) Indoors: skin highlight strength.
-Roughness = 0.45                    # (2026-10-25) Indoors: skin roughness. Lower is oilier.
+SpecularStrength = 0.65             # (2026-10-25) Indoors: skin highlight strength.
+Roughness = 0.58                    # (2026-10-25) Indoors: skin roughness. Lower is oilier.
+Saturation = 1.0                    # [0-2] Indoors: skin colourfulness (1 unaltered, 0 greyscale, 2 vivid).
 Scattering = 1.0                    # (2026-10-25) Indoors: how far light spreads under the skin (per pixel, from the curvature).
 Translucency = 0.5                  # (2026-10-25) Indoors: light through thin parts against a lamp.
 ShadowScatter = 1.0                 # (2026-10-25) Indoors: light carried across the edges of lamp shadows.
@@ -2959,14 +2965,14 @@ Enabled = false                      # The sun's highlight and the sky's reflect
 
 [_Shaders.Terrain.Main]
 UsePBR = true                       # Use PBR lighting, disable to use vanilla.
-Roughness = 1.0                     # Scale texture roughness, higher roughness decreases specular.
-Metallicness = 0.0                  # Add metallicness.
-AmbientScale = 0.5                  # Scale ambient lighting.
-SkylightingScale = 0.5              # Sky-colour ambient boost. 0 disables it.
+Roughness = 1.0                     # [0.0-2.0] Scale texture roughness, higher roughness decreases specular.
+Metallicness = 0.0                  # [0.0-1.0] Add metallicness.
+AmbientScale = 0.5                  # [0.0-3.0] Scale ambient lighting.
+SkylightingScale = 0.5              # [0.0-3.0] Sky-colour ambient boost. 0 disables it.
 SkylightingDirectionality = 0.6      # Mode 1 only: 0 samples straight up, 1 along the normal.
-SkylightingSaturation = 1.0         # UNOFFICIAL: colour strength of the sky light on terrain (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
-LightingScale = 1.15               # Scale non-ambient lighting (sun or spotlights). UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 0.725.
-TerrainSaturation = 1.0             # Control terrain saturation.
+SkylightingSaturation = 1.0         # [0.0-2.0] UNOFFICIAL: colour strength of the sky light on terrain (0 = grey, 1 = as the sky, above 1 = more colourful). Default skylighting mode (0) only.
+LightingScale = 1.15               # [0.0-3.0] Scale non-ambient lighting (sun or spotlights). UNOFFICIAL (2026-11-12) the daylight look tuned against photos of the Mojave: the default was 0.725.
+TerrainSaturation = 1.0             # [0.0-2.0] Control terrain saturation.
 
 [_Shaders.Terrain.Rain]
 Roughness = 0.7                     # Scale texture roughness, higher roughness decreases specular.
@@ -3004,9 +3010,10 @@ Shadows = true 						# Turn on height based self shadowing.
 ShadowsAtNight = false              # UNOFFICIAL: keep the self shadowing at night too. Off (default): skipped while the sun is down, where the moon is too dim for it to show (measured: no changed pixels at a night test spot, about 1 ms faster there at 1440p).
 HeightBlend = true                  # Turn on height based texture blending.
 HighQuality = true                  # Turn on high quality. Double the number of steps, higher performance impact.
-MaxDistance = 9392                  # Controls the maximum distance for the parallax and shadow effects.
-Height = 0.1						# Controls the height. Changing can break the visuals, especially with low max steps.
-ShadowsIntensity = 2.0              # Intensity of self shadowing.
+MaxDistance = 9392                  # [256.0-16384.0] Controls the maximum distance for terrain parallax effects.
+Height = 0.1						# [0.0-1.0] Controls the height. Changing can break the visuals, especially with low max steps.
+ShadowsMaxDistance = 2048.0         # [0.0-9392.0] Maximum distance for terrain parallax self-shadows (0 disables).
+ShadowsIntensity = 2.0              # [0.0-8.0] Intensity of self shadowing.
 ShadowBounce = 0.0                  # UNOFFICIAL (2026-11-12) [0.0-1.0], applies immediately: light inside the ground's small shadows. The ground's relief took all of the sun out of its cracks and off the shaded sides of its bumps, so under a strong sun they went pure black. A hollow is lit by the sunlit ground beside it: with this, this share of the sun the relief took comes back, in the ground's own colour. Not inside a cast shadow. 0 = as before (black); 0.6 = a strong fill (the relief looks flatter).
 IsoHeightTaps = true                # UNOFFICIAL: the parallax height lookups take one plain filtered sample each (at the same detail level) instead of the anisotropic filtering the game's iMaxAnisotropy puts on the land maps; colour and normals keep it. Measured at noon: ground 4.0 -> 2.4 ms, a change below the frame-to-frame flicker. Off = the old lookups.
 SkipEmptyLayers = true              # UNOFFICIAL: skip the colour and normal lookups of ground layers that have no weight at a pixel (they add exactly nothing). Same picture (largest difference 3e-7); measured at noon: ground -0.36 ms on top of IsoHeightTaps.
@@ -3035,15 +3042,15 @@ NearStrength = 0.15         # [0.0-1.0] How much of the gullies near mountains k
 FarDetail = 1.0             # [0.0-1.0] Two more, finer gully layers on far mountains.
 
 [_Shaders.Terrain.LOD]
-LODNoiseScale = 0.7                 # Amount of noise applied to LOD.
-LODNoiseTile = 2.7                  # LOD noise texture tiling modifier.
+LODNoiseScale = 0.7                 # [0.0-1.0] Amount of noise applied to LOD.
+LODNoiseTile = 2.7                  # [0.1-10.0] LOD noise texture tiling modifier.
 
 [_Shaders.Terrain.Variation]
 Enabled = false                     # UNOFFICIAL (2026-10-19) Less repeating ground: each ground texture is read twice at shifted, randomised spots and blended, so the desert stops looking like the same tile laid over and over (slightly softer contrast in exchange). Needs a restart. Some GPU time on the ground (its first Layers textures read twice); StartDistance can keep it off nearby. Ported from Conor's (mrfury97) fork, after Community Shaders' Terrain Variation (both GPL-3.0), after Deliot and Heitz 2019. Adds to the ground shader's length on native Direct3D 9: about 170 to 190 of the driver's 4096 instruction slots at Layers 2, up to 440 at Layers 7. UNOFFICIAL (2026-11-12) default was false.
 Layers = 2                          # [1-7] (2026-10-19) How many of a ground patch's textures (the first ones) get the variation. Needs a restart. Each one doubles that texture's reads; most open ground uses one to three.
-Scale = 1.0                         # (2026-10-19) Random cells per texture repeat. Lower: bigger patches (keeps more of the texture's own large shapes); higher: changes more often but blends more, softening contrast.
+Scale = 1.0                         # [0.05-4.0] (2026-10-19) Random cells per texture repeat. Lower: bigger patches (keeps more of the texture's own large shapes); higher: changes more often but blends more, softening contrast.
 HeightInfluence = 0.3               # [0-4] (2026-10-19) How much the textures' height decides the blend between the two reads. 0: a plain crossfade (both half-visible across the seam); higher: the taller one wins its own area, so seams follow stones and cracks.
-StartDistance = 0.0                 # (2026-10-19) Game units from you before the variation starts (0: everywhere). Measured in one noon desert view (2560x1440, GTX 1070): everywhere and off cost the same within 0.1 ms. If the ground ever costs you more, 1000-2000 keeps it off under your feet.
+StartDistance = 0.0                 # [0.0-8192.0] (2026-10-19) Game units from you before the variation starts (0: everywhere). Measured in one noon desert view (2560x1440, GTX 1070): everywhere and off cost the same within 0.1 ms. If the ground ever costs you more, 1000-2000 keeps it off under your feet.
 StartFade = 512.0                   # (2026-10-19) Game units over which the variation fades in after StartDistance.
 NormalMaps = false                  # (2026-10-19) The ground's normal maps (its bumps) vary too. Off: only the colour varies, for about half the cost; the bumps keep the plain repeat.
 

@@ -1261,9 +1261,9 @@ namespace {
 IDirect3DBaseTexture9* VolumetricFogEffect::ExtTextureOf(const char* name) {
 	for (UInt32 c = 0; c < TextureShaderValuesCount; c++) {
 		ShaderTextureValue* sampler = &TextureShaderValues[c];
-		if (!sampler->Name || strcmp(sampler->Name, name) || !sampler->Texture) continue;
+		if (sampler->Name != name || !sampler->Texture) continue;
 		if (sampler->Texture->TextureRef) sampler->Texture->Texture = *sampler->Texture->TextureRef;
-		if (!sampler->Texture->Texture) sampler->Texture->BindTexture(sampler->Name);
+		if (!sampler->Texture->Texture) sampler->Texture->BindTexture(sampler->Name.c_str());
 		return sampler->Texture->Texture;
 	}
 	return nullptr;

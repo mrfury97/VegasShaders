@@ -1625,7 +1625,9 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 		}
 	}
 	// The cube is drawn from the light (or the override eye, LampShadowMoveTolerance / InvisibleShadowFromLamp) out to its reach.
+	if (!Lights[LightIndex]) return false;
 	NiPointLight* pointLight = Lights[LightIndex]->sourceLight;
+	if (!pointLight && (!CubeEyeOverride || !(CubeRadiusOverride > 0.0f))) return false;
 	NiPoint3* eyePos = CubeEyeOverride ? CubeEyeOverride : &pointLight->m_worldTransform.pos;	// UNOFFICIAL LampShadowMoveTolerance (null: as before)
 	const float cubeRange = CubeRadiusOverride > 0.0f ? CubeRadiusOverride : pointLight->Spec.r * fx->Settings.Interiors.LightRadiusMult;	// (InvisibleShadowFromLamp)
 	// UNOFFICIAL (2026-10-07): New Vegas sets NiDynamicEffect::CanCarry itself for every light whose form has the "can be
@@ -1684,12 +1686,15 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 	const bool useGeometryList = Lights[LightIndex]->kGeometryList.start != nullptr;
 	cubeCasters.clear();
 	const bool dropActors = CapsuleShadows::DropActors();	// UNOFFICIAL 2026-10-31 CapsuleShadows (interiors only)
-	std::unordered_map<int, int> lampModelCache;	// UNOFFICIAL LampModelShadows: this light's answer per lamp model (LampFixtures::NearLampModel)
-	std::unordered_map<int, int> noShadowCache;		// UNOFFICIAL NoShadowLampModels (2026-10-27): the same for LampFixtures::NoShadowLampModel
+	thread_local std::unordered_map<int, int> lampModelCache;	// UNOFFICIAL LampModelShadows: this light's answer per lamp model (LampFixtures::NearLampModel)
+	thread_local std::unordered_map<int, int> noShadowCache;		// UNOFFICIAL NoShadowLampModels (2026-10-27): the same for LampFixtures::NoShadowLampModel
+	thread_local std::unordered_map<int, int> fixtureCache;
+	lampModelCache.clear();
+	noShadowCache.clear();
+	fixtureCache.clear();
 	// UNOFFICIAL SkipOwnFixture (2026-11-11, BUG FIX, indoors): the light's own fixture casts nothing into its map (LampFixtures::OwnFixture)
 	const bool skipFixture = intCfg->Forward.SkipOwnFixture && !TheShaderManager->GameState.isExterior && !LampFixtures::Fixtures.empty();
 	const int builtIntoFixture = skipFixture ? LampFixtures::BuiltIntoFixture(pointLight) : -1;
-	std::unordered_map<int, int> fixtureCache;
 	unsigned fixtureSkipped = 0;
 	if (useGeometryList) {
 		// UNOFFICIAL 2026-11-30 LeanHooks (engine-cpu-2x, lamp-caster-check-compare-not-hash (c)): in a slot lamp's static or people layer, the
@@ -3131,7 +3136,7 @@ void ShadowManager::RenderShadowMaps() {
 				GpuProfileScope gpu(atlasResolveTimer, dev);
 				bool partialResolveFailed = false;
 				for (int i = MapNear; i < MapOrtho; ++i) {
-					if (!(updatedCascades & (1u << i))) continue;
+					if (!((updatedCascades & ~layeredCascades) & (1u << i))) continue;
 					const D3DVIEWPORT9& savedViewport = fx->ShadowMaps[i].ShadowMapViewPort;
 					RECT region = {(LONG)savedViewport.X, (LONG)savedViewport.Y,
 						(LONG)(savedViewport.X + savedViewport.Width), (LONG)(savedViewport.Y + savedViewport.Height)};
@@ -3142,9 +3147,16 @@ void ShadowManager::RenderShadowMaps() {
 					}
 				}
 				if (partialResolveFailed) {
-					dev->StretchRect(fx->ShadowAtlasSurfaceMSAA, NULL,
-						fx->ShadowAtlasSurface, NULL, D3DTEXF_NONE);
-					updatedCascades = (1u << MapOrtho) - 1;
+					static bool sLoggedMsaaFail = false;
+					if (!sLoggedMsaaFail) {
+						sLoggedMsaaFail = true;
+						Logger::Log("[WARNING] ShadowManager: partial shadow atlas MSAA resolve failed (layeredCascades=0x%X)", layeredCascades);
+					}
+					if (layeredCascades == 0) {
+						dev->StretchRect(fx->ShadowAtlasSurfaceMSAA, NULL,
+							fx->ShadowAtlasSurface, NULL, D3DTEXF_NONE);
+						updatedCascades = (1u << MapOrtho) - 1;
+					}
 				}
 			}
 

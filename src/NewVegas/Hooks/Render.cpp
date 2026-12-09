@@ -192,6 +192,71 @@ DEFINE_DOF_DEPTH_STUB(0)
 DEFINE_DOF_DEPTH_STUB(1)
 #undef DEFINE_DOF_DEPTH_STUB
 
+// UNOFFICIAL 2026-12-08: isolate FOVATSEffectManager::DrawTargetToTexture (0x008741AF -> 0x00800F30) from World G-buffer / Deferred spans.
+static UInt32 gVatsTargetTarget = 0;
+static UInt32 gVatsTargetReturn = 0;
+static volatile LONG gInVatsTargetDraw = 0;
+static bool gVatsSavedSkinWorld = false;
+static bool gVatsSavedReflWriting = false;
+static void __cdecl VatsTargetEnter();
+static void __cdecl VatsTargetLeave();
+
+static __declspec(naked) void VatsTargetDrawCallHook() {
+	__asm {
+		pop     dword ptr [gVatsTargetReturn]
+		pushfd
+		push    eax
+		push    ecx
+		push    edx
+		call    VatsTargetEnter
+		pop     edx
+		pop     ecx
+		pop     eax
+		popfd
+		call    dword ptr [gVatsTargetTarget]
+		pushfd
+		push    eax
+		push    ecx
+		push    edx
+		call    VatsTargetLeave
+		pop     edx
+		pop     ecx
+		pop     eax
+		popfd
+		jmp     dword ptr [gVatsTargetReturn]
+	}
+}
+
+void InstallVatsTargetGuardHook() {
+	constexpr UInt32 site = 0x008741AF;
+	constexpr UInt32 expected = 0x00800F30;
+	const UInt8* code = (const UInt8*)site;
+	if (code[0] != 0xE8) {
+		Logger::Log("UNOFFICIAL VatsTargetGuard: %08X is not a call instruction (byte %02X); skipped", site, code[0]);
+		return;
+	}
+	const UInt32 target = site + 5 + *(const SInt32*)(site + 1);
+	if (target != expected) {
+		if (CpuSplit::InExe(target)) {
+			Logger::Log("UNOFFICIAL VatsTargetGuard: %08X calls %08X inside the game (expected %08X); skipped", site, target, expected);
+			return;
+		}
+		MEMORY_BASIC_INFORMATION mbi = {};
+		const DWORD exec = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+		if (!VirtualQuery((LPCVOID)target, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || !(mbi.Protect & exec)) {
+			Logger::Log("UNOFFICIAL VatsTargetGuard: %08X target %08X is not executable; skipped", site, target);
+			return;
+		}
+		char mod[MAX_PATH];
+		CpuSplit::ModuleName(target, mod, sizeof(mod));
+		Logger::Log("UNOFFICIAL VatsTargetGuard: chaining %08X via %s (%08X)", site, mod, target);
+	}
+	gVatsTargetTarget = target;
+	ReplaceCall(site, (SIZE_T)&VatsTargetDrawCallHook);
+	FlushInstructionCache(GetCurrentProcess(), (LPCVOID)site, 5);
+	Logger::Log("UNOFFICIAL VatsTargetGuard: hooked DrawScene/FOVATSEffectManager::DrawTargetToTexture (%08X -> %08X)", site, target);
+}
+
 void InstallDoFDepthGuardHooks() {
 	struct SiteDesc { UInt32 site; UInt32 expected; UInt32* targetSlot; UInt32 stub; const char* label; };
 	const SiteDesc kSites[2] = {
@@ -3615,6 +3680,10 @@ namespace GrassFirst {
 
 	// The game's RenderBatches(1, 0x25B) call: the near grass first, then the main list as the game does it.
 	static void __fastcall MainListHook(void* accumulator, void* edx, UInt32 first, UInt32 last, UInt32 arg3, SInt32 group) {
+		if (gInVatsTargetDraw > 0) {
+			ThisCall(kRenderBatches, accumulator, first, last, arg3, group);
+			return;
+		}
 		MainListProf::OuterScope profOuter(first == 1 && last == 0x25B && group < 0 && ShaderSplit::CurrentContext == ShaderSplit::World);
 		// UNOFFICIAL 2026-11-14 PassSort ([Main.Main.Performance] PassSort, test only; core/PassSort.h): declared first, so it sorts before
 		// anything below reads the lists and its F10 timer spans the whole hook.
@@ -3800,6 +3869,10 @@ namespace GrassFirst {
 	// The game's RenderBatches(0x25C, 0x287) call: the fading tufts of the grass drawn early, and whole the grass passes that were
 	// not drawn early, in their recorded order; then the game's call (which normally finds nothing left).
 	static void __fastcall GrassListHook(void* accumulator, void* edx, UInt32 first, UInt32 last, UInt32 arg3, SInt32 group) {
+		if (gInVatsTargetDraw > 0) {
+			ThisCall(kRenderBatches, accumulator, first, last, arg3, group);
+			return;
+		}
 		if (ShaderSplit::CurrentContext == ShaderSplit::World && first == kGrassFirstId && last == kGrassLastId && !ActiveAccumulator && GpuDrivenWorld::AllGrassClaimed()) {
 			ThisCall(kRenderBatches, accumulator, first, last, arg3, group);
 			return;
@@ -4176,7 +4249,7 @@ namespace GameEyes {
 			if (told < 4 && CapturedNormals::BeamHeld) {
 				UInt32 reg = 0; float sent[4] = {};
 				for (UInt32 i = 0; i < record->FloatShaderValuesCount; i++)
-					if (record->FloatShaderValues[i].Name && !strcmp(record->FloatShaderValues[i].Name, "TESR_FlashBeam")) reg = record->FloatShaderValues[i].RegisterIndex;
+					if (!record->FloatShaderValues[i].Name.empty() && record->FloatShaderValues[i].Name == "TESR_FlashBeam") reg = record->FloatShaderValues[i].RegisterIndex;
 				if (reg) {	// (the eye's added lamp passes have no beam: only the pass with the ambient takes it)
 					told++;
 					TheRenderManager->device->GetPixelShaderConstantF(reg, sent, 1);
@@ -5610,6 +5683,7 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 	ForwardShadowsForPass(Pass, ruleHint);
 	if (LampScissor::Before((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World, false) == LampScissor::Skip) {
 		HiddenObjectCulling::Abandon();	// (a lamp-only pass is never an object's first pass in practice; if it was, its query is not used)
+		RmaosDraw::AfterObject();
 		ClothWind::AfterDraw(TheRenderManager->device);
 		FlashlightLamp::AfterPass();	// UNOFFICIAL 2026-11-04
 		EnvLightFade::AfterPass();
@@ -5619,10 +5693,11 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 #if NVR_TEST_TOOLS
 	CasterView::BeforeDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
+	const bool hasReflMat = RmaosDraw::ThisDraw || (ruleHint > 0) || (ruleHint == -2);
 	ReflMaterial::NeutralBegin(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
-		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: every pass's own alpha
+		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, hasReflMat, TheRenderManager->device);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: every pass's own alpha
 	ReflMaterial::ForPass(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
-		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
+		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, hasReflMat, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
 	const bool countOpt = OnePassDepth::Count && GpuTimer::Enabled && ShaderSplit::CurrentContext == ShaderSplit::World &&
 		OnePassDepth::IsOpt(((const PointShadowForward::RenderPassView*)Pass)->passEnum);	// UNOFFICIAL LampsDepthFirstCount (test aid)
 	if (countOpt) OnePassDepth::Counts::Before(TheRenderManager->device);
@@ -5785,10 +5860,11 @@ void __cdecl RenderPassSkinnedHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 
 #if NVR_TEST_TOOLS
 	CasterView::BeforeDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
+	const bool hasReflMat = RmaosDraw::ThisDraw || (ruleHint > 0) || (ruleHint == -2);
 	ReflMaterial::NeutralBegin(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
-		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: every pass's own alpha
+		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, hasReflMat, TheRenderManager->device);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: every pass's own alpha
 	ReflMaterial::ForPass(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
-		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
+		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, hasReflMat, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
 	const bool countOpt = OnePassDepth::Count && GpuTimer::Enabled && ShaderSplit::CurrentContext == ShaderSplit::World &&
 		OnePassDepth::IsOpt(((const PointShadowForward::RenderPassView*)Pass)->passEnum);	// UNOFFICIAL LampsDepthFirstCount (test aid)
 	if (countOpt) OnePassDepth::Counts::Before(TheRenderManager->device);
@@ -5882,15 +5958,36 @@ namespace SandstormGlass {
 		Device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
 		Device->GetRenderState(D3DRS_ZWRITEENABLE, &zwrite);
 		if (!blend || !zwrite) return false;
+		void* pass = *(void**)0x011F91E0;   // BSShaderManager::pCurrentRenderPass; its first member is the geometry
+		NiGeometry* geometry = pass ? *(NiGeometry**)pass : nullptr;
+		NiShadeProperty* shade = geometry ? (NiShadeProperty*)geometry->GetProperty(NiProperty::kType_Shade) : nullptr;
+		BSShaderProperty* preBss = (BSShaderProperty*)shade;
+		const bool glassNamed = glassMask && geometry && BlendedLayerFix::IsGlassNamedGeometry(geometry, preBss);
 		Device->GetRenderState(D3DRS_ALPHATESTENABLE, &test);
 		Device->GetRenderState(D3DRS_ALPHAREF, &reference);
-		if (test && reference >= 32) return false;   // a cut-out (some glass tests at a near-zero reference)
+		if (test && reference >= 32) {
+			bool allowAlphaCutGlass = false;
+			if (glassMask && geometry) {
+				const bool envOrGlassFlag = preBss && (preBss->ulFlags[0] & ((1u << BSSP_WINDOW_ENVIRONMENT_MAPPING) | (1u << BSSP_REFRACTION) | (1u << BSSP_ENVIRONMENT_MAPPING))) != 0;
+				bool isGlassRule = glassNamed;
+				if (!isGlassRule && !envOrGlassFlag) {
+					if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
+					const int ruleIdx = MaterialRulesDraw::RuleFor(geometry, false);
+					if (ruleIdx) {
+						const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
+						isGlassRule = _stricmp(rule.Name.c_str(), "glass") == 0 ||
+							BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "glass") ||
+							BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "window");
+					}
+				}
+				allowAlphaCutGlass = envOrGlassFlag || isGlassRule;
+			}
+			if (!allowAlphaCutGlass) return false;   // a cut-out (allow alpha-tested broken glass panes in GlassMask)
+		}
 		DWORD srcBlend = D3DBLEND_ONE, dstBlend = D3DBLEND_ZERO;
 		Device->GetRenderState(D3DRS_SRCBLEND, &srcBlend);
 		Device->GetRenderState(D3DRS_DESTBLEND, &dstBlend);
 		if (srcBlend != D3DBLEND_SRCALPHA || dstBlend != D3DBLEND_INVSRCALPHA) return false;
-		void* pass = *(void**)0x011F91E0;   // BSShaderManager::pCurrentRenderPass; its first member is the geometry
-		NiGeometry* geometry = pass ? *(NiGeometry**)pass : nullptr;
 		SandstormEffect* sandstorm = TheShaderManager->Effects.Sandstorm;
 		// UNOFFICIAL 2026-10-25 (CharactersKeepDepth): ported from Physically-Based-Reloaded (Balebandro, Alejandro Martinez),
 		// GPL-3.0, commit 432ed1e6. Characters and creatures keep their depth, or they get the dust behind them and look
@@ -5905,7 +6002,6 @@ namespace SandstormGlass {
 		}
 		// Water keeps its depth, the water effects read its surface; except from underwater, where the world above is seen
 		// through it as through glass and must get the dust of its own distance.
-		NiShadeProperty* shade = geometry ? (NiShadeProperty*)geometry->GetProperty(NiProperty::kType_Shade) : nullptr;
 		if (shade && shade->m_eShaderType == NiShadeProperty::kProp_Water)
 			return !glassMask && sandstorm && sandstorm->Underwater;
 		if (geometry) {
@@ -5917,14 +6013,16 @@ namespace SandstormGlass {
 			if (bss && bss->fAlpha < 0.99f) hasAlpha = true;
 			const bool meshTranslucent = hasAlpha;
 			if (glassMask && bss && (bss->ulFlags[0] & ((1u << BSSP_DECAL) | (1u << BSSP_DYNAMIC_DECAL)))) return false;
-			if (glassMask && !meshTranslucent) {
+			if (glassMask && !meshTranslucent && !glassNamed) {
 				const bool glassFlag = bss && (bss->ulFlags[0] & ((1u << BSSP_WINDOW_ENVIRONMENT_MAPPING) | (1u << BSSP_REFRACTION))) != 0;
 				if (!glassFlag) {
 					if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
 					const int ruleIdx = MaterialRulesDraw::RuleFor(geometry, false);
 					if (ruleIdx) {
 						const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
-						const bool isGlassRule = _stricmp(rule.Name.c_str(), "glass") == 0 || strstr(rule.Name.c_str(), "glass") != nullptr;
+						const bool isGlassRule = _stricmp(rule.Name.c_str(), "glass") == 0 ||
+							BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "glass") ||
+							BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "window");
 						if (!isGlassRule && rule.RoughMin >= 0.35f) return false;
 					}
 				}
@@ -6921,6 +7019,29 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 	shadowParams->x = savedShadow;
 	parallaxParams->x = savedParallax;
 	if (DWNode::Get()) DWNode::AddNode("END REFLECTIONS RENDERING", NULL, NULL);
+}
+
+static void __cdecl VatsTargetEnter() {
+	if (InterlockedIncrement(&gInVatsTargetDraw) == 1) {
+		ShaderSplit::BeginContext(ShaderSplit::Outside);
+		if (TheShaderManager && TheShaderManager->Effects.SkinScattering) {
+			gVatsSavedSkinWorld = TheShaderManager->Effects.SkinScattering->InWorldScene;
+			TheShaderManager->Effects.SkinScattering->InWorldScene = false;
+		} else {
+			gVatsSavedSkinWorld = false;
+		}
+		gVatsSavedReflWriting = ReflMaterial::Writing;
+		ReflMaterial::Writing = false;
+	}
+}
+
+static void __cdecl VatsTargetLeave() {
+	if (InterlockedDecrement(&gInVatsTargetDraw) == 0) {
+		ReflMaterial::Writing = gVatsSavedReflWriting;
+		if (TheShaderManager && TheShaderManager->Effects.SkinScattering)
+			TheShaderManager->Effects.SkinScattering->InWorldScene = gVatsSavedSkinWorld;
+		ShaderSplit::EndContext();
+	}
 }
 
 using RenderPipboyMethod = void(__thiscall*)(Main*, NiGeometry*, NiDX9Renderer*);

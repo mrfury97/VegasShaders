@@ -941,6 +941,7 @@ namespace DeferredLamps {
 		};
 		const bool useFast = ComputeFastPipeline != nullptr &&
 			!RtLampShadows::CompiledIn && DebugView == 0 && !Vm.on && !vmCoatLive &&
+			(flags & (1u << 21u)) == 0u &&
 			CapturedNormals::V2CompiledIn() &&
 			PointShadowForward::Quality <= 1.5f &&
 			PointShadowForward::Soft[0] <= 0.0f && PointShadowForward::Soft[3] <= 0.0f &&
@@ -953,8 +954,8 @@ namespace DeferredLamps {
 					(int)intDir.active, SkinSpecSurface ? 1 : 0, (int)tileAligned, (int)vmCoatLive, (int)linear, (int)fogExact, tileMaxX - tileMinX, tileMaxY - tileMinY);
 			} else if (!useFast && ComputeFastPipeline != nullptr && !loggedSlow) {
 				loggedSlow = true;
-				Logger::Log("UNOFFICIAL DeferredLamps: fast compute pipeline SKIPPED (rt=%d dbg=%d vm=%d v2=%d vmCoat=%d lin=%d fog=%d q=%.1f soft=%.2f/%.2f cc=%.2f/%.2f)",
-					(int)RtLampShadows::CompiledIn, DebugView, (int)Vm.on, (int)CapturedNormals::V2CompiledIn(), (int)vmCoatLive, (int)linear, (int)fogExact,
+				Logger::Log("UNOFFICIAL DeferredLamps: fast compute pipeline SKIPPED (rt=%d dbg=%d vm=%d sss=%d v2=%d vmCoat=%d lin=%d fog=%d q=%.1f soft=%.2f/%.2f cc=%.2f/%.2f)",
+					(int)RtLampShadows::CompiledIn, DebugView, (int)Vm.on, (flags & (1u << 21u)) != 0u ? 1 : 0, (int)CapturedNormals::V2CompiledIn(), (int)vmCoatLive, (int)linear, (int)fogExact,
 					PointShadowForward::Quality, PointShadowForward::Soft[0], PointShadowForward::Soft[3], cb.spare[0], cb.spare[1]);
 			}
 		}

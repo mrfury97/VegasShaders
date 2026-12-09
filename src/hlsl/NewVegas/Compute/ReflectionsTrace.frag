@@ -52,9 +52,9 @@ void main() {
         return;
     }
     if (GBufferOn && !FilmOn && cb.wetFx.x < 0.5 && Wetness <= 0.001 && !PuddlesOn &&
-        DryReflect <= 0.001 && cb.material.w <= 0.0 && !IsWeapon(pixelUV)) {
+        DryReflect <= 0.001 && (cb.material.w <= 0.0 || textureLod(sampler2D(t_glass, POINT_S), pixelUV, 0.0).r <= 0.5) && !IsWeapon(pixelUV)) {
         const float waterH = abs(cb.cameraPosition.z + toWorld(pixelUV).z * depth - cb.waterSettings.x);
-        if (!WaterRtOn || waterH >= max(2.0, depth * 0.002)) {
+        if (!WaterRtOn || waterH >= max(3.0, depth * 0.004)) {
             if (depth >= DrawDistance) {
                 o_meta = vec4(depth, DryRoughness, 0.0, 0.0);
                 o_color = vec4(0.0);
@@ -102,7 +102,7 @@ void main() {
     bool dampOnly = damp > 0.999;
     vec3 position = SurfacePosition(pixelUV, depth);   // (2026-11-27 upstream 1.1.5 merge: upstream's SurfacePosition, our damp share above)
     vec3 V = normalize(position);   // eye -> surface
-    const bool mirrorPixel = roughness < 0.03;
+    float mirrorBlend = smoothstep(0.02, 0.06, roughness);
     vec3 R;
     if (weapon || SurfaceProbeOnly) {
         // Weapons and Probe-Only tier read the pre-filtered 360-degree surroundings cubemap + light grid + sky by roughness,
@@ -111,7 +111,7 @@ void main() {
         if (!weapon) R = AboveSurface(pixelUV, position, R);
     } else {
         // Spread the reflected direction by roughness using Heitz 2018 GGX VNDF so grazing lobes stay above the horizon.
-        if (mirrorPixel || dampOnly) {
+        if (mirrorBlend <= 0.001 || dampOnly) {
             R = reflect(V, N);
         } else {
             float a = max(roughness * roughness, 0.002);
@@ -121,6 +121,7 @@ void main() {
             vec3 Ve = vec3(dot(-V, tangent), dot(-V, bitangent), max(dot(-V, N), 1.0e-4));
             vec3 Hlocal = SampleGGXVNDF(Ve, a, vec2(u1 * 0.85, u2));
             vec3 H = normalize(tangent * Hlocal.x + bitangent * Hlocal.y + N * Hlocal.z);
+            H = dampOnly ? N : normalize(mix(N, H, mirrorBlend));
             R = reflect(V, H);
             if (dot(R, N) <= 0.0) R = reflect(V, N);
         }
@@ -133,7 +134,7 @@ void main() {
     float marchLen = SurfaceWater ? max(RayLength, 32000.0) : RayLength;
     float marchSteps = SurfaceWater ? max(Steps, 36.0) : Steps;
     if (dampOnly) marchSteps = min(marchSteps, 12.0);
-    float jitter = mirrorPixel ? 0.5 : GradientNoise(vpos + vec2(11.0, 71.0));
+    float jitter = mix(0.5, GradientNoise(vpos + vec2(11.0, 71.0)), dampOnly ? 0.0 : mirrorBlend);
     float lastT = 0.0;
     float lastZ = position.z;
     float hitT = -1.0;

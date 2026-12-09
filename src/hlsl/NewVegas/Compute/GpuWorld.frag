@@ -631,7 +631,10 @@ void main() {
         const vec3 glowLin = (gamma > 1.0) ? pow(max(glowRaw, vec3(0.0)), vec3(gamma)) : glowRaw;
         lighting = lighting * (1.0 - glowDecouple) + baseColor * glowLin * (glowScale > 0.0 ? glowScale : 1.0);
     } else if (any(greaterThan(emitCol, vec3(0.0)))) {
-        vec3 emitLin = (gamma > 1.0) ? pow(max(emitCol, vec3(0.0)), vec3(gamma)) : emitCol;
+        const float emitPeak = max(emitCol.r, max(emitCol.g, emitCol.b));
+        const float emitScale = max(emitPeak, 1.0);
+        const vec3 emitNorm = emitCol / emitScale;
+        vec3 emitLin = ((gamma > 1.0) ? pow(max(emitNorm, vec3(0.0)), vec3(gamma)) : emitNorm) * min(emitScale, 4.0);
         lighting += baseColor * emitLin;
     }
 
@@ -691,7 +694,8 @@ void main() {
     }
 
     const float deferredSheen = f.misc.w;
-    bool outSpecBit = isTerrainSplat ? true : hasSpec;
+    const bool ruleReflective = hasRoughRule && inst.matParams.x <= 0.50 && !noHighlight;
+    bool outSpecBit = isTerrainSplat ? true : (hasSpec || hasRmaos || ruleReflective);
     if (!isTerrainSplat && !hasSpec && deferredSheen > 0.0) {
         outSpecBit = true;
         rough = deferredSheen;
@@ -728,7 +732,7 @@ void main() {
                 rough = mix(rough, metalRough, metal);
             }
         } else if (inst.matParams.y > 0.0) {
-            metal = clamp(inst.matParams.y, 0.0, 1.0) * f.pbrEnv.w;
+            metal = clamp(inst.matParams.y, 0.0, 1.0);
             if (metal > 0.001) {
                 float metalRough = clamp((inst.matParams.x >= 0.0)
                     ? mix(inst.matParams2.w, inst.matParams.x, gloss)
@@ -757,7 +761,7 @@ void main() {
     if (!isTerrainSplat && (hasRmaos || bridgeT > 0.001)) {
         const float plainF0 = hasRmaos ? (0.04 * rmaos.a) : 0.04;
         const float cappedBridgeF0 = min(bridgeF0, f.vanillaBridge.z);
-        const float f0 = mix(plainF0, cappedBridgeF0, bridgeT) * (1.0 - glowDecouple);
+        const float f0 = max(mix(plainF0, cappedBridgeF0, bridgeT), 0.02) * (1.0 - glowDecouple);
         sCode = 1.0 + floor(clamp(f0 * 12.5, 0.0, 1.0) * 8.0 + 0.5);
     }
     float sunVis = 1.0;

@@ -169,6 +169,19 @@ namespace detail {
 			Enabled = node.BoolValue;
 		if (TheSettingManager->Config.FillNode(&node, "Main.Main.Performance", "TextureOffloadMinDim"))
 			MinDim = (uint32_t)std::clamp(node.IntValue, 512, 4096);
+		if (Enabled) {
+			const bool rtExt = TheSettingManager->Config.FillNode(&node, "Main.Main.RayTracing", "RTExteriors") && node.BoolValue;
+			const bool rtInt = TheSettingManager->Config.FillNode(&node, "Main.Main.RayTracing", "RTInteriors") && node.BoolValue;
+			const bool hitTex = !TheSettingManager->Config.FillNode(&node, "Main.Main.RayTracing", "HitTextures") || node.BoolValue;
+			if ((rtExt || rtInt) && hitTex) {
+				Enabled = false;
+				static bool sLoggedRtGuard = false;
+				if (!sLoggedRtGuard) {
+					sLoggedRtGuard = true;
+					Logger::Log("UNOFFICIAL TextureOffload: paused while RayTracing HitTextures is active (1x1 stubs break RT HitTextures sampling)");
+				}
+			}
+		}
 	}
 
 	inline std::string NormalizeTexPath(const char* raw) {
