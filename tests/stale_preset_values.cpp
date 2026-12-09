@@ -19,7 +19,8 @@ static void Expect(const char* section, const char* key, float value, Verdict wa
 
 int main() {
 	// an old default of a fix: passed over
-	Expect("Shaders.PBR.Linear", "LinearScene", 0.0f, Verdict::PassOver);
+	Expect("Shaders.ShadowsInteriors.Main", "LightPoints", 10.0f, Verdict::PassOver);
+	Expect("Shaders.ShadowsInteriors.Main", "DrawDistance", 2800.0f, Verdict::PassOver);
 	Expect("Shaders.AmbientLight.Main", "AlbedoBuffer", 0.0f, Verdict::PassOver);
 	Expect("Shaders.Exposure.Main", "LightAdaptSpeed", 50.0f, Verdict::PassOver);
 	Expect("Shaders.AmbientOcclusion.RT", "GIOffscreen", 0.1f, Verdict::PassOver);
@@ -28,7 +29,9 @@ int main() {
 	Expect("Main.Main.Misc", "FlashDetect", 1.0f, Verdict::PassOver);
 	Expect("Shaders.VolumetricLight.Main", "NightStrength", 0.45f, Verdict::PassOver);	// no single new key
 	// the same keys with any other value: the preset's own choice
-	Expect("Shaders.PBR.Linear", "LinearScene", 1.0f, Verdict::Set);
+	Expect("Shaders.PBR.Linear", "LinearScene", 0.0f, Verdict::Set);
+	Expect("Shaders.ShadowsInteriors.Main", "LightPoints", 16.0f, Verdict::Set);
+	Expect("Shaders.ShadowsInteriors.Main", "DrawDistance", 4000.0f, Verdict::Set);
 	Expect("Shaders.AmbientLight.Main", "AlbedoBuffer", 1.0f, Verdict::Set);
 	Expect("Shaders.Exposure.Main", "LightAdaptSpeed", 0.5f, Verdict::Set);
 	Expect("Shaders.SMAA.Status", "Enabled", 0.0f, Verdict::Set);

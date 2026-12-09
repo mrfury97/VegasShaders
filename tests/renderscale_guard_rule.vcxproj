@@ -5,8 +5,8 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration"><ConfigurationType>Application</ConfigurationType><PlatformToolset>v142</PlatformToolset></PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
-  <PropertyGroup><OutDir>$(MSBuildThisFileDirectory)..\build\renderscale-guard-test\</OutDir><IntDir>$(OutDir)obj\</IntDir></PropertyGroup>
-  <ItemDefinitionGroup><ClCompile><Optimization>MaxSpeed</Optimization><WarningLevel>Level3</WarningLevel></ClCompile><Link><AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies></Link></ItemDefinitionGroup>
+  <PropertyGroup><OutDir>$(MSBuildThisFileDirectory)..\build\tests\</OutDir><IntDir>$(OutDir)obj\renderscale_guard_rule\</IntDir></PropertyGroup>
+  <ItemDefinitionGroup><ClCompile><Optimization>MaxSpeed</Optimization><WarningLevel>Level3</WarningLevel><LanguageStandard>stdcpp17</LanguageStandard></ClCompile></ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="renderscale_guard_rule.cpp" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

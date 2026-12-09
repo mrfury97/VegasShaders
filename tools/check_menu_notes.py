@@ -8,10 +8,12 @@
 import os, re, sys
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MENU = os.path.join(ROOT, "src", "core", "ImGuiManager.cpp")
+MENU_PAGES = os.path.join(ROOT, "src", "core", "imgui", "ImGuiPages.inl")
+MENU_SETTINGS = os.path.join(ROOT, "src", "core", "imgui", "ImGuiSettingsUI.inl")
 DEFAULTS = os.path.join(ROOT, "resource", "VegasShaders.defaults.toml")
 NOT_VIEWS = {("Main.Develop.Main", "DebugMode"), ("Main.Develop.Main", "GpuDebugLabels"), ("Main.Develop.Main", "DebugVar1"),
-             ("Main.Develop.Main", "DebugVar2"), ("Main.Develop.Main", "DebugVar3"), ("Main.Develop.Main", "DebugVar4")}
+             ("Main.Develop.Main", "DebugVar2"), ("Main.Develop.Main", "DebugVar3"), ("Main.Develop.Main", "DebugVar4"),
+             ("Shaders.AmbientLight.Main", "DebugGIExposure")}
 
 
 def defaults():
@@ -69,7 +71,7 @@ def table(src, name):
 
 
 def main():
-    d = defaults(); src = open(MENU, encoding="utf-8").read(); bad = []
+    d = defaults(); src_pages = open(MENU_PAGES, encoding="utf-8").read(); src_settings = open(MENU_SETTINGS, encoding="utf-8").read(); bad = []
 
     def check_value(where, sec, key, value):
         if (sec, key) not in d: bad.append("%s: %s/%s is not in the defaults" % (where, sec, key)); return
@@ -80,7 +82,7 @@ def main():
             except ValueError: bad.append("%s: %s/%s is a number, given %r" % (where, sec, key, value)); return
             if rng and not (rng[0] - 1e-6 <= f <= rng[1] + 1e-6): bad.append("%s: %s/%s=%s is outside [%g-%g]" % (where, sec, key, value, rng[0], rng[1]))
 
-    rows = table(src, "kSimpleRows[]")
+    rows = table(src_settings, "kSimpleRows[]")
     for r in rows:
         sec, key, label, options = r[0], r[1], r[2], r[3] if len(r) > 3 else None
         if key and (sec, key) not in d: bad.append("simple row %r: %s/%s is not in the defaults" % (label, sec, key))
@@ -92,14 +94,14 @@ def main():
                     check_value("choice %r / %r" % (label, name.strip()), sec, k, v)
 
     listed = set()
-    for r in table(src, "kDebugViews[]"):
+    for r in table(src_pages, "kDebugViews[]"):
         listed.add((r[0], r[1]))
         if (r[0], r[1]) not in d: bad.append("kDebugViews: %s/%s is not in the defaults" % (r[0], r[1]))
     for (sec, key) in d:
         if "debug" in key.lower() and (sec, key) not in listed and (sec, key) not in NOT_VIEWS and not sec.startswith("Main.Develop"):
             bad.append("debug setting %s/%s is not in kDebugViews (a view left on would not show in the menu's notes)" % (sec, key))
 
-    for m in re.finditer(r'"((?:Main|Shaders)\.[A-Za-z0-9.]+)/([A-Za-z0-9_]+)=([^" ]+)', src[src.index("kHidingNotes[]"):src.index("static void ApplySets")]):
+    for m in re.finditer(r'"((?:Main|Shaders)\.[A-Za-z0-9.]+)/([A-Za-z0-9_]+)=([^" ]+)', src_pages[src_pages.index("kHidingNotes[]"):src_pages.index("static void ApplySets")]):
         check_value("hiding note", m.group(1), m.group(2), m.group(3))
 
     print("%d simple rows, %d debug views checked" % (len(rows), len(listed)))

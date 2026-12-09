@@ -86,7 +86,7 @@ def records():
     return out
 
 # ---------------------------------------------------------------- BuildDefines, mirrored
-CAP = 62
+CAP = 126
 
 class Defines:
     def __init__(self, template_pairs):
@@ -129,17 +129,14 @@ def build(settings, template_pairs, overrides, opt):
     if s.i("Shaders.PBR.Rmaos", "Enabled") and not s.i("Shaders.PBR.Rmaos", "SpecularFromMap"): d.append("RMAOS_SPEC_OFF", "1")
     if s.i("Shaders.Reflections.Main", "MaterialAware") > 0 and s.i("Shaders.Reflections.Status", "Enabled") and s.i("Shaders.PBR.Rmaos", "Enabled"):
         d.append("REFL_MATERIAL_ON", "1")
-    d.append("HUD_RAIN_ON", on("Shaders.WetnessEffects.HudRaindrops", "Enabled"))	# (2026-11-04: Wetness Effects' HudRaindrops in place of Wet World's HudDrops)
-    d.append("LINEAR_LIGHTING_ON", on("Shaders.PBR.Linear", "Enabled"))
-    d.append("LINEAR_SCENE_ON", "1" if (s.i("Shaders.PBR.Linear", "Enabled") and s.i("Shaders.PBR.Linear", "LinearScene")) else "0")
-    captured = s.i("Shaders.SnowAccumulation.Main", "CapturedNormals") or s.i("Main.Main.Quality", "CapturedNormals")
-    material = captured and s.i("Main.Main.Quality", "MaterialBuffer")
-    albedo = material and s.i("Main.Main.Quality", "AlbedoBuffer")
-    if captured: d.append("CAPTURED_NORMALS_ON", "3" if albedo else "2" if material else "1")
-    if s.i("Main.Main.Quality", "CapturedNormals"): d.append("CAPTURED_NORMALS_FORWARD", "1")
-    if albedo and opt.runtime == "dxvk":	# 2026-11-12 ptbump (CapturedNormals::PtCodesCompiled): DXVK fork only; a missing key = on
-        bump = s.raw("Main.Main.Quality", "CapturedBumpNormals")
-        d.append("CAPTURED_PT", "1" if (bump is not None and not s.i("Main.Main.Quality", "CapturedBumpNormals")) else "2")
+    d.append("HUD_RAIN_ON", "0")	# (2026-12-08: HudRain moved to deferred passes)
+    d.append("LINEAR_LIGHTING_ON", "1")
+    d.append("LINEAR_SCENE_ON", "1")
+    d.append("CAPTURED_NORMALS_ON", "4")
+    if s.i("Main.Main.Quality", "DeferredADFog"): d.append("AD_FOG_KEEP_ON", "1")
+    d.append("CAPTURED_NORMALS_FORWARD", "1")
+    if opt.runtime == "dxvk":
+        d.append("CAPTURED_PT", "1")	# GBufferV2 forces BumpCompiled = false
     if opt.dev and s.i("Main.Main.Misc", "LampCapsCensus"): d.append("LAMP_CAPS_VIEW", "1")
     d.append("PHYSICAL_SKY_ON", on("Shaders.Sky.Physical", "Enabled"))
     d.append("SPECULAR_LAMPS6", on("Main.Main.Misc", "MoreLampsPerObject"))
@@ -183,6 +180,7 @@ def build(settings, template_pairs, overrides, opt):
     d.append("PIPBOY_FIT_ON", on("Shaders.PipboyFit.Main", "Enabled"))
     d.append("PLANT_WIND_ON", on("Shaders.Plants.Wind", "Enabled"))
     if s.i("Shaders.TAA.Cutouts", "Enabled"): d.append("ALPHA_HASH_ON", "1")	# (AlphaHash::CompiledIn)
+    if s.i("Shaders.TAA.Cutouts", "FarCoverage"): d.append("ALPHA_COVERAGE_ON", "1")	# (AlphaHash::CoverageCompiledIn)
     # (2026-11-15 fd-smoothsun: SunFadeDeferred::ForwardCrossFade, not while the deferred sun pass carries the fade)
     deferred_fade = s.i("Shaders.ShadowsInteriors.Deferred", "LightFreeRecords") and s.i("Shaders.ShadowsExteriors.Main", "ForwardShadows") and s.i("Shaders.ShadowsExteriors.SunSmoothing", "DeferredFade")
     d.append("SUN_CROSSFADE", "1" if (s.i("Shaders.ShadowsExteriors.SunSmoothing", "CrossFade") and s.i("Shaders.ShadowsExteriors.Main", "ForwardShadows") and not deferred_fade) else "0")
@@ -190,8 +188,12 @@ def build(settings, template_pairs, overrides, opt):
     d.append("SHADOW_FIXED_MODE", "3")
     if s.i("Shaders.ShadowsExteriors.Main", "CharacterObjectReach"): d.append("SHADOW_CHARACTER_OBJECTS", "1")
     if s.i("Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMap"): d.append("CHARACTER_SHADOW_MAP", "1")
-    if s.i("Shaders.VolumetricClouds.Main", "ForwardShadows") and s.i("Shaders.VolumetricClouds.Status", "Enabled"): d.append("FORWARD_CLOUD_SHADOWS", "1")
-    if s.i("Shaders.WetnessEffects.Status", "Enabled"): d.append("WETNESS_EFFECTS", "1")
+    if s.i("Shaders.WetnessEffects.Status", "Enabled"):
+        if s.i("Shaders.Puddles.Status", "Enabled"):
+            puddle_map = dxvk and s.i("Shaders.Puddles.Main", "MapMode")
+            d.append("WETNESS_EFFECTS", "3" if puddle_map else "2")
+        else:
+            d.append("WETNESS_EFFECTS", "1")
     d.append("OBJECT_SMOOTH_NORMALS", on("Shaders.PBR.Main", "SmoothObjectNormals"))
     if s.i("Main.Main.Performance", "NvrDxvkDisplacement"): d.append("NVR_DISPLACE_DEPTH", "1")
     if opt.displace_objects: d.append("NVR_DISPLACE_OBJECTS", "1")

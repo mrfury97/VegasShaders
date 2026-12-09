@@ -82,3 +82,68 @@ if ($LASTEXITCODE -ne 0) { throw 'Setting changes (SETTING batch rule) tests fai
 if ($LASTEXITCODE -ne 0) { throw 'Unsaved settings test build failed.' }
 & "$repo\build\unsaved-test\unsaved_settings.exe"
 if ($LASTEXITCODE -ne 0) { throw 'Unsaved settings (menu marks) tests failed.' }
+
+& $msbuild "$repo\tests\physsky_model.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'PhysSky model test build failed.' }
+& "$repo\build\physsky-model\physsky_model.exe"
+if ($LASTEXITCODE -ne 0) { throw 'PhysSky model tests failed.' }
+
+& $msbuild "$repo\tests\rr_rect_plan.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'RrRectPlan test build failed.' }
+& "$repo\build\tests\rr_rect_plan.exe"
+if ($LASTEXITCODE -ne 0) { throw 'RrRectPlan tests failed.' }
+
+& $msbuild "$repo\tests\refl_material_rule.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'ReflMaterialRule test build failed.' }
+& "$repo\build\tests\refl_material_rule.exe"
+if ($LASTEXITCODE -ne 0) { throw 'ReflMaterialRule tests failed.' }
+
+& $msbuild "$repo\tests\dxvk_prefs_name.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'DxvkPrefsName test build failed.' }
+New-Item -ItemType Directory -Force -Path "F:\VS-scratch\dxvk_prefs_test" | Out-Null
+& "$repo\build\tests\dxvk_prefs_name.exe" "F:\VS-scratch\dxvk_prefs_test"
+if ($LASTEXITCODE -ne 0) { throw 'DxvkPrefsName tests failed.' }
+
+& $msbuild "$repo\tests\stale_preset_values.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'StalePresetValues test build failed.' }
+& "$repo\build\tests\stale_preset_values.exe"
+if ($LASTEXITCODE -ne 0) { throw 'StalePresetValues tests failed.' }
+
+& $msbuild "$repo\tests\renderscale_guard_rule.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'RenderScaleGuardRule test build failed.' }
+& "$repo\build\tests\renderscale_guard_rule.exe"
+if ($LASTEXITCODE -ne 0) { throw 'RenderScaleGuardRule tests failed.' }
+
+& $msbuild "$repo\tests\audit_stability_tests.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+if ($LASTEXITCODE -ne 0) { throw 'AuditStabilityTests build failed.' }
+& "$repo\build\tests\audit_stability_tests.exe"
+if ($LASTEXITCODE -ne 0) { throw 'AuditStabilityTests failed.' }
+
+$pyChecks = @(
+    @('tools\defaults_tool.py', @('check', '.')),
+    @('tests\stale_preset_values_check.py', @()),
+    @('tools\check_menu_notes.py', @()),
+    @('tools\check_renderscale_uv.py', @()),
+    @('tools\check_shader_nans.py', @()),
+    @('tools\check_vulkan_abi.py', @()),
+    @('tools\check_sm3_headroom.py', @()),
+    @('tools\check_d3d9_hygiene.py', @())
+)
+Push-Location $repo
+try {
+    foreach ($item in $pyChecks) {
+        $script = $item[0]
+        $sargs = $item[1]
+        py -3.10 -I $script @sargs
+        if ($LASTEXITCODE -ne 0) { throw "Python check failed: $script" }
+    }
+} finally {
+    Pop-Location
+}
+
+if (!$SkipHeadlessD3D9) {
+    & $msbuild "$repo\tests\glow_preview.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+    if ($LASTEXITCODE -ne 0) { throw 'Glow preview build failed.' }
+    & $msbuild "$repo\tests\ssr_preview.vcxproj" /p:Configuration=Release /p:Platform=Win32 /nologo /v:minimal
+    if ($LASTEXITCODE -ne 0) { throw 'SSR preview build failed.' }
+}

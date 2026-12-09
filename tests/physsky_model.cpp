@@ -6,7 +6,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
-#include "../src/effects/PhysSkyModel.h"
+#include "../src/effects/Sky/PhysSkyModel.h"
 using namespace PhysSky;
 
 static float Lum(const V3& c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
