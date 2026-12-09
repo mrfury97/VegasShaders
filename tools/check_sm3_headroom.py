@@ -30,6 +30,8 @@ MATRIX = [
     ("dxvk/SLS2035.pso", "SLS2035.pso", "default", None, []),
     ("dxvk/SLS2045.pso", "SLS2045.pso", "default", None, []),
     ("dxvk/PAR2000.pso", "PAR2000.pso", "default", None, []),
+    ("dxvk/PAR2013.pso", "PAR2013.pso", "default", None, []),
+    ("dxvk/PAR2021.pso", "PAR2021.pso", "default", None, []),
     ("dxvk/SKIN2007.pso", "SKIN2007.pso", "default", None, []),
     ("dxvk-interior/SLS2034.pso", "SLS2034.pso", "interior", None, []),
     ("dxvk-interior/SLS2035.pso", "SLS2035.pso", "interior", None, []),

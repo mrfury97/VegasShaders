@@ -600,7 +600,7 @@ float getDerivedMetallicGuess(float specMask, float greyness) {
     #ifdef MATERIAL_RULES
         // A rule's "full" metal (chrome, brass) is metal whatever its colour; "mask" reads _m.r; otherwise the guess at the rule's strength.
         [branch] if (TESR_MaterialRule.x > 0.0f) {
-            #if !defined(ENV_NO_MASK) && !defined(NVR_SLOT_TIGHT)
+            #if defined(RMAOS) && !defined(ENV_NO_MASK) && !defined(NVR_SLOT_TIGHT)
             if (TESR_MaterialRule.z > 1.25f && TESR_MaterialRule.z < 1.75f) return saturate(RmaosValue.g * TESR_MaterialRule.y);
             #endif
             return TESR_MaterialRule.z > 1.75f ? TESR_MaterialRule.y : saturate(greyness * lerp(TESR_PBRMetal.y, 1.0f, getMetalMask(specMask)) * TESR_MaterialRule.y);
