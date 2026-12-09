@@ -50,10 +50,10 @@ ReflectionsHiZ = false  # UNOFFICIAL DEBUGGING TOOL (2026-10-26), needs the DXVK
 [_Main.Develop.PerformanceProbe]
 LiveKey = 88            # UNOFFICIAL (2026-11-28) Help > Performance probe, live mode: the key that starts live mode, or stops any running capture (DirectInput code, as the menu key: 88 = F12; 0 = no key). Polled like the menu key, so it works under DXVK; only while the game window is in front and no text box has the keyboard.
 LiveKeyShift = true     # UNOFFICIAL (2026-11-28): LiveKey needs Shift held (Shift+F12 by default).
-LiveSampleHz = 500      # UNOFFICIAL (2026-11-28): live mode's main-thread samples per second (50-2000). Each sample stalls the main thread ~20-30 us; the probe window shows the cost live. The timed capture keeps 1000.
-NearDepth = 8           # UNOFFICIAL (2026-11-28): how many checked return addresses the "near" view searches for a plugin DLL (0-16; 0 = near is the own module).
+LiveSampleHz = 500 # [50-2000] UNOFFICIAL (2026-11-28): live mode's main-thread samples per second. Each sample stalls the main thread ~20-30 us; the probe window shows the cost live. The timed capture keeps 1000.
+NearDepth = 8 # [0-16] UNOFFICIAL (2026-11-28): how many checked return addresses the "near" view searches for a plugin DLL (0 = near is the own module).
 SpikeMs = 33.4          # UNOFFICIAL (2026-11-28): a frame longer than this (or 2.5x the last 10 s mean) is a spike; loading screens never are. Both the timed capture and live mode.
-MaxSpikes = 200         # UNOFFICIAL (2026-11-28): spike frames kept with their breakdown (the newest; 1-5000).
+MaxSpikes = 200 # [1-5000] UNOFFICIAL (2026-11-28): spike frames kept with their breakdown (the newest).
 AutosaveSeconds = 60.0  # UNOFFICIAL (2026-11-28): live mode rewrites its report folder this often (0 = only at stop; otherwise at least 5 s, and an autosave waits while the previous one is still being written).
 FrameCsvMaxMB = 64      # UNOFFICIAL (2026-11-28): live mode's frames.csv is renamed to frames.1.csv at this size (one old file kept).
 LiveRequest = 0         # UNOFFICIAL (2026-11-28), diagnostic, live: 1 starts live mode, 2 stops any running capture, 3 starts a timed 20 s capture (read every 120 frames, then back to 0). For shot lists and the unattended bench, which cannot press LiveKey. 0: nothing.
@@ -138,9 +138,9 @@ MergeCopies = 0              # TEST (2026-11-14), test only, live: phase 8 v1 of
 GpuDrivenWorld = true        # UNOFFICIAL (2026-12-03; default true since 2026-12-04), live, DXVK fork 1.9-gpuworld only: hybrid Vulkan GPU-driven static, skinned, and sun-shadow renderer with 8192-slot bindless textures, 2-pass frustum + Hi-Z occlusion culling, and vkCmdDrawIndexedIndirectCount directly into GBufferV2 / sun cascades. Falls back automatically when DXVK 1.9-gpuworld is absent.
 GpuDrivenWorldTwoPass = true # UNOFFICIAL (2026-12-03), live: enables the Pass 2 mid-frame reversed-Z Hi-Z visibility recovery pass for GpuDrivenWorld (prevents 1-frame disocclusion pops).
 GpuDrivenWorldDebug = 0      # UNOFFICIAL (2026-12-03), live: 0 = normal shading, 1 = cyan tint on GPU-driven meshes, 2 = Pass 1 green / Pass 2 yellow overlay + ImGui diagnostic HUD.
-GpuDrivenWorldOuterRing = 11 # UNOFFICIAL (2026-12-06, 1.10-assetbank), live: master outer-ring LOD grid diameter (cells wide, 0 = off, 7..25 odd) streamed via 64-bit NvrRtHelper.exe without changing uGridsToLoad (covers statics, trees/bushes, and real splat-textured terrain automatically extending +6 cells farther).
-GpuDrivenWorldOuterTexMax = 1024 # UNOFFICIAL (2026-12-06, 1.10-assetbank), restart/world-change: max texture dimension (256..2048) for streamed outer-ring terrain and static textures in 64-bit VRAM.
-GpuDrivenWorldOuterGrassRing = 7 # UNOFFICIAL (2026-12-06, 1.10-assetbank), live: outer-ring distance (grid cells wide, 0 = off, 5..17 odd) for GPU-batched distant grass tufts and outer-ring bushes.
+GpuDrivenWorldOuterRing = 11 # [0-25] UNOFFICIAL (2026-12-06, 1.10-assetbank), live: master outer-ring LOD grid diameter (cells wide, 0 = off, 7..25 odd) streamed via 64-bit NvrRtHelper.exe without changing uGridsToLoad (covers statics, trees/bushes, and real splat-textured terrain automatically extending +6 cells farther).
+GpuDrivenWorldOuterTexMax = 1024 # [256-2048] UNOFFICIAL (2026-12-06, 1.10-assetbank), restart/world-change: max texture dimension for streamed outer-ring terrain and static textures in 64-bit VRAM (automatically capped to 512 on GPUs with <= 8.5 GB VRAM).
+GpuDrivenWorldOuterGrassRing = 7 # [0-17] UNOFFICIAL (2026-12-06, 1.10-assetbank), live: outer-ring distance (grid cells wide, 0 = off, 5..17 odd) for GPU-batched distant grass tufts and outer-ring bushes.
 TextureOffload = false         # UNOFFICIAL (2026-12-06, 1.10-assetbank), live: opt-in 64-bit VRAM offload for large static world .dds textures via AssetBank + 1x1 D3D9 stubs + DXVK SetTextureOverride (excludes UI/menus, FaceGen/characters/actors, landscape/terrain, cubemaps, dynamic/RT/CPU-locked textures).
 TextureOffloadMinDim = 1024    # UNOFFICIAL (2026-12-06, 1.10-assetbank), live [512-4096]: minimum width or height (in texels) to qualify a static world .dds texture for 64-bit offload.
 SkipRedundantConstants = true # UNOFFICIAL: skip shader-constant uploads that set exactly what the graphics device already holds (measured indoors: about 9 in 10 of them). Same picture; less work for the CPU, which indoors is what limits the frame rate. Live: F10 logs a CONSTANT FILTER line. Turn off if anything ever renders wrong.
@@ -302,7 +302,7 @@ HelperGpuPriority = 1                # [0-1] UNOFFICIAL (2026-11-24), read when 
 PTRealtime = false                   # UNOFFICIAL (2026-11-04), live: the PATH TRACED GAME in one switch: the reference path tracer on (ReferencePT), its picture becomes the game's (PTReplace), each frame's single path a pixel goes through the ray tracing denoiser (PTDenoise), its bounce rays test only the nearest cut-out card (PTBounceAlpha 3: about a third faster outdoors, the same picture indoors), and 3 bounces unless PTBounces is changed (2026-11-07: quality first, was 1; section 46). Overrides those settings while on. Needs a GPU with ray tracing for 64-bit programs; heavy: ~0.3-0.5 s a frame at 720p on an RDNA2 iGPU, meant for RTX-class cards. docs/next/RT-PATH-TRACING.md section 31. (2026-11-07) It also turns on the RT grass (with AlphaTested; GrassRadius at most 1000) and FarLandLOD (RT-DETAIL-GAPS.md 6 + 7); FarObjectLOD stays as set.
 ReferencePT = false                  # UNOFFICIAL (2026-11-02), the REFERENCE path tracer (a ground truth to compare the game's lighting with, not a play setting; docs\next\RT-PATH-TRACING.md): with the ray tracing core running (the DXVK fork, NvrRtHelper.exe, a GPU with ray tracing), every pixel is path traced from the camera through the RT scene (PTBounces diffuse bounces, the sun, the sky, the nearest 8 lamps and glow maps; best with HitTextures, GlowTextures and AlphaTested on) and drawn over the finished picture. It keeps getting cleaner while the camera stands still (and starts over when the camera, the sun or a PT setting moves). Slow: several rays a pixel. Live.
 PTBounces = 4                        # UNOFFICIAL (2026-11-02), with ReferencePT: how many times a path bounces (1 = direct light + one bounce). Live (the picture starts over).
-PTSamples = 1                        # UNOFFICIAL (2026-11-02), with ReferencePT: paths a pixel each frame (1-16). More: the picture cleans up in fewer frames, each frame is slower. Live.
+PTSamples = 1 # [1-16] UNOFFICIAL (2026-11-02), with ReferencePT: paths a pixel each frame. More: the picture cleans up in fewer frames, each frame is slower. Live.
 PTMaxSamples = 4096                  # UNOFFICIAL (2026-11-02), with ReferencePT: once each pixel has this many paths the tracing stops and the picture stays (no more cost). Live.
 PTSky = 0.25                         # UNOFFICIAL (2026-11-02; default 1.0 -> 0.25 on 2026-11-08, ptlook: RT-PATH-TRACING.md team ptlook), with ReferencePT: the sky's light on paths that leave the scene outdoors (the sky panorama as the screen showed it, else a gradient from the game's horizon colour to its sky colour) x this. The screen's sky is about as bright as the game's sun colour, so at 1.0 the sky lit a shaded face as much as the sun lights a sunny one: faces came out flat. 0.25 gives a noon sun-to-sky ratio near a real one. Live.
 PTAmbient = 0.0                      # UNOFFICIAL (2026-11-02), with ReferencePT: indoors, paths that leave the scene take the game's ambient colour x this (0: interiors are lit by their lamps only, as a path tracer sees them). Live.
@@ -329,8 +329,8 @@ PTBlendedLayer = 0                   # [0-1] UNOFFICIAL (2026-11-10), live, with
 PTRealtimeLevel = 0                  # [0-2] UNOFFICIAL (2026-11-10), live, with PTRealtime: how much the real-time path tracer trades for speed. 0 = full quality, as before. 1 = balanced: two bounces instead of three, and most paths end at their first bounce in the radiance cache (PTCacheShort 8): about a quarter less tracing time; light that has bounced twice or more gets a little blurrier. (2026-11-13 b) Glowing signs are no longer sampled as lights at 1 either (PTEmissive off): on the RTX test card that sampling cost 12-24 ms of a ~36 ms trace and the night, neon, fire and lamp-room pictures looked the same without it (the glow still arrives through the bounce rays). 2 = performance: one bounce (the rest of the light comes from the radiance cache), PTEmissive off too, and (2026-11-11) the lamps sampled the simple way (PTRestirDI off): rooms a few percent darker in corners, more noise next to neon and in rooms with many lamps. Measured on an RTX-class card (NVIDIA L4, 1280x720, three scenes): 20.5 / 26.2 / 23.1 fps at 0, 57.7 / 39.5 / 76.7 fps at 2, no loss seen in the day, night, fire and neon comparison pictures. A PTBounces, PTEmissive, PTCacheShort or PTRestirDI you set yourself is kept. The menu's "Path tracing preset" (Quality / Balanced / Performance) sets this key and PTStandDownRT. For much more speed, use FSR or DLSS at RenderScale 0.67: the path tracer traces at the render resolution, which roughly doubles the frame rate.
 PTCacheShort = 0                     # [0-64] UNOFFICIAL (2026-11-10), live, with PTRadianceCache: 0 = off. N = one path in N is traced in full; the others stop at their first bounce where the radiance cache already knows the light there (that spot's own direct light is still traced). Same brightness (within 1 % on the test rig), 18 % less tracing time at 8; light after the first bounce is as coarse as the cache's cells. PTRealtimeLevel 1 sets 8.
 PTRouletteFrom = 0                   # [0-1] UNOFFICIAL (2026-11-10) test only, live: 1 = paths that carry little light are ended one bounce earlier (Russian roulette before the second bounce ray). Measured on a captured Lucky 38 frame: 12 % less tracing time on an NVIDIA L4, the same converged picture, 12 % more noise in a single frame. PTRealtimeLevel 1 and 2 turn it on.
-PTDenoiseIterations = 2              # UNOFFICIAL (2026-11-04) test only: PTDenoise's a-trous passes (0-5; steps 1, 2, 4, 8, 16). 2 (was 4): 4 over-blurred, still and after a camera turn, indoors and out (docs/next/RT-PATH-TRACING.md section 30).
-PTDenoiseHistory = 32                # UNOFFICIAL (2026-11-04) test only: PTDenoise's temporal history in frames (1-256). Frames at 60 fps (perf-history 2026-11-07): at other frame rates the same seconds ([Main.Main.RayTracing] DenoiseTimeBased).
+PTDenoiseIterations = 2 # [0-5] UNOFFICIAL (2026-11-04) test only: PTDenoise's a-trous passes (steps 1, 2, 4, 8, 16). 2 (was 4): 4 over-blurred, still and after a camera turn, indoors and out (docs/next/RT-PATH-TRACING.md section 30).
+PTDenoiseHistory = 32 # [1-256] UNOFFICIAL (2026-11-04) test only: PTDenoise's temporal history in frames. Frames at 60 fps (perf-history 2026-11-07): at other frame rates the same seconds ([Main.Main.RayTracing] DenoiseTimeBased).
 PTDenoiseClamp = 0.0                 # UNOFFICIAL (2026-11-06) [0.0-8.0] test only: PTDenoise clamps its history to the new frame's 3 x 3 mean +- this many deviations (a moving camera or light leaves no trail). 0 = off.
 PTDenoiseCeiling = 200               # UNOFFICIAL (2026-11-11) [0-60000], BUG FIX, live, with PTRealtime / PTDenoise: the brightest light (divided by the surface's colour) the path tracer hands to its denoiser. The denoiser keeps the square of the brightness in a number that overflows above about 256, and a pixel past that turned BLACK: an object lit by the flashlight from close by became a black shape. 200 is far brighter than anything the screen can show as other than white. 0 = no ceiling (as before: the black shapes return).
 PTEarlyLook = 0                      # UNOFFICIAL (2026-11-11) [0-3], live, bench only (env NVR_RT_EARLY_PT, with PTRealtime): an early-submitted path traced frame takes the game's own pixel where the live mode does (sky, clouds, far land, grass, uncaptured skin: 1), + the game's surface colour where the traced first hit is the game's surface (2); 3 = 2 with the pixel classes painted (magenta the game's pixel, cyan a depth mismatch, green traced light). 0 = off, as before.
@@ -553,7 +553,7 @@ TextShadowColorEditing = '50,50,50'     # Custom shadow color for value being ed
 TextShadowColorEnabled = '50,50,50'     # Custom shadow color for enabled/disabled text.
 TextShadowColorNormal = '50,50,50'      # Custom shadow color for normal text.
 TextShadowColorSelected = '50,50,50'    # Custom shadow color for selected text.
-TextSize = 22                           # Font size for normal text.
+TextSize = 22 # [10-200] Font size percentage for normal text (values below 50, including default 22, use 100%).
 SidebarWidth = 260                      # UNOFFICIAL (2026-10-25): width of the menu's left column (effects and shaders) in pixels. Drag the gap between the two columns to change it; double-click it for 260 again.
 Skin = "Default"                        # (2026-11-02) the menu's look: Default, Pip-Boy, Vault-Tec, Amber Terminal, NCR, Legion, Brotherhood, Strip Neon, Midnight, High Contrast, Light, or the Name of a skin file in Data\VegasShaders\Skins\ (View > Skin > Export writes one to start from: colours, rounding, a background picture). The Custom keys below change single parts on top of whichever skin is picked.
 CustomBackground = ""                   # (2026-11-02) your own colour for the menu window's background, as R,G,B (0-255). Empty = the skin's. Also under View > Skin > Own colours.
@@ -565,10 +565,10 @@ CustomHeading = ""                      # (2026-11-02) your own colour for title
 CustomBorder = ""                       # (2026-11-02) your own colour for borders and separators, R,G,B. Empty = the skin's.
 CustomSlider = ""                       # (2026-11-02) your own colour for slider handles, R,G,B. Empty = the skin's.
 CustomSelection = ""                    # (2026-11-02) your own colour for the bar behind the selected or hovered entry, R,G,B. Empty = the skin's.
-CustomRounding = -1.0                   # (2026-11-02) your own corner radius for the menu in pixels (0 = square, up to 16). -1 = the skin's.
-CustomOpacity = 0.0                     # (2026-11-02) your own opacity for the menu window (0.5-1). 0 = the skin's.
+CustomRounding = -1.0 # [-1-16] (2026-11-02) your own corner radius for the menu in pixels (0 = square, up to 16). -1 = the skin's.
+CustomOpacity = 0.0 # [0.0-1.0] (2026-11-02) your own opacity for the menu window (0.5-1). 0 = the skin's.
 CustomImage = ""                        # (2026-11-02) your own background picture for the menu: a file in Data\VegasShaders\Skins\ (or Skins\Backgrounds\, where View > Skin > Own colours > Browse copies it; best 1920x1080 or your screen size); png, jpg, dds, bmp. Only files in that folder are used, never a full path (2026-11-17). "none" = no picture, empty = the skin's.
-CustomImageOpacity = -1.0               # (2026-11-02) how strongly the background picture shows (0-1). -1 = the skin's.
+CustomImageOpacity = -1.0 # [-1.0-1.0] (2026-11-02) how strongly the background picture shows (0-1). -1 = the skin's.
 CustomImageFit = ""                     # (2026-11-02) how the background picture fills the window: cover, contain or stretch. Empty = the skin's.
 TextSizeStatus = 12                     # Font size for enabled/disabled text.
 TitleColumnSize = 850                   # Custom size for title column.
@@ -1662,23 +1662,23 @@ Exclude = "scape,probe,microbe,wardrobe,drobe,content,intent,extent,patent,poten
 ExcludeParts = "hat,helmet,head,hair,glove,boot,shoe,mask,goggle,hand,body,beard,mouth,teeth,eyes"   # (2026-10-18) A texture whose FILE NAME has one of these words is NOT cloth (a hat or gloves sharing the garment's folder do not move)
 MaskMode = 2                         # 0: the mesh's vertex colour RED says how loose each part is (1 loose ends, 0 pinned) -- for meshes authored with such a mask; 1: the whole mesh moves; 2: by height, pinned at the top (works with unauthored meshes)
 SkinMask = 1                         # (2026-10-18) Worn clothing: 1 = by height above the feet (HeightTop = pinned, HeightBottom = loosest; the vertex heights are the mesh's own, so it works whatever the pose; boots and legs below LegCut stay still); 2 = by the garment's own height range (top PinFraction stays still); 0 = the old actor-height mask (shoulders moved too)
-PinFraction = 0.4                    # (2026-10-18) SkinMask 2: the top part of a worn garment (0-0.9 of its height) that does not move at all (shoulders, chest)
+PinFraction = 0.4                    # [0.0-0.9] (2026-10-18) SkinMask 2: the top part of a worn garment (0-0.9 of its height) that does not move at all (shoulders, chest)
 SkinSpace = 1                        # (2026-10-18) Worn clothing: the space the skeleton puts vertices in: 1 = camera-relative world (verified in game), 0 = the skin root's own (the old assumption), 2 = world. Leave at 1
 HeightTop = 95.0                     # SkinMask 1 (and 0): units above the actor's feet where worn cloth is pinned (above this nothing moves; ~waist)
 HeightBottom = 25.0                  # SkinMask 1 (and 0): units above the feet where worn cloth is loosest (coat hem)
 LegCut = 14.0                        # (2026-10-18) SkinMask 1: below this height above the feet (boots, ankles) nothing moves; full strength 10 units higher
 HeightFromFeet = true                # SkinMask 0 only: measure those heights from the actor's feet (true) or from the skeleton's root (false)
 UseGameWind = true                   # Take direction and strength from the weather's wind (the values below still scale it). Outdoors only: indoors there is no weather, see Cloth > Interiors
-CalmFactor = 0.6                     # (2026-10-18) With the game's wind: the strength in dead calm as a fraction of WindIntensity (0-1.7; it rises to 1.7 in a gale). It was 0.3: in the calm desert cloth moved 4 cm, which nobody sees
+CalmFactor = 0.6                     # [0.0-1.7] (2026-10-18) With the game's wind: the strength in dead calm as a fraction of WindIntensity (0-1.7; it rises to 1.7 in a gale). It was 0.3: in the calm desert cloth moved 4 cm, which nobody sees
 WindDirX = 1.0                       # Wind direction (world, used when UseGameWind is off; indoors with Cloth > Interiors on, the draught blows this way)
 WindDirY = 0.0
 WindDirZ = 0.0
-WindSpeed = 220.0                    # How fast the billow travels along the wind (units per second)
-WindIntensity = 6.0                  # How far loose cloth moves (units; 6 is about 9 cm)
-Wavelength = 260.0                   # Length of one billow (units)
-FlutterSpeed = 3.0                   # High-frequency flutter (cycles per second)
-FlutterAmount = 0.35                 # Flutter strength (0-1)
-RippleAmount = 0.5                   # Billow out of the cloth's plane (0-1)
+WindSpeed = 220.0                    # [0.0-800.0] How fast the billow travels along the wind (units per second)
+WindIntensity = 6.0                  # [0.0-30.0] How far loose cloth moves (units; 6 is about 9 cm)
+Wavelength = 260.0                   # [16.0-1000.0] Length of one billow (units)
+FlutterSpeed = 3.0                   # [0.0-10.0] High-frequency flutter (cycles per second)
+FlutterAmount = 0.35                 # [0.0-1.0] Flutter strength
+RippleAmount = 0.5                   # [0.0-1.0] Billow out of the cloth's plane
 RippleScale = 0.012                  # Size of the small ripples (cycles per unit)
 MotionDrag = 0.1                     # (2026-10-19) Worn coats follow the wearer: how far the hem trails behind per unit/s of speed at a walk (~100 units/s: ~8 units), rising softly to MotionMax (a run: ~20 units, 30 cm). 0 = off
 MotionMax = 30.0                     # (2026-10-19) The most the hem trails behind (units, approached softly)
@@ -1722,7 +1722,7 @@ RippleAmount = 0.3                   # [0.0-1.0] (2026-10-21) Indoors: how much 
 
 [_Shaders.PipboyFit.Main]
 Enabled = true                       # UNOFFICIAL (2026-11-03): NEEDS A RESTART to switch on or off (Save, then restart the game). In first person, armor sleeves are pulled in under the arm-mounted Pip-Boy so they no longer poke through its casing (done in the vertex shader after skinning; only vertices on the left forearm move). The values below apply immediately
-Strength = 1.0                       # How much of the pull is applied (0 = none, 1 = sleeves end on the ellipse below)
+Strength = 1.0                       # [0.0-1.0] How much of the pull is applied (0 = none, 1 = sleeves end on the ellipse below)
 Knee = 0.7                           # Where the soft pull starts, as a share of the ellipse radius: sleeves inside it never move, past it they are eased in so nothing passes the ellipse
 Falloff = 2.0                        # Units over which the pull fades in at the elbow end and out past the wrist end (avoids a step in the sleeve)
 Start = 4.5                          # Where the Pip-Boy casing starts along the forearm (units from the elbow, in the "Bip01 L ForeTwist" bone's frame; the vanilla casing spans 4.4 to 17.1, the wrist is at 18.1)
@@ -2254,8 +2254,8 @@ Enabled = false                     # UNOFFICIAL, optional: one bounce of indire
 
 [_Shaders.ContactHardening.Main]
 AtNight = false                      # UNOFFICIAL: keep contact hardening at night too. Off (default): plain shadow edges while the sun is down, where the moon's faded shadows show no difference (measured at a night test spot: no changed pixels, about 1 ms faster at 1440p).
-SunSize = 1.0                        # UNOFFICIAL, optional: how soft far shadow edges get, as a multiple of the real sun's size (1 = realistic). Higher values can show aliasing.
-MaxSoftness = 4.0                    # Cap on the blur, in shadow map texels (1-32). Higher allows softer edges under tall objects but costs more and can show aliasing.
+SunSize = 1.0                        # [0.1-5.0] UNOFFICIAL, optional: how soft far shadow edges get, as a multiple of the real sun's size (1 = realistic). Higher values can show aliasing.
+MaxSoftness = 4.0                    # [1.0-32.0] Cap on the blur, in shadow map texels. Higher allows softer edges under tall objects but costs more and can show aliasing.
 Smooth = true                        # UNOFFICIAL (2026-10-15), PCF shadows (Mode 3): smoother contact-hardening edges. Narrow and wide penumbrae blend instead of switching along a line, and the soft-edge samples are turned a little differently at each spot on the ground, so wide penumbrae show a fine even grain instead of stair-steps and bands. Costs a little in penumbrae only.
 
 [_Shaders.ContactHardening.Status]
