@@ -46,7 +46,7 @@ done
 while read -r out src env defs; do
   [ -n "$out" ] || continue
   b="${src%.*}"
-  want "$out" || want "$src" || want "$b" || continue
+  want "$out" || want "${out%.*}" || want "$src" || want "$b" || continue
   # shellcheck disable=SC2086
   if ! log=$(glslangValidator -V --target-env "$env" $defs -o "$out.spv" "$src" 2>&1); then echo "$log" >&2; echo "FAILED: $out ($src)" >&2; exit 1; fi
   spirv-val --target-env "$env" "$out.spv"
@@ -55,6 +55,9 @@ done <<'CUSTOM_VARIANTS'
 GpuWorldCullPass1        GpuWorldCull.comp           vulkan1.2
 GpuWorldCullPass2        GpuWorldCull.comp           vulkan1.2 -DPASS2
 GpuWorldOpaque.frag      GpuWorld.frag               vulkan1.2 -DGPU_WORLD_OPAQUE
+GpuWorldOuter.vert       GpuWorld.vert               vulkan1.2 -DOUTER_COMPACT_VERT
+GpuShadowOuter.vert      GpuShadow.vert              vulkan1.2 -DOUTER_COMPACT_VERT
+GpuReflCubeOuter.vert    GpuReflCube.vert            vulkan1.2 -DOUTER_COMPACT_VERT
 GpuWorldHizBase          GpuWorldHizBuild.comp       vulkan1.1
 GpuWorldHizMip           GpuWorldHizBuild.comp       vulkan1.1 -DMIP_PASS
 GpuGrassNearVS           GpuGrass.vert               vulkan1.1 -DGG_FAR=0

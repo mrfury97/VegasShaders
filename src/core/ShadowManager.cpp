@@ -1051,6 +1051,7 @@ void ShadowManager::AccumChildren(NiAVObject* Root, ShadowsExteriorEffect::Forms
 	auto belowMinRadius = [isLand, Forms](NiAVObject* object) { return !isLand && object->GetWorldBoundRadius() < Forms->MinRadius; };
 	const bool skipLoadedLod = isLOD && !isLand && TheShaderManager->Effects.ShadowsExteriors->Settings.ShadowMaps.LodSkipLoaded;
 	const bool lodOfLand = isLand && isLOD;
+	const float outerLodR = isLOD ? (isLand ? OuterRingLod::GetActiveTerRadius() : OuterRingLod::GetActiveObjRadius()) : 0.0f;
 
 	std::vector<NiAVObject*>& pending = containersScratch;
 	pending.clear();
@@ -1087,7 +1088,7 @@ void ShadowManager::AccumChildren(NiAVObject* Root, ShadowsExteriorEffect::Forms
 				continue;
 
 			NiAVObject* active = node->m_children.data[switchNode->m_iIndex];
-			if (!active || (skipLoadedLod && IsLodInLoadedCells(active)))
+			if (!active || (skipLoadedLod && IsLodInLoadedCells(active)) || (outerLodR > 0.0f && IsLodInOuterRadius(active, outerLodR)))
 				continue;
 			sortOrQueue(active, false);
 			continue;
@@ -1126,6 +1127,7 @@ void ShadowManager::AccumChildren(NiAVObject* Root, ShadowsExteriorEffect::Forms
 #endif
 			if (!WalkSunIsTree && !GpuDrivenWorld::IsOuterActive() && child->IsFadeNode() && static_cast<BSFadeNode*>(child)->FadeAlpha < TheShaderManager->Effects.ShadowsExteriors->Settings.ShadowMaps.CasterFadeMin) { FrameJournal::FadeDrops++; continue; } // stop rendering fadenodes below a certain opacity (UNOFFICIAL 2026-10-28: CasterFadeMin)
 			if (skipLoadedLod && IsLodInLoadedCells(child)) continue; // object LOD inside the loaded cells
+			if (outerLodR > 0.0f && IsLodInOuterRadius(child, outerLodR)) continue;
 			sortOrQueue(child, lodOfLand);
 		}
 	}
@@ -2926,17 +2928,33 @@ void ShadowManager::RenderShadowMaps() {
 					}
 				}
 				static uint32_t sOuterShadowGen[4] = {};
+				static uint32_t sOuterGridGen[4] = {};
+				static uint32_t sOuterCasterGen[4] = {};
 				static UInt32 sOuterShadowFrame[4] = {};
-				if (cachedCascade && !update && i >= MapMiddle && OuterRingLod::IsObjClipActive()) {
+				static bool sPrevOuterActive[4] = {};
+				const bool outerActiveNow = OuterRingLod::IsObjClipActive();
+				if (cachedCascade && !update && i >= MapMiddle) {
 					const uint32_t outerGen = OuterRingLod::GetShadowGeneration();
-					if (outerGen != sOuterShadowGen[i] && (UInt32)(FrameCounter - sOuterShadowFrame[i]) >= 4u) {
+					const uint32_t gridGen = OuterRingLod::GetGridMoveGeneration();
+					const uint32_t casterGen = OuterRingLod::GetCasterGeneration();
+					const bool toggled = (outerActiveNow != sPrevOuterActive[i]);
+					if (i <= MapFar && gridGen != sOuterGridGen[i]) {
+						update = true;
+						cascadeWhy[i] = "outer grid";
+					} else if (i <= MapFar && casterGen != sOuterCasterGen[i]) {
+						update = true;
+						cascadeWhy[i] = "outer casters";
+					} else if (toggled || (outerGen != sOuterShadowGen[i] && (UInt32)(FrameCounter - sOuterShadowFrame[i]) >= 4u)) {
 						update = true;
 						cascadeWhy[i] = "outer stream";
 					}
 				}
 				if (update) {
 					sOuterShadowGen[i] = OuterRingLod::GetShadowGeneration();
+					sOuterGridGen[i] = OuterRingLod::GetGridMoveGeneration();
+					sOuterCasterGen[i] = OuterRingLod::GetCasterGeneration();
 					sOuterShadowFrame[i] = FrameCounter;
+					sPrevOuterActive[i] = outerActiveNow;
 					SunStats.Scheduled[i]++;
 				}
 				else if (cachedCascade && (CascadeHadMover[i] || MoversInCascade(i, sm, innerDepth))) {

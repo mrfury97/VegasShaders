@@ -303,7 +303,7 @@ void main() {
         //    < 0 (handing-off OuterRingLod cell): keep where (1.0 - ign) < absFade (strictly complementary)
         const float absFade = abs(inst.bmax.w);
         if (absFade < 0.999) {
-            const float ign = ignNoise(vpos, f.outerObjClip.z + 3.7);
+            const float ign = ignNoise(vpos, f.outerObjClip.z);
             const float n = (inst.bmax.w < 0.0) ? (1.0 - ign) : ign;
             if (absFade <= 0.001 || n >= absFade)
                 discard;
@@ -326,14 +326,14 @@ void main() {
                         : 1.0;
                     const float gCov = min(gIn, gOut);
                     if (gCov <= 0.001) discard;
-                    if (gCov < 0.999 && ignNoise(vpos, f.outerObjClip.z + 11.3) >= gCov) discard;
+                    if (gCov < 0.999 && ignNoise(vpos, f.outerObjClip.z) >= gCov) discard;
                 }
             } else if (isOuterBush) {
                 if (f.outerGrassFade.w <= 0.0) discard;
                 if (f.outerGrassFade.w > f.outerGrassFade.z) {
                     const float bOut = clamp((f.outerGrassFade.w - rDist) / max(f.outerGrassFade.w - f.outerGrassFade.z, 1.0), 0.0, 1.0);
                     if (bOut <= 0.001) discard;
-                    if (bOut < 0.999 && ignNoise(vpos, f.outerObjClip.z + 7.1) >= bOut) discard;
+                    if (bOut < 0.999 && ignNoise(vpos, f.outerObjClip.z) >= bOut) discard;
                 }
             } else {
                 if (f.outerObjClip.x > 0.0) {

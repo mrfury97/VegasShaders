@@ -260,7 +260,7 @@ void main() {
     // (2026-11-05 rtfull-lake2: not with WaterSkipPlanar: the planar map is not drawn then and the water shader paints the horizon
     // colour there, so every missed ray (the sky, the far cliffs) turned the whole lake one flat pale colour: a miss takes the sky)
     bool isWaterPx = WaterRtOn && !weaponRay &&
-        abs(cb.cameraPosition.z + surfaceW.z - cb.waterSettings.x) < max(2.0, ray.x * 0.002) &&
+        abs(cb.cameraPosition.z + surfaceW.z - cb.waterSettings.x) < max(3.0, ray.x * 0.004) &&
         ViewToWorldDir(ViewNormal(pixelUV)).z > 0.75;
     bool waterMiss = isWaterPx && !WaterPlanarSkipped && rtOpen;
     vec4 grid = vec4(0.0), env = vec4(0.0);

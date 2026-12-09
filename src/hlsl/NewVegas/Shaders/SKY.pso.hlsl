@@ -90,13 +90,16 @@ VtxVaryings main(VtxAttrs pa) {
         float cos_bearing = (loc_horizontal > 1e-4f && sun_horizontal > 1e-4f) ? dot(eye_dir.xy, TESR_PhysSkySun.xy) / (loc_horizontal * sun_horizontal) : 1.0f;
         float2 table_uv = float2(acos(clamp(cos_bearing, -1.0f, 1.0f)) / 3.14159265f, sqrt(asin(saturate(eye_dir.z)) / 1.57079633f));
         float3 loc_phys = tex2Dlod(TESR_SkyViewLUT, float4(table_uv, 0.0f, 0.0f)).rgb * (0.001f * TESR_PhysSky.y);
-        float3 weather_hue = sky_color / max(luma(sky_color), 1e-6f);
+        loc_phys = (loc_phys >= 0.0f) ? min(loc_phys, 65000.0f) : 0.0f;
+        float3 weather_hue = min(sky_color / max(luma(sky_color), 1e-4f), 4.0f);
         sky_color = lerp(sky_color, lerp(loc_phys, luma(loc_phys) * weather_hue, TESR_PhysSky.z), TESR_PhysSky.x);
     }
 #endif
     sky_color = SkyLook(sky_color, eye_dir.z, TESR_SkyTint.rgb, TESR_SkyTintHorizon.rgb, TESR_SkyLook);   // UNOFFICIAL 2026-10-25/26 tint, horizon tint, saturation (Sky.cpp does the same to the sky light on objects)
+    sky_color *= TESR_SunsetColor.w;
+    sky_color = (sky_color >= 0.0f) ? min(sky_color, 65000.0f) : 0.0f;
 
-    pr.f_color_0 = delinearize(float4(sky_color * TESR_SunsetColor.w, 1)) ; // multiply sky strength for HDR
+    pr.f_color_0 = delinearize(float4(sky_color, 1)) ; // multiply sky strength for HDR
 
     // dithering
 	pr.f_color_0.rgb += dither_mat[ (pa.f_screen.x)%4 ][ (pa.f_screen.y)%4 ] / 255;

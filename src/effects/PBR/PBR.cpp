@@ -259,8 +259,8 @@ void PBRShaders::UpdateSettings() {
 		out.SkylightingScale = cfg->GetSettingF(g.section, "SkylightingScale");
 		out.SkylightingDirectionality = cfg->GetSettingF(g.section, "SkylightingDirectionality");
 		out.SkylightingSaturation = cfg->GetSettingF(g.section, "SkylightingSaturation");
-		out.RmaosMetalnessScale = std::clamp(RmaosScaleOr1(g.section, "MetalnessScale"), 0.0f, 1.0f);	// UNOFFICIAL 2026-10-18 (_rmaos maps)
-		out.RmaosAOScale = std::clamp(RmaosScaleOr1(g.section, "AOScale"), 0.0f, 1.0f);
+		out.RmaosMetalnessScale = std::clamp(RmaosScaleOr1(g.section, "MetalnessScale"), 0.0f, 2.0f);	// UNOFFICIAL 2026-10-18 (_rmaos maps)
+		out.RmaosAOScale = std::clamp(RmaosScaleOr1(g.section, "AOScale"), 0.0f, 2.0f);
 		out.RmaosRoughnessScale = std::clamp(RmaosScaleOr1(g.section, "RoughnessScale"), 0.25f, 2.0f);
 	}
 }
