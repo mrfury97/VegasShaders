@@ -131,7 +131,7 @@ namespace detail {
 				m_image->Release();
 				m_image = nullptr;
 			}
-			if (m_remoteId && AssetBank::IsReady()) {
+			if (m_remoteId) {
 				AssetBank::ReleaseRemoteResource(m_remoteId);
 				m_remoteId = 0;
 			}

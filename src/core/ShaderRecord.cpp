@@ -122,7 +122,7 @@ void ShaderProgram::ClearSampler(const char* SamplerName, size_t NameLength) {
 		// GetTextureRecord bails without assigning Texture when the sampler type is
 		// unrecognised, so this can legitimately be null.
 		if (!slot.Texture) continue;
-		if (slot.Name.size() >= NameLength && memcmp(slot.Name.data(), SamplerName, NameLength) == 0 && slot.Texture->Texture) slot.Texture->Texture = nullptr;
+		if (slot.Name.size() + 1 >= NameLength && memcmp(slot.Name.c_str(), SamplerName, NameLength) == 0 && slot.Texture->Texture) slot.Texture->Texture = nullptr;
 	}
 }
 
@@ -1341,7 +1341,7 @@ void ShaderTextureValue::GetSamplerStateString(ID3DXBuffer* Source, UINT32 Sampl
 
 	// The sampler's declaration: "register ( s<SamplerIndex> )" and the rest of its line.
 	const size_t declAt = source.find("register ( s" + std::to_string(SamplerIndex) + " )");
-	if (declAt == std::string::npos) return (void)Logger::Log("[ERROR] %s  cannot be binded: sampler index not found", Name);
+	if (declAt == std::string::npos) return (void)Logger::Log("[ERROR] %s  cannot be binded: sampler index not found", Name.c_str());
 
 	const size_t lineEnd = source.find("\n", declAt + 1);
 	const std::string declLine = source.substr(declAt, lineEnd - declAt);
@@ -1747,11 +1747,14 @@ ShaderRecordPixel* NiD3DPixelShaderEx::GetShaderRecord(ShaderRecordType Variant)
 }
 
 // As the vertex version above.
+void ForgetPixelShaderSideRecords(NiD3DPixelShaderEx* Shader);	// ShaderManager.cpp
+
 void __fastcall NiD3DPixelShaderEx::Free(NiD3DPixelShaderEx* Shader) {
 	if (!ShaderOwnership::Ours(Shader)) { ThisCall(0xE89970, Shader); return; }	// (2026-11-03) as the vertex version
 	ShaderOwnership::Forget(Shader);
 	LateInteriors::Forget(Shader);	// UNOFFICIAL 2026-11-16 fast-restart (its lamp-shadow records are not made later)
 	GameShaderPairs::Forget(Shader->ShaderHandleBackup);	// UNOFFICIAL 2026-11-13 (its handle goes with it)
+	ForgetPixelShaderSideRecords(Shader);
 	Shader->DisposeShader();
 	if (ShaderCollection* family = TheShaderManager->GetShaderCollection(Shader->Name)) {
 		auto& members = family->PixelShaderList;
@@ -1779,7 +1782,11 @@ int ShaderRecordPixel::PuddleDataRegister() {
 // nothing crashed the game at startup instead of falling back to the game's own shader.
 ShaderRecordVertex::~ShaderRecordVertex() { if (ShaderHandle) ShaderHandle->Release(); }
 ShaderRecordPixel::~ShaderRecordPixel() {
+	if (Current == this) Current = nullptr;
 	LinearPreDecode::Unregister(ShaderHandle);	// UNOFFICIAL 2026-10-17 LinearPreDecode
+	LinearScene::Unregister(ShaderHandle);
+	CapturedNormals::ForgetHandle(ShaderHandle);
+	DxvkCompute::ForgetLandPixelShader(ShaderHandle);
 	if (ShaderHandle) ShaderHandle->Release();
 }
 

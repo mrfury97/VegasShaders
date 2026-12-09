@@ -23,12 +23,25 @@
 #include "RtPathTrace.h"
 #include "RtAmbient.h"
 #include "RtFogVisibility.h"	// UNOFFICIAL 2026-11-13: the Ray tracing page's "Light shafts" status line
+#include "RtDenoise.h"
 #include "PtApplies.h"	// UNOFFICIAL 2026-11-12: what each effect does while the path traced picture replaces the scene (the notes)
 #include "GpuDrivenWorld.h"
 #include "AssetBank.h"
+#include "CapturedNormals.h"
+#include "ShadowManager.h"
+#include "DeferredSun.h"
+#include "DeferredLamps.h"
+#include "DeferredSkin.h"
+#include "DeferredFirstPerson.h"
+#include "ManyLamps.h"
+#include "NewGrass.h"
+#include "Upscaler.h"
 #include "../effects/Reflections/Reflections.h"
 #include "../effects/AmbientOcclusion/AmbientOcclusion.h"
 #include "../effects/AmbientLight/AmbientLight.h"
+#include "../effects/VolumetricFog/VolumetricFog.h"
+#include "../effects/VolumetricClouds/VolumetricClouds.h"
+#include "../effects/DepthOfField/DepthOfField.h"
 #include <sstream>
 #include <functional>	// 2026-11-26 (unsaved marks): ModeOf
 #include <array>
@@ -301,6 +314,7 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 	// through the game's message pump on its main thread, outside a frame. (A WM_CLOSE the game then ignored leaves RT off.)
 	if (msg == WM_CLOSE || msg == WM_DESTROY || (msg == WM_ENDSESSION && wParam)) {
 		RtCore::Shutdown(msg == WM_CLOSE ? "the game window is closing (WM_CLOSE)" : msg == WM_DESTROY ? "the game window is closing (WM_DESTROY)" : "Windows is ending the session");
+		if (Upscaler::IUpscaler* dlss = Upscaler::Dlss()) dlss->ReleaseResources();
 		AssetBank::Shutdown();
 		DeepProbe::OnGameExit();	// UNOFFICIAL 2026-11-28: live mode's final report (the writer gets at most 1 s)
 	}
@@ -375,13 +389,43 @@ void ImGuiManager::Initialize() {
 	ShaderRecord::LogCompileTimes();	// UNOFFICIAL 2026-11-11: the start's slowest shader compiles (log only; docs/next/SHADER-COMPILE-TIMES-2026-11-11.md)
 }
 
-void ImGuiManager::Shutdown() {
+static void ReleaseDeviceResources(bool shutdown) {
+	if (!shutdown) {
+		DistantLandTerrain::OnDeviceLost();
+		DistantLandProto::ReleaseDefaultPool();
+		MaterialSSSProto::ReleaseDefaultPool();
+	} else {
+		MaterialEditor::OnDeviceLost();
+	}
 	Occlusion::ReleaseResources();
 	GpuDrivenWorld::ReleaseResources();
-	MaterialEditor::OnDeviceLost();
 	AssetBank::Shutdown();
-	if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
-	if (TheShaderManager && TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
+	CapturedNormals::Release();
+	if (TheShadowManager) TheShadowManager->OnDeviceLost();
+	DeferredSun::ReleaseResources();
+	DeferredLamps::ReleaseResources();
+	DeferredSkin::ReleaseResources();
+	DeferredFirstPerson::ReleaseResources();
+	ManyLamps::ReleaseResources();
+	NewGrass::ReleaseResources();
+	RtPathTrace::ReleaseResources();
+	RtSunShadows::ReleaseResources();
+	RtLampShadows::ReleaseResources();
+	RtFogVisibility::ReleaseResources();
+	RtDenoise::ReleaseResources();
+	if (Upscaler::IUpscaler* dlss = Upscaler::Dlss()) dlss->ReleaseResources();
+	if (TheShaderManager) {
+		if (TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost(shutdown);
+		if (TheShaderManager->Effects.VolumetricFog) TheShaderManager->Effects.VolumetricFog->OnDeviceLost(shutdown);
+		if (TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
+		if (TheShaderManager->Effects.Reflections) TheShaderManager->Effects.Reflections->OnDeviceLost(shutdown);
+		if (TheShaderManager->Effects.AmbientLight) TheShaderManager->Effects.AmbientLight->OnDeviceLost(shutdown);
+		if (TheShaderManager->Effects.Exposure) TheShaderManager->Effects.Exposure->OnDeviceLost();
+	}
+}
+
+void ImGuiManager::Shutdown() {
+	ReleaseDeviceResources(true);
 	CompileProgress::Finish();
 	if (!gOverlay.ready) return;
 	SetOverlayVisible(false);
@@ -613,14 +657,8 @@ static bool FollowDeviceState() {
 	if (state == D3DERR_DEVICELOST || state == D3DERR_DEVICENOTRESET) {
 		if (!gOverlay.deviceLost) {
 			ImGui_ImplDX9_InvalidateDeviceObjects();
-			DistantLandTerrain::OnDeviceLost();
-			DistantLandProto::ReleaseDefaultPool();
-			MaterialSSSProto::ReleaseDefaultPool();
-			Occlusion::ReleaseResources();
-			GpuDrivenWorld::ReleaseResources();
-			AssetBank::Shutdown();
-			if (TheShaderManager && TheShaderManager->Effects.VolumetricClouds) TheShaderManager->Effects.VolumetricClouds->OnDeviceLost();
-			if (TheShaderManager && TheShaderManager->Effects.DepthOfField) TheShaderManager->Effects.DepthOfField->OnDeviceLost();
+			ReleaseDeviceResources(false);
+			if (RtCore::Running()) RtCore::Restart("device lost");
 		}
 		gOverlay.deviceLost = true;
 		return false;

@@ -708,15 +708,17 @@ namespace DistantLandTerrain {
 		}
 
 		// Upload MacroAlbedoTex (half-res VCLR * LTEX or fallback) and GPU-instanced distant foliage
-		const UINT mw = (!lowVa && loaded.MacroW >= 2 && loaded.MacroH >= 2 && !loaded.MacroRGBA.empty()) ? loaded.MacroW : 2u;
-		const UINT mh = (!lowVa && loaded.MacroW >= 2 && loaded.MacroH >= 2 && !loaded.MacroRGBA.empty()) ? loaded.MacroH : 2u;
+		const bool useMacro = !lowVa && loaded.MacroW >= 2 && loaded.MacroH >= 2 &&
+			loaded.MacroRGBA.size() >= (size_t)loaded.MacroW * (size_t)loaded.MacroH;
+		const UINT mw = useMacro ? loaded.MacroW : 2u;
+		const UINT mh = useMacro ? loaded.MacroH : 2u;
 		HRESULT hrM = E_FAIL;
 		if (SUCCEEDED(hrH) && SUCCEEDED(hrN) && SUCCEEDED(d->CreateTexture(mw, mh, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &MacroAlbedoTex, nullptr)) && MacroAlbedoTex) {
 			IDirect3DTexture9* sysM = nullptr;
 			if (SUCCEEDED(d->CreateTexture(mw, mh, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sysM, nullptr)) && sysM) {
 				D3DLOCKED_RECT lr = {};
 				if (SUCCEEDED(sysM->LockRect(0, &lr, nullptr, 0))) {
-					if (!lowVa && !loaded.MacroRGBA.empty()) {
+					if (useMacro) {
 						for (UINT r = 0; r < mh; ++r) {
 							memcpy((uint8_t*)lr.pBits + (size_t)r * lr.Pitch, &loaded.MacroRGBA[(size_t)r * mw], (size_t)mw * sizeof(uint32_t));
 						}
@@ -733,7 +735,7 @@ namespace DistantLandTerrain {
 				sysM->Release();
 			}
 		}
-		MacroBlendWeight = (!lowVa && !loaded.MacroRGBA.empty() && SUCCEEDED(hrM)) ? 0.92f : 0.0f;
+		MacroBlendWeight = (useMacro && SUCCEEDED(hrM)) ? 0.92f : 0.0f;
 		std::vector<uint32_t>().swap(loaded.MacroRGBA);
 
 		if (FAILED(hrH) || FAILED(hrN)) {

@@ -193,6 +193,8 @@ public:
 	void	UpdateConstants();
 	void	RegisterConstants();
 	void	RegisterTextures();
+	bool	EnsureDeviceResources(IDirect3DDevice9* device);
+	void	OnDeviceLost(bool shutdown = false);
 	void	UpdateSettings();
 	bool	ShouldRender();
 	void	RenderBuffers(IDirect3DDevice9* Device);	// trace, history, blur: everything before the composite
@@ -242,6 +244,8 @@ private:
 	bool				extCompCompositeTried = false, extCompCompositeFailed = false;
 	IDirect3DTexture9*	extDummyTex = nullptr;
 	IDirect3DSurface9*	extDummySurf = nullptr;
+	bool				EnsureExtDummy(IDirect3DDevice9* Device);
+	bool				cubeInitFailed = false;
 	bool				metaValidThisFrame = false;
 public:	// (the RT core user in Reflections.cpp reads the images)
 	// UNOFFICIAL 2026-11-02 (the reference path tracer, core/RtPathTrace.cpp): the sky panorama written last (SkyPanorama), null when it

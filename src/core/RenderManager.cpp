@@ -302,11 +302,10 @@ static bool getDXVKPresent() {
 		char key[256];
 		StringCchPrintfA(key, 256, "\\StringFileInfo\\%04x%04x\\ProductName", table[i].language, table[i].codePage);
 
-		char* product = NULL;
-		UINT productBytes;
-		VerQueryValueA(info.data(), key, (LPVOID*)&product, &productBytes);
-
-		if (!memcmp(product, "DXVK", 4)) return true;
+		char* product = nullptr;
+		UINT productBytes = 0;
+		if (VerQueryValueA(info.data(), key, (LPVOID*)&product, &productBytes) &&
+			product && productBytes >= 4 && memcmp(product, "DXVK", 4) == 0) return true;
 	}
 	return false;
 }

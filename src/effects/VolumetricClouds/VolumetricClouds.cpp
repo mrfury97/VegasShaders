@@ -617,9 +617,22 @@ void VolumetricCloudsEffect::SyncSamplerCache(IDirect3DDevice9* Device) {
 	}
 }
 
-void VolumetricCloudsEffect::OnDeviceLost() {
+void VolumetricCloudsEffect::OnDeviceLost(bool shutdown) {
 	for (IDirect3DStateBlock9** sb : { &reflectState, &worldBufState, &worldSkyState }) {
 		if (*sb) { (*sb)->Release(); *sb = nullptr; }
+	}
+	if (reflectTarget) { reflectTarget->Release(); reflectTarget = nullptr; }
+	if (reflectDepth)  { reflectDepth->Release();  reflectDepth  = nullptr; }
+	reflectNoted = false;
+	for (auto& job : probeQueue) {
+		if (job.texture) job.texture->Release();
+		auto it = textureFill.find(job.path);
+		if (it != textureFill.end() && it->second == -2.0f) textureFill.erase(it);
+	}
+	probeQueue.clear();
+	if (shutdown && probeReadback) {
+		probeReadback->Release();
+		probeReadback = nullptr;
 	}
 }
 

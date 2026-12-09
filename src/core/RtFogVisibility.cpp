@@ -508,4 +508,11 @@ namespace RtFogVisibility {
 		lines++;
 		Logger::Log("RT LIGHT SHAFTS ([Shaders.VolumetricLight.RT], line %d of at most 12): %s. | %s | %s", lines, text.c_str(), StatusText().c_str(), RtFogLamps::StatusText().c_str());
 	}
+
+	void ReleaseResources() {
+		if (L.surface) { L.surface->Release(); L.surface = nullptr; }
+		if (L.texture) { L.texture->Release(); L.texture = nullptr; }
+		L.textureW = L.textureH = 0;
+		L.tracedOnce = false;
+	}
 }

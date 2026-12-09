@@ -63,7 +63,7 @@ namespace AssetBank {
 		inline std::mutex                ReqMutex;
 		inline std::vector<uint64_t>     PendingReleases;
 		inline std::vector<DeferredRelease> DelayedReleases;
-		inline uint32_t                  PollTick = 0u;
+		inline std::atomic<uint32_t>     PollTick{ 0u };
 		inline uint64_t                  CachedBudgetBytes = 0ull;
 		inline uint64_t                  CachedUsageBytes = 0ull;
 		inline uint64_t                  CachedBudgetMs = 0ull;
@@ -298,14 +298,16 @@ namespace AssetBank {
 		if (!resourceId) return;
 		std::lock_guard<std::mutex> lk(detail::ReqMutex);
 		if (!IsReady()) return;
-		detail::DelayedReleases.push_back({ resourceId, detail::PollTick + 8u });
+		const uint32_t nowTick = detail::PollTick.load(std::memory_order_relaxed);
+		detail::DelayedReleases.push_back({ resourceId, nowTick + 8u });
 	}
 
 	inline void FlushPendingReleases(size_t maxBatch = 256u) {
 		std::lock_guard<std::mutex> lk(detail::ReqMutex);
 		if (!IsReady()) return;
+		const uint32_t nowTick = detail::PollTick.load(std::memory_order_relaxed);
 		for (size_t i = 0; i < detail::DelayedReleases.size(); ) {
-			if ((int32_t)(detail::PollTick - detail::DelayedReleases[i].readyTick) >= 0) {
+			if ((int32_t)(nowTick - detail::DelayedReleases[i].readyTick) >= 0) {
 				detail::PendingReleases.push_back(detail::DelayedReleases[i].resourceId);
 				detail::DelayedReleases[i] = detail::DelayedReleases.back();
 				detail::DelayedReleases.pop_back();
@@ -373,7 +375,7 @@ namespace AssetBank {
 
 	inline void PollCompletions() {
 		if (!detail::Available || !detail::Shared) return;
-		detail::PollTick++;
+		detail::PollTick.fetch_add(1u, std::memory_order_relaxed);
 		FlushPendingReleases();
 		uint64_t maxTimelineToWait = detail::LastWaitedTimeline;
 
@@ -705,10 +707,17 @@ namespace AssetBank {
 		detail::CachedUsageBytes  = 0ull;
 		detail::CachedBudgetMs    = 0ull;
 		detail::LastTelemetryLogMs = 0ull;
-		detail::PollTick          = 0u;
+		detail::PollTick.store(0u, std::memory_order_relaxed);
+		NvrAssetShared* sharedToUnmap = nullptr;
+		{
+			std::lock_guard<std::mutex> lk(detail::ReqMutex);
+			detail::Available = false;
+			sharedToUnmap = detail::Shared;
+			detail::Shared = nullptr;
+		}
 		if (detail::BulkPtr) { UnmapViewOfFile(detail::BulkPtr); detail::BulkPtr = nullptr; }
 		if (detail::BulkMapping) { CloseHandle(detail::BulkMapping); detail::BulkMapping = nullptr; }
-		if (detail::Shared)  { UnmapViewOfFile(detail::Shared); detail::Shared = nullptr; }
+		if (sharedToUnmap)  { UnmapViewOfFile(sharedToUnmap); }
 		if (detail::Mapping) { CloseHandle(detail::Mapping); detail::Mapping = nullptr; }
 		if (detail::ReqEvent) { CloseHandle(detail::ReqEvent); detail::ReqEvent = nullptr; }
 		if (detail::DoneEvent) { CloseHandle(detail::DoneEvent); detail::DoneEvent = nullptr; }
@@ -766,8 +775,9 @@ namespace AssetBank {
 			return false;
 		}
 
-		wchar_t base[96] = {};
-		swprintf_s(base, L"Local\\NvrAsset-%lu-%llu", GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+		static volatile LONG sSeq = 0;
+		wchar_t base[112] = {};
+		swprintf_s(base, L"Local\\NvrAsset-%lu-%llu-%ld", GetCurrentProcessId(), (unsigned long long)GetTickCount64(), InterlockedIncrement(&sSeq));
 		detail::Mapping     = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(NvrAssetShared), base);
 		detail::Shared      = detail::Mapping ? (NvrAssetShared*)MapViewOfFile(detail::Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(NvrAssetShared)) : nullptr;
 		detail::BulkMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, NVR_ASSET_BULK_BYTES, (std::wstring(base) + NVR_ASSET_SHM_BULK_SUFFIX).c_str());
@@ -815,10 +825,16 @@ namespace AssetBank {
 		HANDLE localSem = nullptr;
 		HANDLE remoteSem = nullptr;
 		const HRESULT hrSem = detail::SemDone->CreateHandle(&localSem);
-		if (FAILED(hrSem) || !localSem || !DuplicateHandle(GetCurrentProcess(), localSem, detail::Process, &remoteSem, 0, FALSE,
-			DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+		if (FAILED(hrSem) || !localSem) {
 			if (localSem) CloseHandle(localSem);
-			Logger::Log("[WARNING] UNOFFICIAL AssetBank: failed to duplicate semaphore handle (hr=0x%08lX)", hrSem);
+			Logger::Log("[WARNING] UNOFFICIAL AssetBank: failed to create semaphore handle (hr=0x%08lX)", hrSem);
+			Shutdown();
+			return false;
+		}
+		// DUPLICATE_CLOSE_SOURCE always closes localSem even when DuplicateHandle returns FALSE.
+		if (!DuplicateHandle(GetCurrentProcess(), localSem, detail::Process, &remoteSem, 0, FALSE,
+			DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+			Logger::Log("[WARNING] UNOFFICIAL AssetBank: failed to duplicate semaphore handle (err=%lu)", GetLastError());
 			Shutdown();
 			return false;
 		}

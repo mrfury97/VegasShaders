@@ -887,4 +887,15 @@ namespace RtSunShadows {
 		const UInt32 frameNow = TheFrameRateManager ? TheFrameRateManager->FrameNumber : 0;
 		return denoisedInHelper && lastTracedFrame == frameNow;
 	}
+
+	void ReleaseResources() {
+		DxvkCompute::Drop(denoisedSurface);
+		DxvkCompute::Drop(denoisedTexture);
+		signalTexture = nullptr;
+		DxvkCompute::Drop(penumbraSurface);
+		DxvkCompute::Drop(penumbraTexture);
+		DxvkCompute::Drop(penumbraPipeline);
+		penumbraTried = false;
+		RtDenoise::Release(denoiser);
+	}
 }

@@ -246,8 +246,8 @@ void AmbientLightEffect::EnsureGridBuffers() {
 	TheTextureManager->InitTexture("NVR_GridWaveColor1", &gridWaveColor[1], &gridWaveColorSurface[1], GridAtlasWidth, GridAtlasSize, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("NVR_GridAccumColor0", &gridAccumColor[0], &gridAccumColorSurface[0], GridAtlasWidth, GridAtlasSize, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("NVR_GridAccumColor1", &gridAccumColor[1], &gridAccumColorSurface[1], GridAtlasWidth, GridAtlasSize, D3DFMT_A16B16G16R16F);
-	if (!gridWaveColorSurface[0] || !gridWaveColorSurface[1] || !gridAccumColorSurface[0] || !gridAccumColorSurface[1]) {
-		gridSunColorSurface = nullptr;	// no colour then: the sun map is drawn without it and the bounce takes one ground colour
+	gridColorReady = gridSunColorSurface && gridWaveColorSurface[0] && gridWaveColorSurface[1] && gridAccumColorSurface[0] && gridAccumColorSurface[1];
+	if (!gridColorReady) {
 		Logger::Log("UNOFFICIAL AmbientLight: light grid colour buffers could not be made; the bounce takes one ground colour.");
 	}
 	if (!gridSunSurface || !gridSunDepth || !gridWaveSurface[0] || !gridWaveSurface[1] || !gridAccumSurface[0] || !gridAccumSurface[1] || !gridGeometrySurface)
@@ -462,7 +462,7 @@ void AmbientLightEffect::RenderGrid(IDirect3DDevice9* Device, bool sun, bool scr
 	GpuProfileScope gpu(gridTimer, Device);
 	const NiPoint3 camera = WorldSceneGraph->camera->m_worldTransform.pos;
 	D3DXVECTOR4 origin((float)(gridPendingOrigin[0] - camera.x), (float)(gridPendingOrigin[1] - camera.y), (float)(gridPendingOrigin[2] - camera.z), gridCell);
-	const bool colour = gridWaveColorSurface[0] && gridAccumColorSurface[0];
+	const bool colour = gridColorReady && gridWaveColorSurface[0] && gridAccumColorSurface[0];
 	D3DXVECTOR4 data(gridBounce, gridSpread, gridSunTexel, colour && gridSunHasColor ? 1.0f : 0.0f);
 	const D3DXVECTOR4& sunColor = TheShaderManager->ShaderConst.sunColor;
 	D3DXVECTOR4 light(powf((std::max)(sunColor.x, 0.0f), 2.2f), powf((std::max)(sunColor.y, 0.0f), 2.2f), powf((std::max)(sunColor.z, 0.0f), 2.2f), 1.0f);
@@ -601,7 +601,7 @@ void AmbientLightEffect::RenderGrid(IDirect3DDevice9* Device, bool sun, bool scr
 				IDirect3DSurface9* extTargets[] = { gridWaveSurface[writeWave], step == 0 ? gridGeometrySurface : gridAccumSurface[writeAccum],
 					colour ? gridWaveColorSurface[writeWave] : nullptr, colour ? gridAccumColorSurface[writeAccum] : nullptr };
 				const bool screenIn = screen && gridScreenValid;
-				IDirect3DBaseTexture9* injectTextures[] = { sun ? gridSunTexture : nullptr, sun && gridSunHasColor ? gridSunColorTexture : nullptr,
+				IDirect3DBaseTexture9* injectTextures[] = { sun ? gridSunTexture : nullptr, sun && gridColorReady && gridSunHasColor ? gridSunColorTexture : nullptr,
 					screenIn ? gridScreen[gridScreenIndex] : nullptr, screenIn ? gridScreenColor[gridScreenIndex] : nullptr, wallsRead ? gridScreenWalls[gridScreenIndex] : nullptr };
 				IDirect3DBaseTexture9* spreadTextures[] = { gridGeometry, gridWave[wave], gridAccum[accum], colour ? gridWaveColor[wave] : nullptr, colour ? gridAccumColor[accum] : nullptr };
 				if (ExtOn() && ExtDraw(step == 0 ? ExtInject : ExtPropagate, extTargets, colour ? 4 : 2, step == 0 ? injectTextures : spreadTextures, 0, atlas)) {
@@ -621,7 +621,7 @@ void AmbientLightEffect::RenderGrid(IDirect3DDevice9* Device, bool sun, bool scr
 			if (SUCCEEDED(result)) result = Effect->BeginPass(step == 0 ? 1 : 2);
 			if (FAILED(result)) break;
 			if (step == 0) {
-				if (sun) { Device->SetTexture(10, gridSunTexture); if (gridSunHasColor) Device->SetTexture(12, gridSunColorTexture); }
+				if (sun) { Device->SetTexture(10, gridSunTexture); if (gridColorReady && gridSunHasColor) Device->SetTexture(12, gridSunColorTexture); }
 				if (screen && gridScreenValid) { Device->SetTexture(6, gridScreen[gridScreenIndex]); Device->SetTexture(7, gridScreenColor[gridScreenIndex]); }
 				if (wallsRead) Device->SetTexture(13, gridScreenWalls[gridScreenIndex]);	// NVR_GridWallMemory (NVR_GridWaveColor's stage)
 			}
@@ -765,6 +765,20 @@ void AmbientLightEffect::SmoothComputeRelease() {
 	DxvkCompute::Drop(smoothPipeline);
 	DxvkCompute::Drop(smoothResult);
 	smoothWidth = smoothHeight = 0;
+}
+
+void AmbientLightEffect::OnDeviceLost(bool /*shutdown*/) {
+	if (gridSunDepth) { gridSunDepth->Release(); gridSunDepth = nullptr; }
+	gridValid = false;
+	gridFineValid = false;
+	gridScreenValid = false;
+	gridWallsValid = false;
+	gridColorReady = false;
+	gridSunHasColor = false;
+	gridColorValid = false;
+	SmoothComputeRelease();
+	DxvkCompute::Drop(blurPipeline);
+	smoothComputeFailed = false;
 }
 
 bool AmbientLightEffect::SmoothCompute(IDirect3DDevice9* Device, IDirect3DSurface9* Target, UINT Width, UINT Height) {
@@ -1212,7 +1226,7 @@ bool AmbientLightEffect::RenderGridExt(bool sun, bool screen, bool fine, bool wa
 			colour ? gridWaveColorSurface[writeWave] : nullptr, colour ? gridAccumColorSurface[writeAccum] : nullptr };
 		if (step == 0) {
 			const bool screenIn = screen && gridScreenValid;
-			IDirect3DBaseTexture9* injectTextures[] = { sun ? gridSunTexture : nullptr, sun && gridSunHasColor ? gridSunColorTexture : nullptr,
+			IDirect3DBaseTexture9* injectTextures[] = { sun ? gridSunTexture : nullptr, sun && gridColorReady && gridSunHasColor ? gridSunColorTexture : nullptr,
 				screenIn ? gridScreen[gridScreenIndex] : nullptr, screenIn ? gridScreenColor[gridScreenIndex] : nullptr,
 				wallsRead ? gridScreenWalls[gridScreenIndex] : nullptr };
 			if (!bindAndDraw(injectPipe, ExtInject, extTargets, injectTargets, injectTextures, 0, atlasW)) return false;

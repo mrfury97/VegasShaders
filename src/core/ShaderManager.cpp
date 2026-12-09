@@ -1516,6 +1516,100 @@ template <typename ShaderEx> static bool HasAnyRecord(ShaderEx* shader) {
 * frame's end (NiDX9Renderer__Do_EndFrame), never during a draw. A shader that no longer compiles keeps no record: the game's own draws.
 */
 void GameEyesForgetRecords();	// Render.cpp (UNOFFICIAL 2026-11-09 the eye variant)
+void GameEyesForgetShader(NiD3DPixelShaderEx* pixel);	// Render.cpp
+
+static void DetachDeferredHandle(IDirect3DPixelShader9* h) {
+	if (!h) return;
+	auto pairIt = DeferredRenderer::Pairs.find(h);
+	if (pairIt != DeferredRenderer::Pairs.end()) {
+		if (!pairIt->second.forward) {
+			auto fIt = DeferredLamps::ForwardOf.find(h);
+			if (fIt != DeferredLamps::ForwardOf.end() && fIt->second) fIt->second->Release();
+		}
+		DeferredRenderer::Pairs.erase(pairIt);
+	}
+	DeferredLamps::ForwardOf.erase(h);
+	DeferredLamps::ForwardOfOutdoor.erase(h);
+	DeferredRenderer::Handles.erase(h);
+	DeferredRenderer::PlainHandles.erase(h);
+	DeferredRenderer::LandHandles.erase(h);
+	DeferredSkin::Handles.erase(h);
+	DeferredFoliage::Handles.erase(h);
+	DeferredFoliage::LampHandles.erase(h);
+	DeferredSun::FoliageHandles.erase(h);
+	DeferredSun::LandHandles.erase(h);
+	DeferredSun::FarLandHandles.erase(h);
+	DeferredSun::Handles.erase(h);
+}
+
+void ForgetPixelShaderSideRecords(NiD3DPixelShaderEx* pixel) {
+	if (!pixel) return;
+	GameEyesForgetShader(pixel);
+	if (auto it = PointShadowForward::ExteriorRecords.find(pixel); it != PointShadowForward::ExteriorRecords.end()) {
+		delete it->second;
+		PointShadowForward::ExteriorRecords.erase(it);
+	}
+	PointShadowForward::TerrainRecords.erase(pixel);
+
+	DeferredRenderer::Missing.erase(pixel);
+	if (auto it = DeferredRenderer::Records.find(pixel); it != DeferredRenderer::Records.end()) {
+		if (it->second && it->second->ShaderHandle) DetachDeferredHandle(it->second->ShaderHandle);
+		DeferredRenderer::Records.erase(it);
+	}
+	if (auto it = LightFreeRecords::Records.find(pixel); it != LightFreeRecords::Records.end()) {
+		if (it->second && it->second->ShaderHandle) DetachDeferredHandle(it->second->ShaderHandle);
+		delete it->second;
+		LightFreeRecords::Records.erase(it);
+	}
+	LightFreeRecords::FarLand.erase(pixel);
+	LightFreeRecords::NearLand.erase(pixel);
+	LightFreeRecords::FadeBand.erase(pixel);
+	LightFreeRecords::SunObjects.erase(pixel);
+
+	if (auto it = DeferredSkin::Records.find(pixel); it != DeferredSkin::Records.end()) {
+		if (it->second && it->second->ShaderHandle) DetachDeferredHandle(it->second->ShaderHandle);
+		delete it->second;
+		DeferredSkin::Records.erase(it);
+	}
+	if (auto it = DeferredFoliage::Records.find(pixel); it != DeferredFoliage::Records.end()) {
+		if (it->second && it->second->ShaderHandle) DetachDeferredHandle(it->second->ShaderHandle);
+		delete it->second;
+		DeferredFoliage::Records.erase(it);
+	}
+	if (auto it = DeferredFoliage::LampRecords.find(pixel); it != DeferredFoliage::LampRecords.end()) {
+		if (it->second && it->second->ShaderHandle) DetachDeferredHandle(it->second->ShaderHandle);
+		delete it->second;
+		DeferredFoliage::LampRecords.erase(it);
+	}
+	if (auto it = DeferredTransparents::Records.find(pixel); it != DeferredTransparents::Records.end()) {
+		if (it->second && it->second->ShaderHandle) {
+			DeferredTransparents::Handles.erase(it->second->ShaderHandle);
+			DeferredTransparents::SpecularHandles.erase(it->second->ShaderHandle);
+		}
+		delete it->second;
+		DeferredTransparents::Records.erase(it);
+	}
+	if (auto it = DeferredTransparents::RecordsExterior.find(pixel); it != DeferredTransparents::RecordsExterior.end()) {
+		if (it->second && it->second->ShaderHandle) {
+			DeferredTransparents::Handles.erase(it->second->ShaderHandle);
+			DeferredTransparents::ExteriorHandles.erase(it->second->ShaderHandle);
+			DeferredTransparents::SpecularHandles.erase(it->second->ShaderHandle);
+		}
+		delete it->second;
+		DeferredTransparents::RecordsExterior.erase(it);
+	}
+	if (auto it = DeferredTransparents::Hair::Records.find(pixel); it != DeferredTransparents::Hair::Records.end()) {
+		if (it->second && it->second->ShaderHandle) DeferredTransparents::Hair::Handles.erase(it->second->ShaderHandle);
+		delete it->second;
+		DeferredTransparents::Hair::Records.erase(it);
+	}
+	if (auto it = DeferredTransparents::Decals::Records.find(pixel); it != DeferredTransparents::Decals::Records.end()) {
+		if (it->second && it->second->ShaderHandle) DeferredTransparents::Decals::Handles.erase(it->second->ShaderHandle);
+		delete it->second;
+		DeferredTransparents::Decals::Records.erase(it);
+	}
+}
+
 void ShaderManager::ReloadShaders() {
 	auto timer = TimeLogger();
 	GameEyesForgetRecords();
@@ -1526,7 +1620,7 @@ void ShaderManager::ReloadShaders() {
 		std::vector<NiD3DVertexShaderEx*> vertex; vertex.swap(collection->VertexShaderList);
 		std::vector<NiD3DPixelShaderEx*> pixel; pixel.swap(collection->PixelShaderList);
 		for (NiD3DVertexShaderEx* s : vertex) { s->DisposeShader(); LoadShader(s); vs++; }
-		for (NiD3DPixelShaderEx* s : pixel) { s->DisposeShader(); LoadShader(s); ps++; }
+		for (NiD3DPixelShaderEx* s : pixel) { ForgetPixelShaderSideRecords(s); s->DisposeShader(); LoadShader(s); ps++; }
 	}
 	Logger::Log("RELOAD SHADERS: %u vertex and %u pixel shaders loaded again from their .hlsl", vs, ps);
 	RtCore::Restart("reloadshaders: it starts again with the Compute\\Rt .spv files as they are now");	// UNOFFICIAL 2026-11-02 (warm slot RT iterations)
@@ -1575,7 +1669,7 @@ static void ShaderFallbackAfterLoad(ShaderManager* manager) {
 				members.erase(std::remove(members.begin(), members.end(), s), members.end());
 			}
 			for (NiD3DVertexShaderEx* s : vertex) { s->DisposeShader(); manager->LoadShader(s); loaded++; }
-			for (NiD3DPixelShaderEx* s : pixel) { s->DisposeShader(); manager->LoadShader(s); loaded++; }
+			for (NiD3DPixelShaderEx* s : pixel) { ForgetPixelShaderSideRecords(s); s->DisposeShader(); manager->LoadShader(s); loaded++; }
 		}
 	}
 	busy = false;
@@ -1794,6 +1888,7 @@ static void LoadLampShadowRecords(NiD3DPixelShaderEx* pixel, const ShaderTemplat
 				pixel->Name, exteriorLevel == 2 ? 2 : 1);
 		if (record) {
 			record->PointShadowForward = true;
+			if (auto prev = PointShadowForward::ExteriorRecords.find(pixel); prev != PointShadowForward::ExteriorRecords.end() && prev->second != record) delete prev->second;
 			PointShadowForward::ExteriorRecords[pixel] = record;
 			Logger::Log("UNOFFICIAL RT lamp shadows: %s has an outdoor lamp-shadow record (ExteriorForward).", pixel->Name);
 		}
@@ -1993,6 +2088,7 @@ bool ShaderManager::LoadShader(NiD3DPixelShader* Shader) {
 					if (record) Logger::Log("UNOFFICIAL RT lamp shadows: %s (land)'s outdoor lamp-shadow record did not fit with the water layer: made without it.", pixel->Name);
 				}
 				if (record) {
+					if (auto prev = PointShadowForward::ExteriorRecords.find(pixel); prev != PointShadowForward::ExteriorRecords.end() && prev->second != record) delete prev->second;
 					PointShadowForward::ExteriorRecords[pixel] = record;
 					PointShadowForward::TerrainRecords.insert(pixel);
 					Logger::Log("UNOFFICIAL RT lamp shadows: %s (land) has an outdoor lamp-shadow record (ExteriorForward).", pixel->Name);

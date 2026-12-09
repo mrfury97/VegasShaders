@@ -803,7 +803,11 @@ ID3D9NvrExtPipeline* EffectRecord::ExtVariant(std::map<std::string, ExtPass>& Va
 // UNOFFICIAL 2026-10-25 (NVR DXVK): see EffectRecord.h.
 ID3D9NvrExtBuffer* EffectRecord::ExtUniforms(ExtUniformBuffer& Uniforms, const void* Data, UINT Size) {
 	if (!DxvkCompute::Available() || !Data || !Size) return nullptr;
-	if (Uniforms.Buffer && Uniforms.Size != Size) DxvkCompute::Drop(Uniforms.Buffer);
+	if (Uniforms.Buffer && Uniforms.Size != Size) {
+		DxvkCompute::Drop(Uniforms.Buffer);
+		Uniforms.Tried = false;
+		Uniforms.Size = 0;
+	}
 	if (!Uniforms.Buffer) {
 		if (Uniforms.Tried) return nullptr;
 		Uniforms.Tried = true;

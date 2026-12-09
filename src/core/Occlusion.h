@@ -198,7 +198,7 @@ namespace Occlusion {
 	inline float SrcMinNear = 1.0f;
 	inline std::vector<float> Level[kLevels];
 	inline UINT LevelW[kLevels] = {}, LevelH[kLevels] = {};
-	inline UINT CpuWMax = kMaxCpuW;
+	inline UINT CpuWMax = kMaxCpuW, CpuHMax = kMaxCpuW;
 	inline std::vector<UInt8> LevelSet;
 	inline bool Valid = false, Checking = false;
 	inline int SlowLockLogs = 0;
@@ -292,6 +292,7 @@ namespace Occlusion {
 		const UINT cpuWMax = GridW > kMaxCpuW ? (GridW + 1) / 2 : GridW;
 		const UINT cpuHMax = GridW > kMaxCpuW ? (GridH + 1) / 2 : GridH;
 		CpuWMax = cpuWMax;
+		CpuHMax = cpuHMax;
 
 		// Try DXVK compute + async readback first
 		if (DxvkCompute::Available() && DxvkCompute::HasSpirv("OcclusionGrid") && DxvkCompute::HasSpirv("OcclusionHizMip") && !DxvkCompute::KeptOnD3D9("Occlusion")) {
@@ -523,7 +524,7 @@ namespace Occlusion {
 			LastHizRectW = rectW;
 			LastHizRectH = rectH;
 
-			const int cpuL = (w > CpuWMax) ? 1 : 0;
+			const int cpuL = (w > CpuWMax || h > CpuHMax) ? 1 : 0;
 			const UINT cpuW = lvl[cpuL].w, cpuH = lvl[cpuL].h;
 			const UINT cpuBytes = cpuW * cpuH * 8u;
 			const UINT rbSlot = f & 3;
@@ -600,7 +601,7 @@ namespace Occlusion {
 				SrcW = c.cpuW; SrcH = c.cpuH;
 				memcpy(Src.data(), TmpRb.data(), c.cpuBytes);
 				if (allOk) {
-					if (c.w <= kMaxCpuW) memcpy(SrcAll.data(), TmpRbAll.data(), c.w * c.h * 4u);
+					if (c.cpuW == c.w && c.cpuH == c.h && (size_t)c.w * c.h <= SrcAll.size()) memcpy(SrcAll.data(), TmpRbAll.data(), c.w * c.h * 4u);
 					else {
 						for (UINT y = 0; y < SrcH; y++) {
 							const float* r0 = TmpRbAll.data() + (y * 2) * c.w;

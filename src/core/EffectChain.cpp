@@ -380,7 +380,7 @@ void ShaderManager::PreStep_ShadowPasses(ChainContext& ctx) {
 			// UNOFFICIAL 2026-10-16 MaskHalfRes: with forward lamp shadows the mask is only the lamps' reach (smooth): drawn at half
 			// resolution (PointShadows.fx technique 3, mask + depth) and upsampled depth-aware into the buffer (technique 4).
 			static EffectRecord::CachedHandle halfCache, upCache;
-			const bool halfMask = forwardInterior && LampMaskHalfRes() &&
+			const bool halfMask = forwardInterior && LampMaskHalfRes() && Effects.PointShadows->Effect &&
 				Effects.PointShadows->TechniqueHandle(halfCache, "LampMaskHalf") == Effects.PointShadows->Effect->GetTechnique(3) &&
 				Effects.PointShadows->TechniqueHandle(upCache, "LampMaskUpsample") == Effects.PointShadows->Effect->GetTechnique(4) &&
 				Effects.PointShadows->Effect->GetTechnique(4) != NULL;

@@ -1126,6 +1126,11 @@ namespace CapturedNormals {
 		if (MaterialTexture) { MaterialTexture->Release(); MaterialTexture = nullptr; }
 		if (AlbedoSurface) { AlbedoSurface->Release(); AlbedoSurface = nullptr; }
 		if (AlbedoTexture) { AlbedoTexture->Release(); AlbedoTexture = nullptr; }
+		if (VmSkinSurface) { VmSkinSurface->Release(); VmSkinSurface = nullptr; }
+		if (VmSkinTex) { VmSkinTex->Release(); VmSkinTex = nullptr; }
+		if (ContrastCopy) { ContrastCopy->Release(); ContrastCopy = nullptr; }
+		if (ContrastCopyTex) { ContrastCopyTex->Release(); ContrastCopyTex = nullptr; }
+		ContrastMade = {};
 		if (CheckCopyClear) { CheckCopyClear->Release(); CheckCopyClear = nullptr; }
 		if (CheckCopyList) { CheckCopyList->Release(); CheckCopyList = nullptr; }
 		if (CheckCopy) { CheckCopy->Release(); CheckCopy = nullptr; }
@@ -1135,6 +1140,22 @@ namespace CapturedNormals {
 		Made = {};
 		GrassArmed = GrassLateOk = GrassLateBound = false; GrassLateTarget = nullptr;	// UNOFFICIAL 2026-11-12 (the late grass binds: gone with the targets)
 		GrassOwnOk = false; GrassOwnTarget = nullptr;	// (PTGrassOwnPixel)
+	}
+
+	inline void ForgetHandle(IDirect3DPixelShader9* handle) {
+		if (!handle) return;
+		Writers.erase(handle);
+		GrassWriters.erase(handle);
+		LeafWriters.erase(handle);
+		FoliageDeferredHandles.erase(handle);
+		CodeWriters.erase(handle);
+		SkinCodeWriters.erase(handle);
+		BeamMarkers.erase(handle);
+		MaterialWriters.erase(handle);
+		ContrastWriters.erase(handle);
+		AlbedoWriters.erase(handle);
+		AlbedoLightOnlyWriters.erase(handle);
+		if (LastPS == handle) { LastPS = nullptr; LastWriter = LastGrassWriter = LastLeafWriter = LastFoliageDeferred = LastCodeWriter = LastSkinCodeWriter = LastBeamMarker = LastMaterialWriter = LastContrastWriter = LastAlbedoWriter = LastAlbedoLightOnly = false; }
 	}
 
 	inline IDirect3DSurface9* DrawSurface() { return TextureSurface; }
@@ -1712,7 +1733,11 @@ namespace CapturedNormals {
 			if (ContrastCopy) { ContrastCopy->Release(); ContrastCopy = nullptr; }
 			if (ContrastCopyTex) { ContrastCopyTex->Release(); ContrastCopyTex = nullptr; }
 			if (FAILED(d->CreateTexture(t.Width, t.Height, 1, D3DUSAGE_RENDERTARGET, t.Format, D3DPOOL_DEFAULT, &ContrastCopyTex, NULL)) ||
+				!ContrastCopyTex ||
 				FAILED(ContrastCopyTex->GetSurfaceLevel(0, &ContrastCopy))) {
+				if (ContrastCopy) { ContrastCopy->Release(); ContrastCopy = nullptr; }
+				if (ContrastCopyTex) { ContrastCopyTex->Release(); ContrastCopyTex = nullptr; }
+				ContrastMade = {};
 				Logger::Log("[ERROR] ShadowContrast: could not make the frame's copy (%ux%u format %u): the game's passes keep their shadows as before", t.Width, t.Height, (unsigned)t.Format);
 				ContrastFailed = true;
 				return;

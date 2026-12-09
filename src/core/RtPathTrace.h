@@ -40,4 +40,5 @@ namespace RtPathTrace {
 	// this frame), and collects it right before Replace. Without the env both do nothing.
 	void	SubmitBeforeWorld(IDirect3DDevice9* Device);	// the world-start hook (the frame's first world scene, after TAA's jitter)
 	void	CollectBeforeShow(IDirect3DDevice9* Device);	// right before Replace
+	void	ReleaseResources();
 }

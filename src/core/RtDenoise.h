@@ -109,4 +109,6 @@ namespace RtDenoise {
 	// UNOFFICIAL 2026-11-04 RT GI at RenderScale < 1 (docs/next/RT-RENDERSCALE.md, phase 2): ScaleX / ScaleY = this frame's RenderRect
 	// scale (1 in native frames): the trace grid is then the top-left rect (Width x Height = its size), the screen point = uv / scale.
 	bool		GIMotion(IDirect3DDevice9* Device, IDirect3DSurface9* Target, UINT Width, UINT Height, float ScaleX = 1.0f, float ScaleY = 1.0f);
+	void		Release(Denoiser* D);
+	void		ReleaseResources();
 }

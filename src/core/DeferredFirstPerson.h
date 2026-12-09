@@ -329,6 +329,7 @@ namespace DeferredFirstPerson {
 
 	// The first-person camera's frame (DD layout), its projection's depth terms, and the passes' constants. Non-null: an unusable frustum.
 	inline const char* MakeFrame(const D3DVIEWPORT9& vp, UINT w, UINT h, float proj[2]) {
+		if (vp.Width == 0 || vp.Height == 0 || w == 0 || h == 0) return "empty first-person viewport";
 		const NiFrustum& f = Camera->Frustum;
 		if (const char* why = FrustumWhy(f)) return why;
 		const NiPoint3& curEye = Camera->m_worldTransform.pos;
@@ -603,5 +604,18 @@ namespace DeferredFirstPerson {
 		if (PassSums::AfterStateBlock) PassSums::AfterStateBlock(d);	// (the lean hooks re-read the device's state, as WeaponMask / SkyCoverage)
 		target->Release(); depth->Release();
 		DeferredLamps::DeferredBindsThisSpan = 0; DeferredSun::LightFreeBindsThisSpan = DeferredSun::OlderBindsThisSpan = 0;
+	}
+
+	inline void ReleaseResources() {
+		if (LightSurf) { LightSurf->Release(); LightSurf = nullptr; }
+		if (LightTex) { LightTex->Release(); LightTex = nullptr; }
+		LightMade = {};
+		if (FrameSurf) { FrameSurf->Release(); FrameSurf = nullptr; }
+		if (FrameTex) { FrameTex->Release(); FrameTex = nullptr; }
+		FrameMade = {};
+		if (State) { State->Release(); State = nullptr; }
+		if (ResolvePS) { ResolvePS->Release(); ResolvePS = nullptr; }
+		if (NullPS) { NullPS->Release(); NullPS = nullptr; }
+		Failed = false;
 	}
 }

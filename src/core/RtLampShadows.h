@@ -449,6 +449,12 @@ namespace RtLampShadows {
 	inline IDirect3DTexture9* TableStaging = nullptr;		// written by the CPU (system memory), UpdateSurface into TableTexture
 	inline IDirect3DTexture9* ResultTexture = nullptr;
 	inline IDirect3DSurface9* ResultSurface = nullptr;
+	inline IDirect3DTexture9* NeutralStage15 = nullptr;
+	inline ID3D9NvrExtPipeline* RepackPipeline = nullptr;
+	inline bool RepackTried = false;
+	inline ID3D9NvrExtPipeline* CombinePipeline = nullptr;
+	inline bool CombineTried = false;
+	inline RtDenoise::Denoiser* LampDenoiser[2] = {};
 	inline UINT TextureWidth = 0, TextureHeight = 0;
 	inline UInt32 FramesTraced = 0;
 
@@ -659,16 +665,15 @@ namespace RtLampShadows {
 	inline IDirect3DBaseTexture9* Stage15Texture() {
 		if (Mode > 0.0f && UseRepacked && RepackTexture) return RepackTexture;
 		if (Mode > 0.0f && ResultTexture) return ResultTexture;
-		static IDirect3DTexture9* neutral = nullptr;
-		if (!neutral && SUCCEEDED(TheRenderManager->device->CreateTexture(1, 1, 1, 0, D3DFMT_G32R32F, D3DPOOL_MANAGED, &neutral, NULL))) {
+		if (!NeutralStage15 && SUCCEEDED(TheRenderManager->device->CreateTexture(1, 1, 1, 0, D3DFMT_G32R32F, D3DPOOL_MANAGED, &NeutralStage15, NULL))) {
 			D3DLOCKED_RECT lock;
-			if (SUCCEEDED(neutral->LockRect(0, &lock, NULL, 0))) {
+			if (SUCCEEDED(NeutralStage15->LockRect(0, &lock, NULL, 0))) {
 				float* texel = (float*)lock.pBits;
 				texel[0] = 1023.0f + 1024.0f * 1023.0f; texel[1] = 1023.0f;	// no entries, depth code 0 (never matches)
-				neutral->UnlockRect(0);
+				NeutralStage15->UnlockRect(0);
 			}
 		}
-		return neutral;
+		return NeutralStage15;
 	}
 
 	// --- The RT core user -----------------------------------------------------------------------------------------------------------
@@ -1416,10 +1421,8 @@ namespace RtLampShadows {
 			Device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_G32R32F, D3DPOOL_DEFAULT, &RepackTexture, nullptr);
 			if (RepackTexture) RepackTexture->GetSurfaceLevel(0, &RepackSurface);
 		}
-		static ID3D9NvrExtPipeline* repack = nullptr;
-		static bool repackTried = false;
-		if (!repackTried) {
-			repackTried = true;
+		if (!RepackTried) {
+			RepackTried = true;
 			std::vector<char> spirv;
 			ID3D9NvrExt* ext = DxvkCompute::Extension();
 			if (ext && DxvkCompute::LoadSpirv("RtLampRepack", spirv)) {
@@ -1442,21 +1445,20 @@ namespace RtLampShadows {
 				desc.Blend = NVR_EXT_BLEND_NONE;
 				desc.ColorWriteMask = 0x3u;
 				desc.pDebugName = "RtLampRepack";
-				if (FAILED(ext->CreateGraphicsPipeline(&desc, &repack))) repack = nullptr;
+				if (FAILED(ext->CreateGraphicsPipeline(&desc, &RepackPipeline))) RepackPipeline = nullptr;
 			}
-			if (!repack) Logger::Log("UNOFFICIAL RT lamp shadows: Denoise off: the repack pass could not be made (RtLampRepack.spv / Vegas Shaders DXVK)");
+			if (!RepackPipeline) Logger::Log("UNOFFICIAL RT lamp shadows: Denoise off: the repack pass could not be made (RtLampRepack.spv / Vegas Shaders DXVK)");
 		}
 		ID3D9NvrExtSampler* point = DxvkCompute::PointClamp();
 		UseRepacked = false;
-		if (!repack || !point || !RepackSurface || !DenoisedSurface[0] || !DenoisedSurface[1]) return;
-		static RtDenoise::Denoiser* denoiser[2] = {};
+		if (!RepackPipeline || !point || !RepackSurface || !DenoisedSurface[0] || !DenoisedSurface[1]) return;
 		RtDenoise::Settings settings;
 		settings.MaxHistory = (std::max)(SyncSettings().denoiseHistory, 1.0f);
 		settings.IgnoreRr = true;	// UNOFFICIAL 2026-10-30 (DLSS RR review): next frame's object shaders read it; it stays denoised under RR
 		for (int k = 0; k < 2; k++) {
-			if (!denoiser[k]) denoiser[k] = RtDenoise::Create(k ? "RT lamp shadows rank 1" : "RT lamp shadows rank 0");
+			if (!LampDenoiser[k]) LampDenoiser[k] = RtDenoise::Create(k ? "RT lamp shadows rank 1" : "RT lamp shadows rank 0");
 			settings.Ids = SplitTexture[2 + k];
-			if (!RtDenoise::Run(denoiser[k], Device, SplitTexture[k], DenoisedSurface[k], settings)) return;
+			if (!RtDenoise::Run(LampDenoiser[k], Device, SplitTexture[k], DenoisedSurface[k], settings)) return;
 		}
 		IDirect3DSurface9* current = nullptr;
 		Device->GetRenderTarget(0, &current);	// a pass may not draw into the device's current target (RepackSurface never is)
@@ -1466,7 +1468,7 @@ namespace RtLampShadows {
 		for (int i = 0; i < 3; i++) { bindings[i].Slot = i; bindings[i].Type = NVR_EXT_BIND_SAMPLED_IMAGE; bindings[i].pResource = inputs[i]; }
 		bindings[3].Slot = 0; bindings[3].Type = NVR_EXT_BIND_SAMPLER; bindings[3].pResource = point;
 		NVR_EXT_DRAW_DESC draw = {};
-		draw.pPipeline = repack;
+		draw.pPipeline = RepackPipeline;
 		draw.TargetCount = 1;
 		draw.Targets[0].pResource = RepackSurface;
 		draw.BindingCount = 4;
@@ -1484,10 +1486,8 @@ namespace RtLampShadows {
 		MaskThisFrame = false;
 		ExteriorLive = mask && SyncSettings().live;
 		if (!mask || !target || !MaskTexture) return;
-		static ID3D9NvrExtPipeline* combine = nullptr;
-		static bool tried = false;
-		if (!tried) {
-			tried = true;
+		if (!CombineTried) {
+			CombineTried = true;
 			std::vector<char> spirv;
 			ID3D9NvrExt* ext = DxvkCompute::Extension();
 			if (ext && DxvkCompute::LoadSpirv("RtLampMaskCombine", spirv)) {
@@ -1508,12 +1508,12 @@ namespace RtLampShadows {
 				desc.Blend = NVR_EXT_BLEND_NONE;
 				desc.ColorWriteMask = 0x2u;	// green only: the lamps
 				desc.pDebugName = "RtLampMaskCombine";
-				if (FAILED(ext->CreateGraphicsPipeline(&desc, &combine))) combine = nullptr;
+				if (FAILED(ext->CreateGraphicsPipeline(&desc, &CombinePipeline))) CombinePipeline = nullptr;
 			}
-			if (!combine) Logger::Log("UNOFFICIAL RT lamp shadows: Exteriors off: the mask pass could not be made (RtLampMaskCombine.spv / Vegas Shaders DXVK)");
+			if (!CombinePipeline) Logger::Log("UNOFFICIAL RT lamp shadows: Exteriors off: the mask pass could not be made (RtLampMaskCombine.spv / Vegas Shaders DXVK)");
 		}
 		ID3D9NvrExtSampler* point = DxvkCompute::PointClamp();
-		if (!combine || !point) { ExteriorLive = false; return; }
+		if (!CombinePipeline || !point) { ExteriorLive = false; return; }
 		IDirect3DSurface9* current = nullptr;
 		Device->GetRenderTarget(0, &current);	// a pass may not draw into the device's current target: park it meanwhile
 		IDirect3DSurface9* parking = TheShaderManager->Effects.SunShadows ? TheShaderManager->Effects.SunShadows->scratchSurface[0] : nullptr;
@@ -1524,7 +1524,7 @@ namespace RtLampShadows {
 		bindings[0].Slot = 0; bindings[0].Type = NVR_EXT_BIND_SAMPLED_IMAGE; bindings[0].pResource = MaskTexture;
 		bindings[1].Slot = 0; bindings[1].Type = NVR_EXT_BIND_SAMPLER; bindings[1].pResource = point;
 		NVR_EXT_DRAW_DESC draw = {};
-		draw.pPipeline = combine;
+		draw.pPipeline = CombinePipeline;
 		draw.TargetCount = 1;
 		draw.Targets[0].pResource = target;
 		draw.BindingCount = 2;
@@ -1573,6 +1573,35 @@ namespace RtLampShadows {
 		if (!exchanged || FramesTraced == before) return;	// (Record counts a trace once its result is copied out)
 		SameFrameTracedAt = TheFrameRateManager->FrameNumber;
 		Aim(true);
+	}
+
+	inline void ReleaseResources() {
+		if (TableSurface) { TableSurface->Release(); TableSurface = nullptr; }
+		if (TableTexture) { TableTexture->Release(); TableTexture = nullptr; }
+		if (TableStaging) { TableStaging->Release(); TableStaging = nullptr; }
+		if (ResultSurface) { ResultSurface->Release(); ResultSurface = nullptr; }
+		if (ResultTexture) { ResultTexture->Release(); ResultTexture = nullptr; }
+		if (FlashSurface) { FlashSurface->Release(); FlashSurface = nullptr; }
+		if (FlashTexture) { FlashTexture->Release(); FlashTexture = nullptr; }
+		if (MaskSurface) { MaskSurface->Release(); MaskSurface = nullptr; }
+		if (MaskTexture) { MaskTexture->Release(); MaskTexture = nullptr; }
+		for (int i = 0; i < 4; i++) {
+			if (SplitSurface[i]) { SplitSurface[i]->Release(); SplitSurface[i] = nullptr; }
+			if (SplitTexture[i]) { SplitTexture[i]->Release(); SplitTexture[i] = nullptr; }
+		}
+		for (int k = 0; k < 2; k++) {
+			if (DenoisedSurface[k]) { DenoisedSurface[k]->Release(); DenoisedSurface[k] = nullptr; }
+			if (DenoisedTexture[k]) { DenoisedTexture[k]->Release(); DenoisedTexture[k] = nullptr; }
+			RtDenoise::Release(LampDenoiser[k]);
+		}
+		if (RepackSurface) { RepackSurface->Release(); RepackSurface = nullptr; }
+		if (RepackTexture) { RepackTexture->Release(); RepackTexture = nullptr; }
+		if (NeutralStage15) { NeutralStage15->Release(); NeutralStage15 = nullptr; }
+		TextureWidth = TextureHeight = 0;
+		UseRepacked = false;
+		DxvkCompute::Drop(RepackPipeline);
+		DxvkCompute::Drop(CombinePipeline);
+		RepackTried = CombineTried = false;
 	}
 
 }

@@ -1791,6 +1791,10 @@ static const DebugViewKey kDebugViews[] = {
 	{ "Shaders.ShadowsInteriors.RT", "DenoiserDebugView", "RT lamp denoiser" },
 	{ "Shaders.Reflections.RT", "DenoiserDebugView", "RT reflections denoiser" },
 	{ "Shaders.VolumetricLight.RT", "DebugView", "RT light shafts" },
+	{ "Main.Main.Performance", "GpuDrivenWorldDebug", "GPU-driven world" },
+	{ "Main.Main.Performance", "OcclusionDebug", "Occlusion culling" },
+	{ "Shaders.DepthOfField.Modern", "DebugView", "Depth of field" },
+	{ "Shaders.SunGlare.Main", "DebugView", "Sun glare" },
 };
 
 static float SettingF(const char* section, const char* key) { return TheSettingManager->GetSettingF(section, key); }

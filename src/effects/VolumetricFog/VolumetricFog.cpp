@@ -641,6 +641,11 @@ void VolumetricFogEffect::RegisterTextures() {
 	TheTextureManager->InitTexture("NVR_FogBuffer1", &fogTexture[1], &fogSurface[1], width, height, D3DFMT_A16B16G16R16F);
 }
 
+void VolumetricFogEffect::OnDeviceLost(bool /*shutdown*/) {
+	if (lampTexture) { lampTexture->Release(); lampTexture = nullptr; }
+	lampShadowTexture = nullptr;
+}
+
 /*
 * Half-resolution estimate of the fog coefficients (multiply + depth, add) into two dedicated
 * targets in a single MRT draw, then a depth-aware full-resolution reconstruct that applies them

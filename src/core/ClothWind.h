@@ -623,7 +623,7 @@ namespace ClothWind {
 				if (ClothWeights::Compute(in, r)) { m.w = std::move(r.weight); m.state = 1; }
 			}
 			m.center[0] = 0.5f * (k.pts[0][0] + k.pts[4][0]); m.center[1] = 0.5f * (k.pts[0][1] + k.pts[4][1]);
-			if (m.state > 0)	// 2026-10-20 round 9: the hem ring (needs the labels; a mesh without coat directions has none: no walking simulation)
+			if (m.state > 0 && (gd->m_ucKeepFlags & NiGeometryData::KEEP_XYZ) && gd->m_pkVertex)	// 2026-10-20 round 9: the hem ring (needs the labels; a mesh without coat directions has none: no walking simulation)
 				ClothWalk::BuildRing(&gd->m_pkVertex[0].x, gd->m_usVertices, m.w.data(), r.label.data(), m.center, k.hipZ, m.ring);
 			if (WeightsLogged < 24 || S.LogMatches) {
 				WeightsLogged++;

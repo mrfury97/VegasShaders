@@ -102,6 +102,8 @@ namespace StalePresetValues {
 		{ "Main.Main.Performance", "Occlusion", 0.0f, 107 },
 		{ "Main.Main.Performance", "IOWorker2", 0.0f, 107 },
 		{ "Shaders.ShadowsExteriors.Main", "TwoSidedCasters", 0.0f, 107 },
+		{ "Shaders.ShadowsInteriors.Main", "LightPoints", 10.0f, 105 },
+		{ "Shaders.ShadowsInteriors.Main", "DrawDistance", 2800.0f, 105 },
 	};
 
 	// Keys that moved (UpdateOldDefaults 61 and 67): the value goes to the new key. [Shaders.VolumetricLight.Main] NightStrength (64) has

@@ -428,7 +428,7 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x49BDE55Bu }, { "ReflectionsRTResolve", 0x67369FE2u }, { "ReflectionsRayGen", 0x833BA66Bu }, { "ReflectionsTemporal", 0xF7CE3263u },
+		{ "ReflectionsComposite", 0x62529F7Au }, { "ReflectionsRTResolve", 0xC51BFD11u }, { "ReflectionsRayGen", 0xE1846CFFu }, { "ReflectionsTemporal", 0xBDC10E74u },
 		{ "ReflectionsCapture", 0x48C95434u }, { "ReflectionsFilter", 0xD2A3D198u },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
@@ -728,29 +728,42 @@ void ReflectionsEffect::RegisterTextures() {
 	TheTextureManager->InitTexture("TESR_ReflectionsHistory", &Textures.HistoryTexture, &Textures.HistorySurface, w, h, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("NVR_ReflectionsMeta", &Textures.MetaTexture, &Textures.MetaSurface, w, h, D3DFMT_A16B16G16R16F);
 	Constants.Layout = D3DXVECTOR4(1.0f / w, 1.0f / h, 0.0f, 0.0f);
-	if (FAILED(TheRenderManager->device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL)) &&
-		FAILED(TheRenderManager->device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL))) {
-		Logger::Log("UNOFFICIAL Reflections: half-res trace hit-distance texture could not be created; running without raster hit-distance reprojection.");
-	} else if (FAILED(Textures.TraceDistTexture->GetSurfaceLevel(0, &Textures.TraceDistSurface))) {
-		Textures.TraceDistTexture->Release();
-		Textures.TraceDistTexture = nullptr;
-		Textures.TraceDistSurface = nullptr;
+	EnsureDeviceResources(TheRenderManager->device);
+	TheTextureManager->RegisterTexture("TESR_ReflectionsCapture", &Cubes.CaptureLastSlot);
+	TheTextureManager->RegisterTexture("TESR_ReflectionsCaptureNew", &Cubes.CaptureNewSlot);
+	TheTextureManager->RegisterTexture("TESR_ReflectionsEnv", &Cubes.EnvSlot);
+	TheTextureManager->RegisterTexture("TESR_ReflectionsGridLight", &GridLightSlot);	// UNOFFICIAL 2026-10-19 (GridStep)
+	TheTextureManager->RegisterTexture("TESR_ReflectionsGridColor", &GridColorSlot);
+}
+
+bool ReflectionsEffect::EnsureDeviceResources(IDirect3DDevice9* device) {
+	if (!device) return false;
+	const UINT w = MaxQuality::Reduced(TheRenderManager->width, 2), h = MaxQuality::Reduced(TheRenderManager->height, 2);
+	if (!Textures.TraceDistTexture && w > 0 && h > 0) {
+		if (FAILED(device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL)) &&
+			FAILED(device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Textures.TraceDistTexture, NULL))) {
+			Logger::Log("UNOFFICIAL Reflections: half-res trace hit-distance texture could not be created; running without raster hit-distance reprojection.");
+		} else if (FAILED(Textures.TraceDistTexture->GetSurfaceLevel(0, &Textures.TraceDistSurface))) {
+			Textures.TraceDistTexture->Release();
+			Textures.TraceDistTexture = nullptr;
+			Textures.TraceDistSurface = nullptr;
+		}
 	}
 	// UNOFFICIAL 2026-10-20 MaterialAware: the material buffer (full resolution, 8 bits a channel: r roughness, g metal, b known), only
 	// when the shaders were compiled with it.
-	if (ReflMaterial::CompiledIn() &&
-		(FAILED(TheRenderManager->device->CreateTexture(TheRenderManager->width, TheRenderManager->height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+	if (ReflMaterial::CompiledIn() && !Textures.MaterialTexture &&
+		(FAILED(device->CreateTexture(TheRenderManager->width, TheRenderManager->height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
 			D3DPOOL_DEFAULT, &Textures.MaterialTexture, NULL)) || FAILED(Textures.MaterialTexture->GetSurfaceLevel(0, &Textures.MaterialSurface)))) {
 		Logger::Log("UNOFFICIAL Reflections: the material buffer could not be created; MaterialAware is off.");
 		if (Textures.MaterialTexture) { Textures.MaterialTexture->Release(); Textures.MaterialTexture = nullptr; }
 		Textures.MaterialSurface = nullptr;
 	}
 
+	if (Cubes.Env || cubeInitFailed) return Cubes.Env != nullptr;
 	// The surroundings cube (FP16). If any part fails, the cube stays off (CubeMap is ignored).
 	cubeSize = Settings.CubeResolution >= 256 ? 256u : (Settings.CubeResolution <= 64 ? 64u : 128u);
 	worldCubeSize = cubeSize >= 256u ? 128u : 64u;
 	cubeLevels = cubeSize >= 256 ? 9u : (cubeSize <= 64 ? 7u : 8u);
-	IDirect3DDevice9* device = TheRenderManager->device;
 	bool ok = true;
 	for (int c = 0; c < 2 && ok; c++) {
 		ok = SUCCEEDED(device->CreateCubeTexture(cubeSize, cubeLevels, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.Capture[c], NULL));
@@ -780,9 +793,24 @@ void ReflectionsEffect::RegisterTextures() {
 		for (int f = 0; f < 6 && ok; f++) ok = SUCCEEDED(Cubes.Env->GetCubeMapSurface((D3DCUBEMAP_FACES)f, m, &Cubes.EnvFace[m][f]));
 	if (!ok) {
 		Logger::Log("UNOFFICIAL Reflections: the surroundings cube could not be created; reflections use the sky only.");
+		cubeInitFailed = true;
+		for (int c = 0; c < 2; c++) {
+			for (UINT m = 0; m < MaxCubeLevels; m++)
+				for (int f = 0; f < 6; f++)
+					if (Cubes.CaptureMipFace[c][m][f]) { Cubes.CaptureMipFace[c][m][f]->Release(); Cubes.CaptureMipFace[c][m][f] = nullptr; }
+			for (int f = 0; f < 6; f++) {
+				Cubes.CaptureFace[c][f] = nullptr;
+				if (Cubes.CaptureDepthFace[c][f]) { Cubes.CaptureDepthFace[c][f]->Release(); Cubes.CaptureDepthFace[c][f] = nullptr; }
+			}
+			if (Cubes.CaptureDepth[c]) { Cubes.CaptureDepth[c]->Release(); Cubes.CaptureDepth[c] = nullptr; }
+			if (Cubes.Capture[c]) { Cubes.Capture[c]->Release(); Cubes.Capture[c] = nullptr; }
+		}
+		for (UINT m = 0; m < MaxCubeLevels; m++)
+			for (int f = 0; f < 6; f++)
+				if (Cubes.EnvFace[m][f]) { Cubes.EnvFace[m][f]->Release(); Cubes.EnvFace[m][f] = nullptr; }
 		if (Cubes.Env) { Cubes.Env->Release(); Cubes.Env = nullptr; }
 	}
-	if (ok) {
+	if (ok && !Cubes.World) {
 		bool worldOk = SUCCEEDED(device->CreateCubeTexture(worldCubeSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &Cubes.World, NULL));
 		for (int f = 0; f < 6 && worldOk; f++)
 			worldOk = SUCCEEDED(Cubes.World->GetCubeMapSurface((D3DCUBEMAP_FACES)f, 0, &Cubes.WorldFace[f]));
@@ -799,11 +827,7 @@ void ReflectionsEffect::RegisterTextures() {
 			Logger::Log("UNOFFICIAL Reflections: native 3D world cubemap could not be created; falling back to analytical sky/grid cube.");
 		}
 	}
-	TheTextureManager->RegisterTexture("TESR_ReflectionsCapture", &Cubes.CaptureLastSlot);
-	TheTextureManager->RegisterTexture("TESR_ReflectionsCaptureNew", &Cubes.CaptureNewSlot);
-	TheTextureManager->RegisterTexture("TESR_ReflectionsEnv", &Cubes.EnvSlot);
-	TheTextureManager->RegisterTexture("TESR_ReflectionsGridLight", &GridLightSlot);	// UNOFFICIAL 2026-10-19 (GridStep)
-	TheTextureManager->RegisterTexture("TESR_ReflectionsGridColor", &GridColorSlot);
+	return ok;
 }
 
 // UNOFFICIAL 2026-10-18: one line on what the trace's history and the surroundings cube did since the last report (only when it drew).
@@ -912,7 +936,9 @@ void ReflectionsEffect::CaptureMaterial(IDirect3DDevice9* Device) {
 	if (materialEarlyFrame == TheFrameRateManager->FrameNumber) return;
 	materialFilled = false;
 	Constants.Material.x = 0.0f;
-	if (!Enabled || !Effect || !Textures.MaterialSurface || Settings.MaterialAware <= 0 || TheShaderManager->GameState.isUnderwater) return;
+	if (!Enabled || !Effect || Settings.MaterialAware <= 0 || TheShaderManager->GameState.isUnderwater) return;
+	EnsureDeviceResources(Device);
+	if (!Textures.MaterialSurface) return;
 	if (MaterialCopySkipped()) return;	// UNOFFICIAL 2026-11-20 UnifiedReflections: the passes read the G-buffer's material themselves (no copy)
 	static GpuTimer timer("Reflections material copy");
 	GpuProfileScope gpu(timer, Device);
@@ -1136,6 +1162,7 @@ float ReflectionsEffect::RtNoiseFrame(bool temporal, bool rrRaw) const {
 }
 
 void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
+	EnsureDeviceResources(Device);
 	bool rrRaw, temporal;
 	RtFrameMode(rrRaw, temporal);
 	const D3DXMATRIX& view = TheRenderManager->viewMatrix;
@@ -1286,11 +1313,8 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 						extBlurCompFailed = true;
 					}
 				}
-				if (!extDummySurf) {
-					if (FAILED(Device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &extDummyTex, NULL)) ||
-						FAILED(extDummyTex->GetSurfaceLevel(0, &extDummySurf))) {
-						extBlurCompFailed = true;
-					}
+				if (!EnsureExtDummy(Device)) {
+					extBlurCompFailed = true;
 				}
 				if (!extBlurCompFailed && extBlurXPipe && extBlurYPipe && extDummySurf) {
 					const UINT aw = RenderRect::Active() ? RenderRect::Width(td.Width) : td.Width;
@@ -1511,6 +1535,10 @@ void ReflectionsEffect::RenderSkyPano(IDirect3DDevice9* Device) {
 			if (FAILED(Device->CreateTexture(kSkyPanoSize, kSkyPanoSize, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &pano[i], NULL)) ||
 				FAILED(pano[i]->GetSurfaceLevel(0, &panoSurface[i]))) {
 				Logger::Log("UNOFFICIAL Reflections: the sky panorama could not be created; SkyPanorama is off.");
+				for (int j = 0; j < 2; j++) {
+					if (panoSurface[j]) { panoSurface[j]->Release(); panoSurface[j] = nullptr; }
+					if (pano[j]) { pano[j]->Release(); pano[j] = nullptr; }
+				}
 				panoFailed = true;
 				return;
 			}
@@ -1659,6 +1687,7 @@ bool ReflectionsEffect::CubeReady() const {
 }
 
 void ReflectionsEffect::RenderCubeOnly(IDirect3DDevice9* Device) {
+	EnsureDeviceResources(Device);
 	const bool prevEnabled = Enabled;
 	if (!prevEnabled) Constants.Data4.y = 0.0f;
 	Enabled = true;
@@ -1671,6 +1700,7 @@ void ReflectionsEffect::RenderCubeOnly(IDirect3DDevice9* Device) {
 // One cube update. Emptied first when it was not kept up last frame, in another cell, or after a jump (load, fast travel):
 // what it held belongs somewhere else.
 void ReflectionsEffect::CubeStep(IDirect3DDevice9* Device) {
+	EnsureDeviceResources(Device);
 	GridStep();
 	Constants.Data3.w = TheShaderManager->GameState.isExterior ? (Settings.SkyFallback ? 1.0f : -1.0f) : 0.0f;
 	const bool cubeOn = CubeWanted();
@@ -2403,11 +2433,8 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 				extCompCompositePipe = DxvkCompute::CreatePipeline("ReflectionsCompositeCompute", cb, _countof(cb), sizeof(ReflPush), true);
 				if (!extCompCompositePipe) extCompCompositeFailed = true;
 			}
-			if (!extDummySurf) {
-				if (FAILED(Device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &extDummyTex, NULL)) ||
-					FAILED(extDummyTex->GetSurfaceLevel(0, &extDummySurf))) {
-					extCompCompositeFailed = true;
-				}
+			if (!EnsureExtDummy(Device)) {
+				extCompCompositeFailed = true;
 			}
 			if (!extCompCompositeFailed && extCompCompositePipe && extDummySurf) {
 				const UINT aw = RenderRect::Active() ? RenderRect::Width(curDesc.Width) : curDesc.Width;
@@ -2603,4 +2630,84 @@ bool ReflectionsEffect::RunRtDenoiser(IDirect3DDevice9* Device, IDirect3DTexture
 		Logger::Log("UNOFFICIAL Reflections: the RT reflection denoiser runs (ours, %ux%u active of %ux%u, history %.0f / %.0f near mirrors, blur %.1f, ObjectMotion %s).",
 			activeW, activeH, w, h, s.MaxSamples, s.MirrorHistory, s.BlurRadius, motion ? "yes" : "no");
 	return true;
+}
+
+bool ReflectionsEffect::EnsureExtDummy(IDirect3DDevice9* Device) {
+	if (extDummySurf) return true;
+	if (!Device) return false;
+	if (FAILED(Device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &extDummyTex, NULL)) ||
+		!extDummyTex || FAILED(extDummyTex->GetSurfaceLevel(0, &extDummySurf)) || !extDummySurf) {
+		if (extDummySurf) { extDummySurf->Release(); extDummySurf = nullptr; }
+		if (extDummyTex) { extDummyTex->Release(); extDummyTex = nullptr; }
+		return false;
+	}
+	return true;
+}
+
+void ReflectionsEffect::OnDeviceLost(bool /*shutdown*/) {
+	if (extDummySurf) { extDummySurf->Release(); extDummySurf = nullptr; }
+	if (extDummyTex) { extDummyTex->Release(); extDummyTex = nullptr; }
+	for (int i = 0; i < 2; i++) {
+		if (panoSurface[i]) { panoSurface[i]->Release(); panoSurface[i] = nullptr; }
+		if (pano[i]) { pano[i]->Release(); pano[i] = nullptr; }
+	}
+	panoReady = false;
+	panoFrame = 0;
+	panoStepFrame = 0;
+	panoFailed = false;
+
+	auto dropPair = [](IDirect3DTexture9*& tex, IDirect3DSurface9*& surf) {
+		if (surf) { surf->Release(); surf = nullptr; }
+		if (tex) { tex->Release(); tex = nullptr; }
+	};
+	dropPair(Rt.March, Rt.MarchSurface);
+	dropPair(Rt.Dir, Rt.DirSurface);
+	dropPair(Rt.Ray, Rt.RaySurface);
+	dropPair(Rt.Hit, Rt.HitSurface);
+	dropPair(Rt.Shade, Rt.ShadeSurface);
+	dropPair(Rt.Spread, Rt.SpreadSurface);
+	dropPair(Rt.MarchHit, Rt.MarchHitSurface);
+	dropPair(Rt.Bounce, Rt.BounceSurface);
+	rtTraceFailed = false;
+	RtDenoiser.Release();
+	RtDenoiserFailed = false;
+
+	dropPair(Textures.TraceDistTexture, Textures.TraceDistSurface);
+	dropPair(Textures.MaterialTexture, Textures.MaterialSurface);
+
+	for (int c = 0; c < 2; c++) {
+		for (UINT m = 0; m < MaxCubeLevels; m++)
+			for (int f = 0; f < 6; f++)
+				if (Cubes.CaptureMipFace[c][m][f]) { Cubes.CaptureMipFace[c][m][f]->Release(); Cubes.CaptureMipFace[c][m][f] = nullptr; }
+		for (int f = 0; f < 6; f++) {
+			Cubes.CaptureFace[c][f] = nullptr;
+			if (Cubes.CaptureDepthFace[c][f]) { Cubes.CaptureDepthFace[c][f]->Release(); Cubes.CaptureDepthFace[c][f] = nullptr; }
+		}
+		if (Cubes.CaptureDepth[c]) { Cubes.CaptureDepth[c]->Release(); Cubes.CaptureDepth[c] = nullptr; }
+		if (Cubes.Capture[c]) { Cubes.Capture[c]->Release(); Cubes.Capture[c] = nullptr; }
+	}
+	for (UINT m = 0; m < MaxCubeLevels; m++)
+		for (int f = 0; f < 6; f++)
+			if (Cubes.EnvFace[m][f]) { Cubes.EnvFace[m][f]->Release(); Cubes.EnvFace[m][f] = nullptr; }
+	if (Cubes.Env) { Cubes.Env->Release(); Cubes.Env = nullptr; }
+	for (int f = 0; f < 6; f++) if (Cubes.WorldFace[f]) { Cubes.WorldFace[f]->Release(); Cubes.WorldFace[f] = nullptr; }
+	if (Cubes.World) { Cubes.World->Release(); Cubes.World = nullptr; }
+	if (Cubes.WorldDepth) { Cubes.WorldDepth->Release(); Cubes.WorldDepth = nullptr; }
+	Cubes.CaptureLastSlot = nullptr;
+	Cubes.CaptureNewSlot = nullptr;
+	Cubes.EnvSlot = nullptr;
+	cubeValid = false;
+	cubeInitFailed = false;
+	cubeFilterPending = false;
+	worldCubeMask = 0;
+	worldCubeStale = 0x3Fu;
+
+	DxvkCompute::Drop(extBlurXPipe);
+	DxvkCompute::Drop(extBlurYPipe);
+	DxvkCompute::Drop(extCompCompositePipe);
+	extBlurCompTried = extBlurCompFailed = false;
+	extCompCompositeTried = extCompCompositeFailed = false;
+	for (auto& p : extPasses) { DxvkCompute::Drop(p.Pipeline); p.Tried = false; }
+	for (auto& p : extRtPasses) { DxvkCompute::Drop(p.Pipeline); p.Tried = false; }
+	DxvkCompute::Drop(extPanoPass.Pipeline); extPanoPass.Tried = false;
 }

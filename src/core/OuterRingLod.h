@@ -1867,14 +1867,15 @@ namespace detail {
 
 				OuterMatResolved mr = {};
 				if (!isOuterGrass && MatResolver && src.diffTexId >= 0 && (size_t)src.diffTexId < Textures.size()) {
-					const uint64_t spBits = (uint64_t)(uint32_t)(std::clamp(src.specPower, 0.0f, 4096.0f) * 16.0f + 0.5f);
-					const uint64_t evBits = (uint64_t)(uint32_t)(std::clamp(src.envMapScale, 0.0f, 16.0f) * 256.0f + 0.5f);
-					const uint64_t mkey = ((uint64_t)(uint32_t)src.diffTexId << 32)
-						| ((spBits & 0xFFFFull) << 16)
-						| ((evBits & 0x3FFFull) << 2)
-						| ((uint64_t)(fl & 0xC004u) * 0x9E3779B1ull)
-						| (hasEnvMask ? 1ull : 0ull)
-						| (isEmissive ? 2ull : 0ull);
+					const uint64_t spBits = (std::min<uint64_t>)((uint64_t)(std::clamp(src.specPower, 0.0f, 4096.0f) * 16.0f + 0.5f), 0xFFFFull);
+					const uint64_t evBits = (std::min<uint64_t>)((uint64_t)(std::clamp(src.envMapScale, 0.0f, 16.0f) * 256.0f + 0.5f), 0x3FFFull);
+					const uint64_t flBits = ((fl & 0x0004u) ? 1ull : 0ull) | ((fl & 0x4000u) ? 2ull : 0ull) | ((fl & 0x8000u) ? 4ull : 0ull);
+					const uint64_t mkey = (flBits << 48)
+						| (((uint64_t)(uint32_t)src.diffTexId & 0xFFFFull) << 32)
+						| (spBits << 16)
+						| (evBits << 2)
+						| (isEmissive ? 2ull : 0ull)
+						| (hasEnvMask ? 1ull : 0ull);
 					auto mit = MatCache.find(mkey);
 					if (mit != MatCache.end()) {
 						mr = mit->second;

@@ -447,7 +447,10 @@ namespace DeferredLamps {
 			for (int k = 0; k < 4; k++) { if (Vis[k]) { Vis[k]->Release(); Vis[k] = nullptr; } if (VisTex[k]) { VisTex[k]->Release(); VisTex[k] = nullptr; } }
 			for (int k = 0; k < 4; k++)
 				if (FAILED(TheRenderManager->device->CreateTexture(width, height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &VisTex[k], NULL)) ||
+					!VisTex[k] ||
 					FAILED(VisTex[k]->GetSurfaceLevel(0, &Vis[k]))) {
+					for (int j = 0; j < 4; j++) { if (Vis[j]) { Vis[j]->Release(); Vis[j] = nullptr; } if (VisTex[j]) { VisTex[j]->Release(); VisTex[j] = nullptr; } }
+					VisWidth = VisHeight = 0;
 					Logger::Log("[ERROR] UNOFFICIAL DeferredLamps: could not make the shadow targets (%ux%u): every lamp's shadow at the lamp pass's level", width, height);
 					ShadowPassFailed = true;
 					return false;
@@ -604,14 +607,20 @@ namespace DeferredLamps {
 		}
 		if (!ComputeRt0DummySurf) {
 			if (FAILED(d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &ComputeRt0DummyTex, NULL)) ||
+				!ComputeRt0DummyTex ||
 				FAILED(ComputeRt0DummyTex->GetSurfaceLevel(0, &ComputeRt0DummySurf))) {
+				if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+				if (ComputeRt0DummyTex)  { ComputeRt0DummyTex->Release();  ComputeRt0DummyTex  = nullptr; }
 				ComputeFailed = true;
 				return false;
 			}
 		}
 		if (!ComputeSpecDummySurf) {
 			if (FAILED(d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &ComputeSpecDummyTex, NULL)) ||
+				!ComputeSpecDummyTex ||
 				FAILED(ComputeSpecDummyTex->GetSurfaceLevel(0, &ComputeSpecDummySurf))) {
+				if (ComputeSpecDummySurf) { ComputeSpecDummySurf->Release(); ComputeSpecDummySurf = nullptr; }
+				if (ComputeSpecDummyTex)  { ComputeSpecDummyTex->Release();  ComputeSpecDummyTex  = nullptr; }
 				ComputeFailed = true;
 				return false;
 			}
@@ -1130,7 +1139,12 @@ namespace DeferredLamps {
 			if (!CopyTex || CopyMade.Width != t.Width || CopyMade.Height != t.Height || CopyMade.Format != t.Format) {
 				if (Copy) { Copy->Release(); Copy = nullptr; }
 				if (CopyTex) { CopyTex->Release(); CopyTex = nullptr; }
-				if (FAILED(d->CreateTexture(t.Width, t.Height, 1, D3DUSAGE_RENDERTARGET, t.Format, D3DPOOL_DEFAULT, &CopyTex, NULL)) || FAILED(CopyTex->GetSurfaceLevel(0, &Copy))) {
+				CopyMade = {};
+				if (FAILED(d->CreateTexture(t.Width, t.Height, 1, D3DUSAGE_RENDERTARGET, t.Format, D3DPOOL_DEFAULT, &CopyTex, NULL)) ||
+					!CopyTex ||
+					FAILED(CopyTex->GetSurfaceLevel(0, &Copy))) {
+					if (Copy) { Copy->Release(); Copy = nullptr; }
+					if (CopyTex) { CopyTex->Release(); CopyTex = nullptr; }
 					CopyFailed.Set("could not make the frame's copy: forward lamps");
 					target->Release(); StatSkipped++; return;
 				}
@@ -1139,11 +1153,12 @@ namespace DeferredLamps {
 			if (FAILED(d->StretchRect(target, NULL, Copy, NULL, D3DTEXF_NONE))) { target->Release(); StatSkipped++; return; }
 			StatCopies++;
 		}
+		D3DVIEWPORT9 vp = {}; RenderRect::ResolveSceneViewport(d, Vm.on, Vm.nativeLayer, vp);
+		if (vp.Width == 0 || vp.Height == 0) { target->Release(); StatSkipped++; return; }
 		static GpuTimer timer("Deferred lamps"), vmTimer("Deferred lamps (first person)");	// (2026-11-15 DeferredFirstPerson: its own timer)
 		GpuProfileScope gpu(Vm.on ? vmTimer : timer, d);
 
 		D3DVIEWPORT9 savedVp = {}; d->GetViewport(&savedVp);
-		D3DVIEWPORT9 vp = {}; RenderRect::ResolveSceneViewport(d, Vm.on, Vm.nativeLayer, vp);
 		IDirect3DSurface9* rt[4] = {};
 		for (DWORD i = 1; i < 4; i++) if (SUCCEEDED(d->GetRenderTarget(i, &rt[i])) && rt[i]) d->SetRenderTarget(i, nullptr);
 		IDirect3DVertexShader9* vs = nullptr; IDirect3DPixelShader9* ps = nullptr; IDirect3DVertexDeclaration9* decl = nullptr;
@@ -1415,5 +1430,27 @@ namespace DeferredLamps {
 		// (the forward handle if a deferred one was bound, see above)
 		d->SetPixelShader(ps); if (ps) ps->Release();
 		target->Release();
+	}
+
+	inline void ReleaseResources() {
+		for (int k = 0; k < 4; k++) {
+			if (Vis[k]) { Vis[k]->Release(); Vis[k] = nullptr; }
+			if (VisTex[k]) { VisTex[k]->Release(); VisTex[k] = nullptr; }
+		}
+		VisWidth = VisHeight = 0;
+		if (Copy) { Copy->Release(); Copy = nullptr; }
+		if (CopyTex) { CopyTex->Release(); CopyTex = nullptr; }
+		CopyMade = {};
+		if (LightSurf) { LightSurf->Release(); LightSurf = nullptr; }
+		if (LightTex) { LightTex->Release(); LightTex = nullptr; }
+		LightW = LightH = 0;
+		if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+		if (ComputeRt0DummyTex) { ComputeRt0DummyTex->Release(); ComputeRt0DummyTex = nullptr; }
+		if (ComputeSpecDummySurf) { ComputeSpecDummySurf->Release(); ComputeSpecDummySurf = nullptr; }
+		if (ComputeSpecDummyTex) { ComputeSpecDummyTex->Release(); ComputeSpecDummyTex = nullptr; }
+		if (ComputeDummyCubeTex) { ComputeDummyCubeTex->Release(); ComputeDummyCubeTex = nullptr; }
+		DxvkCompute::Drop(ComputePipeline);
+		DxvkCompute::Drop(ComputeFastPipeline);
+		DxvkCompute::Drop(KeepDarkPipeline);
 	}
 }

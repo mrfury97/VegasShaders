@@ -665,14 +665,20 @@ namespace DeferredSun {
 		}
 		if (!ComputeRt0DummySurf) {
 			if (FAILED(d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &ComputeRt0DummyTex, NULL)) ||
+				!ComputeRt0DummyTex ||
 				FAILED(ComputeRt0DummyTex->GetSurfaceLevel(0, &ComputeRt0DummySurf))) {
+				if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+				if (ComputeRt0DummyTex)  { ComputeRt0DummyTex->Release();  ComputeRt0DummyTex  = nullptr; }
 				ComputeFailed = true;
 				return false;
 			}
 		}
 		if (!ComputeSpecDummySurf) {
 			if (FAILED(d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &ComputeSpecDummyTex, NULL)) ||
+				!ComputeSpecDummyTex ||
 				FAILED(ComputeSpecDummyTex->GetSurfaceLevel(0, &ComputeSpecDummySurf))) {
+				if (ComputeSpecDummySurf) { ComputeSpecDummySurf->Release(); ComputeSpecDummySurf = nullptr; }
+				if (ComputeSpecDummyTex)  { ComputeSpecDummyTex->Release();  ComputeSpecDummyTex  = nullptr; }
 				ComputeFailed = true;
 				return false;
 			}
@@ -1326,5 +1332,20 @@ namespace DeferredSun {
 		d->SetVertexShader(vs); if (vs) vs->Release();
 		d->SetPixelShader(ps); if (ps) ps->Release();
 		target->Release();
+	}
+
+	inline void ReleaseResources() {
+		if (TerrainMarkSurf) { TerrainMarkSurf->Release(); TerrainMarkSurf = nullptr; }
+		if (TerrainMarkTex) { TerrainMarkTex->Release(); TerrainMarkTex = nullptr; }
+		TerrainMarkW = TerrainMarkH = 0;
+		TerrainMarkClearedFrame = ~0u;
+		if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+		if (ComputeRt0DummyTex) { ComputeRt0DummyTex->Release(); ComputeRt0DummyTex = nullptr; }
+		if (ComputeSpecDummySurf) { ComputeSpecDummySurf->Release(); ComputeSpecDummySurf = nullptr; }
+		if (ComputeSpecDummyTex) { ComputeSpecDummyTex->Release(); ComputeSpecDummyTex = nullptr; }
+		DxvkCompute::Drop(ComputeUbo);
+		DxvkCompute::Drop(ComputePipeline);
+		DxvkCompute::Drop(ComputeFastPipeline);
+		ComputeTried = ComputeFailed = false;
 	}
 }

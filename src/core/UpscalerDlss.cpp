@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
 #include <dxgi1_4.h>	// UNOFFICIAL 2026-10-30: the video memory figure (ExchangeWatch); dxgi.dll is loaded when first asked
@@ -98,7 +99,7 @@ namespace {
 			luidValid = true;
 		}
 
-		void Reset() { intervals.clear(); lastQpc.QuadPart = 0; typicalMs = 0.0; ResetGpuWindow(); }
+		void Reset() { intervals.clear(); lastQpc.QuadPart = 0; lastSlowQpc.QuadPart = 0; typicalMs = 0.0; slowLogged = 0; ResetGpuWindow(); for (Slot& slot : slots) slot.pending = false; active = nullptr; }
 		// (review 2026-10-30) frames went by without an exchange (FSR 2 ran, the effects did not run): the next interval is not a frame's
 		void Gap() { lastQpc.QuadPart = 0; }
 
@@ -193,6 +194,15 @@ namespace {
 			ResetGpuWindow();
 		}
 
+		void ReleaseQueries() {
+			for (Slot& slot : slots) {
+				IDirect3DQuery9** queries[] = { &slot.start, &slot.mid, &slot.end, &slot.frequency };
+				for (IDirect3DQuery9** q : queries) if (*q) { (*q)->Release(); *q = nullptr; }
+				slot.pending = false;
+			}
+			created = false;
+			active = nullptr;
+		}
 	private:
 		struct Slot {
 			IDirect3DQuery9* start = nullptr; IDirect3DQuery9* mid = nullptr; IDirect3DQuery9* end = nullptr; IDirect3DQuery9* frequency = nullptr;
@@ -237,15 +247,6 @@ namespace {
 			}
 			created = true;
 			return true;
-		}
-		void ReleaseQueries() {
-			for (Slot& slot : slots) {
-				IDirect3DQuery9** queries[] = { &slot.start, &slot.mid, &slot.end, &slot.frequency };
-				for (IDirect3DQuery9** q : queries) if (*q) { (*q)->Release(); *q = nullptr; }
-				slot.pending = false;
-			}
-			created = false;
-			active = nullptr;
 		}
 		void Collect() {
 			for (Slot& slot : slots) {
@@ -327,10 +328,14 @@ namespace {
 		bool				Failed() const override { return state == Running ? false : Upscaler::Fsr31()->Failed(); }
 		bool				Evaluate(IDirect3DDevice9* Device, const Upscaler::Inputs& In) override;
 		void				ReleaseResources() override {
-			if (state == Idle && !process && !output.Texture && !maskTex.Texture) return;
-			const bool wasOff = state == Off;
-			Stop("its resources were released");
-			if (!wasOff) state = Idle;
+			if (state != Idle || process || output.Texture || maskTex.Texture || maskPipeline) {
+				const bool wasOff = state == Off;
+				Stop("its resources were released");
+				DxvkCompute::Drop(maskPipeline);
+				maskTried = false;
+				if (!wasOff) state = Idle;
+			}
+			watch.ReleaseQueries();
 		}
 		std::string			DiagText() const override {	// UNOFFICIAL 2026-11-01 (the history watch's lines)
 			const char* names[] = { "idle", "starting", "running", "off for the session" };
@@ -418,7 +423,6 @@ namespace {
 			return rrLastRan && rrPlannedThisFrame && rr.Wanted && !rr.KeepDenoisers && state == Running && rrImages && !rrFailed && shared &&
 				shared->rrAvailable != 0 && !tripped;
 		}
-
 	private:
 		enum State { Idle, Starting, Running, Off };
 		struct Tex { IDirect3DTexture9* Texture = nullptr; IDirect3DSurface9* Surface = nullptr; };
@@ -515,31 +519,47 @@ namespace {
 		Logger::Log("UNOFFICIAL Vegas Shaders DXVK: DLSS helper: %s", message);
 	}
 
-	DWORD WINAPI DlssUpscaler::WatchdogMain(void* self) {
-		DlssUpscaler* d = (DlssUpscaler*)self;
+	struct DlssWatchdogArgs {
+		DlssUpscaler* d = nullptr;
+		HANDLE process = nullptr;
+		ID3D9NvrExtSharedFence* outputReady = nullptr;
+	};
+
+	DWORD WINAPI DlssUpscaler::WatchdogMain(void* raw) {
+		std::unique_ptr<DlssWatchdogArgs> args((DlssWatchdogArgs*)raw);
+		DlssUpscaler* d = args ? args->d : nullptr;
+		HANDLE proc = args ? args->process : nullptr;
+		ID3D9NvrExtSharedFence* fence = args ? args->outputReady : nullptr;
 		UINT64 lastValue = 0;
 		ULONGLONG lastProgress = GetTickCount64();
 		const char* why = nullptr;
-		while (!InterlockedCompareExchange(&d->watchStop, 0, 0)) {
-			if (WaitForSingleObject(d->process, 100) == WAIT_OBJECT_0) { why = "the helper process exited (NvrDlssHelper.log says why)"; break; }
+		while (d && proc && fence && !InterlockedCompareExchange(&d->watchStop, 0, 0)) {
+			if (WaitForSingleObject(proc, 100) == WAIT_OBJECT_0) { why = "the helper process exited (NvrDlssHelper.log says why)"; break; }
 			UINT64 done = 0;
-			if (FAILED(d->outputReady->GetCompletedValue(&done))) continue;
+			if (FAILED(fence->GetCompletedValue(&done))) continue;
 			const LONG64 recorded = InterlockedCompareExchange64(&d->lastRecorded, 0, 0);
 			const ULONGLONG now = GetTickCount64();
 			if (done != lastValue || (LONG64)done >= recorded) { lastValue = done; lastProgress = now; }
 			else if (now - lastProgress > 3000) { why = "no frame came back from the helper for 3 seconds"; break; }
 		}
-		if (!why) return 0;
-		// The game's GPU queue may be waiting for a frame the helper will never finish: end the helper, then release the wait.
-		strncpy_s(d->tripReason, why, _TRUNCATE);
-		TerminateProcess(d->process, 1);
-		WaitForSingleObject(d->process, 2000);
-		UINT64 done = 0;
-		d->outputReady->GetCompletedValue(&done);
-		const UINT64 recorded = (UINT64)InterlockedCompareExchange64(&d->lastRecorded, 0, 0);
-		const UINT64 releaseBase = (std::max)(done, recorded);
-		if (releaseBase <= (~0ull) - kReleaseMargin) d->outputReady->SignalFromHost(releaseBase + kReleaseMargin);
-		InterlockedExchange(&d->tripped, 1);
+		if (why && d && !InterlockedCompareExchange(&d->watchStop, 0, 0)) {
+			// The game's GPU queue may be waiting for a frame the helper will never finish: end the helper, then release the wait.
+			strncpy_s(d->tripReason, why, _TRUNCATE);
+			if (proc) {
+				TerminateProcess(proc, 1);
+				WaitForSingleObject(proc, 2000);
+			}
+			UINT64 done = 0;
+			if (fence) {
+				fence->GetCompletedValue(&done);
+				const UINT64 recorded = (UINT64)InterlockedCompareExchange64(&d->lastRecorded, 0, 0);
+				const UINT64 releaseBase = (std::max)(done, recorded);
+				if (releaseBase <= (~0ull) - kReleaseMargin) fence->SignalFromHost(releaseBase + kReleaseMargin);
+			}
+			InterlockedExchange(&d->tripped, 1);
+		}
+		if (fence) fence->Release();
+		if (proc) CloseHandle(proc);
 		return 0;
 	}
 
@@ -627,8 +647,9 @@ namespace {
 		inputWidth = In.InputWidth; inputHeight = In.InputHeight; displayWidth = In.DisplayWidth; displayHeight = In.DisplayHeight;
 
 		// The shared-memory block and the two events, then the helper.
-		wchar_t base[96];
-		swprintf_s(base, L"Local\\NvrDlss-%lu-%llu", GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+		static volatile LONG sSeq = 0;
+		wchar_t base[112];
+		swprintf_s(base, L"Local\\NvrDlss-%lu-%llu-%ld", GetCurrentProcessId(), (unsigned long long)GetTickCount64(), InterlockedIncrement(&sSeq));
 		mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(NvrDlssShared), base);
 		shared = mapping ? (NvrDlssShared*)MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(NvrDlssShared)) : nullptr;
 		frameEvent = CreateEventW(nullptr, FALSE, FALSE, (std::wstring(base) + NVR_DLSS_EVENT_FRAME_SUFFIX).c_str());
@@ -761,8 +782,18 @@ namespace {
 		InterlockedExchange64(&lastRecorded, 0);
 		InterlockedExchange(&watchStop, 0);
 		InterlockedExchange(&tripped, 0);
-		watchdog = CreateThread(nullptr, 64 * 1024, WatchdogMain, this, 0, nullptr);
-		if (!watchdog) return TurnOff("its watchdog thread could not be started");
+		HANDLE watchProc = nullptr;
+		if (!DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &watchProc, 0, FALSE, DUPLICATE_SAME_ACCESS))
+			return TurnOff("its watchdog handle could not be duplicated");
+		outputReady->AddRef();
+		auto* watchArgs = new DlssWatchdogArgs{ this, watchProc, outputReady };
+		watchdog = CreateThread(nullptr, 64 * 1024, WatchdogMain, watchArgs, 0, nullptr);
+		if (!watchdog) {
+			delete watchArgs;
+			outputReady->Release();
+			CloseHandle(watchProc);
+			return TurnOff("its watchdog thread could not be started");
+		}
 		startTick = GetTickCount64();
 		state = Starting;
 		lastSerial = 0;
@@ -787,21 +818,43 @@ namespace {
 			watchdog = nullptr;
 		}
 		const UInt64 recorded = (UInt64)InterlockedCompareExchange64(&lastRecorded, 0, 0);
+		auto alive = [&]() { return process && WaitForSingleObject(process, 0) != WAIT_OBJECT_0; };
+		if (outputReady && recorded) {
+			UINT64 done = 0;
+			const ULONGLONG waitStart = GetTickCount64();
+			while (SUCCEEDED(outputReady->GetCompletedValue(&done)) && done < recorded && GetTickCount64() - waitStart < 1500 && alive()) Sleep(1);
+			outputReady->GetCompletedValue(&done);
+			if (done < recorded) {
+				if (alive()) {
+					TerminateProcess(process, 1);
+					WaitForSingleObject(process, 1000);
+				}
+				const UINT64 releaseBase = (std::max)(done, recorded);
+				if (releaseBase <= (~0ull) - kReleaseMargin) outputReady->SignalFromHost(releaseBase + kReleaseMargin);
+			}
+		}
+		if (share && inputsReady && recorded) {
+			const UInt64 target = recorded + 1;
+			if (SUCCEEDED(share->SignalShared(inputsReady, target))) {
+				UINT64 v = 0;
+				const ULONGLONG drainStart = GetTickCount64();
+				while (SUCCEEDED(inputsReady->GetCompletedValue(&v)) && v < target && GetTickCount64() - drainStart < 1500) Sleep(1);
+			}
+		}
 		if (process) {
-			if (shared && WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
-				for (int i = 0; i < 200 && (UInt64)shared->submittedFrame < recorded; i++) Sleep(5);
+			if (shared && alive()) {
 				shared->quit = 1;
+				MemoryBarrier();
 				SetEvent(frameEvent);
-				if (WaitForSingleObject(process, 3000) != WAIT_OBJECT_0) TerminateProcess(process, 1);
+				if (WaitForSingleObject(process, 3000) != WAIT_OBJECT_0) {
+					TerminateProcess(process, 1);
+					WaitForSingleObject(process, 1000);
+				}
 			}
 			CloseHandle(process);
 			process = nullptr;
 		}
-		if (outputReady) {
-			UINT64 done = 0;
-			outputReady->GetCompletedValue(&done);
-			if (done < recorded && recorded <= (~0ull) - kReleaseMargin) outputReady->SignalFromHost(recorded + kReleaseMargin);
-		}
+		watch.SetShared(nullptr);
 		for (ID3D9NvrExtSharedImage*& image : images) DxvkCompute::Drop(image);
 		// UNOFFICIAL 2026-11-01 the bias mask's image and texture (the pass stays: made once a session)
 		DxvkCompute::Drop(maskImage);

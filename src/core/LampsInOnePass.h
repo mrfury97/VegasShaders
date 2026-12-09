@@ -124,7 +124,7 @@ namespace LampsInOnePass {
 
 	// Before the game sets the draw up (Render.cpp ForwardShadowsForPass).
 	inline void GlowForPass(const PointShadowForward::RenderPassView* pass) {
-		GlowLastTexture = nullptr;
+		GlowLastTexture = nullptr; // borrowed pointer, not AddRef'd
 		if (!GlowApplied || !pass || !pass->geometry || !IsGlowOpt(pass->passEnum)) return;
 		const BSShaderProperty* property = (const BSShaderProperty*)pass->geometry->propertyState.m_spShadeProperty;
 		if (!property || *(const UInt32*)property != 0x10AE0D0) return;	// BSShaderPPLightingProperty
@@ -153,7 +153,7 @@ namespace LampsInOnePass {
 		IDirect3DBaseTexture9* now = nullptr;
 		if (SUCCEEDED(TheRenderManager->device->GetTexture(4, &now)) && now) now->Release();
 		if (now != GlowLastTexture) GlowLost++;
-		GlowLastTexture = nullptr;
+		GlowLastTexture = nullptr; // borrowed pointer, not AddRef'd
 	}
 
 	// Once a frame, before the game's scene walk registers its objects.

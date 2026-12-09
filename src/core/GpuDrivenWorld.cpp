@@ -708,7 +708,8 @@ namespace {
 	float                        sGrassMs                = 0.0f;
 	double                       sGrassMsSum             = 0.0;
 	UInt32                       sFramesSinceReset       = 0;
-	bool                         sPoolHitFull            = false;
+	bool                         sGeomPoolHitFull        = false;
+	bool                         sBindlessHitFull        = false;
 
 	bool UploadBufferChunked(ID3D9NvrExt* ext, ID3D9NvrExtBuffer* buf, UINT offset, const void* data, UINT bytes) {
 		if (!ext || !buf || (!data && bytes)) return false;
@@ -774,7 +775,7 @@ namespace {
 		}
 	}
 
-	void EvictStaleInnerMeshes(UInt32 minAgeFrames, UInt32 targetFreeVerts, UInt32 targetFreeIdx) {
+	UInt32 EvictStaleInnerMeshes(UInt32 minAgeFrames, UInt32 targetFreeVerts, UInt32 targetFreeIdx) {
 		struct Cand { MeshKey key; UInt32 lastUsed; UInt32 vOff; UInt32 vCnt; UInt32 iOff; UInt32 iCnt; };
 		std::vector<Cand> cands;
 		cands.reserve(sMeshCache.size());
@@ -784,7 +785,7 @@ namespace {
 			if ((UInt32)(sInnerFrameSeq - m.lastUsedFrame) < minAgeFrames) continue;
 			cands.push_back({ kv.first, m.lastUsedFrame, m.vertexOffset, m.vertCount, m.firstIndex, m.indexCount });
 		}
-		if (cands.empty()) return;
+		if (cands.empty()) return 0u;
 		std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
 			return (SInt32)(a.lastUsed - b.lastUsed) < 0;
 		});
@@ -810,6 +811,7 @@ namespace {
 					evicted, minAgeFrames, freedV, freedI, sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices);
 			}
 		}
+		return evicted;
 	}
 
 	void ResetPools() {
@@ -832,7 +834,8 @@ namespace {
 		sGrassTuftCursor = 0;
 		sTextureSlots = 0;
 		sFramesSinceReset = 0;
-		sPoolHitFull = false;
+		sGeomPoolHitFull = false;
+		sBindlessHitFull = false;
 		if (sBindless) sBindless->ResetTextures();
 		OuterRingLod::OnBindlessReset();
 	}
@@ -1447,7 +1450,7 @@ namespace {
 		if (budgetMeshes >= kMeshBudgetCount || budgetBytes >= kMeshBudgetBytes)
 			return nullptr;
 		if ((kMaxVertices - sVertAlloc.used) < data->VertCount || (kMaxIndices - sIdxAlloc.used) < data->TriCount * 3u) {
-			sPoolHitFull = true;
+			sGeomPoolHitFull = true;
 			return nullptr;
 		}
 
@@ -1671,12 +1674,12 @@ namespace {
 		const UInt32 ic = (UInt32)sTmpIndices.size();
 		UInt32 vOff = 0u, iOff = 0u;
 		if (!sVertAlloc.Alloc(vc, vOff)) {
-			sPoolHitFull = true;
+			sGeomPoolHitFull = true;
 			return nullptr;
 		}
 		if (!sIdxAlloc.Alloc(ic, iOff)) {
 			sVertAlloc.Free(vOff, vc);
-			sPoolHitFull = true;
+			sGeomPoolHitFull = true;
 			return nullptr;
 		}
 
@@ -1748,7 +1751,7 @@ namespace {
 		NiDX9TextureData* rd = tex->GetDX9RendererData();
 		const HRESULT hr = (rd && rd->dTexture) ? sBindless->RegisterTexture(rd->dTexture, FALSE, &outSlot) : E_FAIL;
 		if (FAILED(hr) || outSlot == 0u) {
-			if (hr == D3DERR_OUTOFVIDEOMEMORY) sPoolHitFull = true;
+			if (hr == D3DERR_OUTOFVIDEOMEMORY) sBindlessHitFull = true;
 			outSlot = 0;
 			sFrameTexCache.Insert(tex, 0u);
 			return false;
@@ -1770,7 +1773,7 @@ namespace {
 		const HRESULT hr = sBindless->RegisterTexture(tex, FALSE, &outSlot);
 		if (FAILED(hr) || outSlot == 0u) {
 			outSlot = 0u;
-			if (hr == D3DERR_OUTOFVIDEOMEMORY) sPoolHitFull = true;
+			if (hr == D3DERR_OUTOFVIDEOMEMORY) sBindlessHitFull = true;
 			return false;
 		}
 		sGrassNormalTexSlots.emplace(tex, outSlot);
@@ -1795,12 +1798,12 @@ namespace {
 			if (!vc || !ic) return nullptr;
 			UInt32 vOff = 0u, iOff = 0u;
 			if (!sVertAlloc.Alloc(vc, vOff)) {
-				sPoolHitFull = true;
+				sGeomPoolHitFull = true;
 				return nullptr;
 			}
 			if (!sIdxAlloc.Alloc(ic, iOff)) {
 				sVertAlloc.Free(vOff, vc);
-				sPoolHitFull = true;
+				sGeomPoolHitFull = true;
 				return nullptr;
 			}
 			if (!UploadBufferChunked(ext, sVertexBuf, vOff * (UINT)sizeof(GpuWorldVertex), sTmpVerts.data(), vc * (UINT)sizeof(GpuWorldVertex)) ||
@@ -2933,17 +2936,20 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	// Log previous cell summary & reset mega-pools across worldspace/interior door transitions or >1024 textures / >85% buffers
 	sInnerFrameSeq++;
 	DrainRetiredInnerSpans();
+	bool needResetAfterEvict = false;
 	{
 		const UInt32 activeVerts = (sVertAlloc.used > sRetiredVerts) ? (sVertAlloc.used - sRetiredVerts) : 0u;
 		const UInt32 activeIdx   = (sIdxAlloc.used > sRetiredIndices) ? (sIdxAlloc.used - sRetiredIndices) : 0u;
-		if (activeVerts > (kMaxVertices * 85u) / 100u || activeIdx > (kMaxIndices * 85u) / 100u || sPoolHitFull) {
-			EvictStaleInnerMeshes(120u, kMaxVertices / 5u, kMaxIndices / 5u);
+		if (activeVerts > (kMaxVertices * 85u) / 100u || activeIdx > (kMaxIndices * 85u) / 100u || sGeomPoolHitFull) {
+			UInt32 evicted = EvictStaleInnerMeshes(120u, kMaxVertices / 5u, kMaxIndices / 5u);
 			const UInt32 remVerts = (sVertAlloc.used > sRetiredVerts) ? (sVertAlloc.used - sRetiredVerts) : 0u;
 			const UInt32 remIdx   = (sIdxAlloc.used > sRetiredIndices) ? (sIdxAlloc.used - sRetiredIndices) : 0u;
 			if ((kMaxVertices - remVerts) < kMaxVertices / 10u || (kMaxIndices - remIdx) < kMaxIndices / 10u) {
-				EvictStaleInnerMeshes(12u, kMaxVertices / 5u, kMaxIndices / 5u);
+				evicted += EvictStaleInnerMeshes(12u, kMaxVertices / 5u, kMaxIndices / 5u);
 			}
-			sPoolHitFull = false;
+			if (sGeomPoolHitFull && (evicted == 0u || (kMaxVertices - sVertAlloc.used) < kMaxVertices / 20u || (kMaxIndices - sIdxAlloc.used) < kMaxIndices / 20u)) {
+				needResetAfterEvict = true;
+			}
 		}
 	}
 
@@ -2981,15 +2987,14 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 		sLastInterior = cell ? cell->IsInterior() : false;
 	}
 	sFramesSinceReset++;
-	if ((sTextureSlots > 7000u ||
-	    (sPoolHitFull && ((kMaxVertices - sVertAlloc.used) < kMaxVertices / 20u || (kMaxIndices - sIdxAlloc.used) < kMaxIndices / 20u))) &&
-	    sFramesSinceReset >= 240u) {
+	if ((sTextureSlots > 7000u || sBindlessHitFull || needResetAfterEvict) && sFramesSinceReset >= 240u) {
 		ResetPools();
 	}
 	if (sGrassTuftCursor > (kMaxGrassTufts * 85u) / 100u) {
 		ResetGrassTuftPool();
 	}
-	sPoolHitFull = false;
+	sGeomPoolHitFull = false;
+	sBindlessHitFull = false;
 
 	const NiPoint3& camPos = WorldSceneGraph->camera->m_worldTransform.pos;
 	sCamOrigin[0] = camPos.x;
@@ -3242,7 +3247,7 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		bool outerBindlessFull = false;
 		OuterRingLod::Tick(dev, sAssetExt, &outerBindlessFull);
 		sOuterTickedThisFrame = true;
-		if (outerBindlessFull) sPoolHitFull = true;
+		if (outerBindlessFull) sBindlessHitFull = true;
 	}
 
 	const bool hasNear  = Active && !sInstances.empty();
@@ -3787,7 +3792,7 @@ void BeginShadowFrame() {
 		bool outerBindlessFull = false;
 		OuterRingLod::Tick(TheRenderManager->device, sAssetExt, &outerBindlessFull);
 		sOuterTickedThisFrame = true;
-		if (outerBindlessFull) sPoolHitFull = true;
+		if (outerBindlessFull) sBindlessHitFull = true;
 	}
 	sShadowInstCursor   = 0u;
 	sShadowBoneCursor   = 0u;

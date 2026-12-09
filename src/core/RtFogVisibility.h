@@ -34,6 +34,7 @@ namespace RtFogVisibility {
 	// Once a second (SessionLog::OnFrame), only while the RT core runs: the line above as "RT LIGHT SHAFTS: ..." when its reason changes
 	// (at most 12 lines a session).
 	void		LogIfChanged();
+	void		ReleaseResources();
 }
 
 // UNOFFICIAL 2026-11-12 LampHazeShadows ([Shaders.VolumetricFog.Interiors] LampHazeShadows, off by default; LampHazeShadowCell,

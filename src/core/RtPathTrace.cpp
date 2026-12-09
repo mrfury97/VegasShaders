@@ -321,6 +321,10 @@ namespace {
 	RtDenoise::Denoiser* denoiser = nullptr;
 	IDirect3DTexture9*	parkTexture = nullptr;		// a pass may not draw into the device's current render target: park it here meanwhile
 	IDirect3DSurface9*	parkSurface = nullptr;
+	IDirect3DTexture9*	replaceCopyTex = nullptr;
+	IDirect3DSurface9*	replaceCopySurface = nullptr;
+	UINT				replaceCopyW = 0, replaceCopyH = 0;
+	D3DFORMAT			replaceCopyFmt = D3DFMT_UNKNOWN;
 	UINT		textureWidth = 0, textureHeight = 0;
 	ID3D9NvrExtPipeline* showPipeline = nullptr;
 	bool		showTried = false;
@@ -1037,10 +1041,12 @@ namespace {
 	void Record(IDirect3DDevice9* Device) {
 		if (!earlyRecording && earlyFrame == TheFrameRateManager->FrameNumber) return;	// (2026-11-10 early kick: recorded at the world's start)
 		vmThisFrame = false;	// (2026-11-07 ptaaa-firstperson) set below when this frame's trace lights the view model
+		sunSplitThisFrame = false;
 		if (imageA < 0 || imageB < 0 || imageDisplay < 0 || shader < 0) return;
 		const UINT w = TheRenderManager->width, h = TheRenderManager->height;
 		if (!displayTexture || textureWidth != w || textureHeight != h) {
 			DxvkCompute::Drop(displaySurface); DxvkCompute::Drop(displayTexture);
+			DxvkCompute::Drop(albedoSurface); DxvkCompute::Drop(albedoTexture);
 			TheTextureManager->InitTexture("NVR_RtPathTrace", &displayTexture, &displaySurface, w, h, D3DFMT_A16B16G16R16F);
 			textureWidth = w;
 			textureHeight = h;
@@ -1421,15 +1427,12 @@ namespace {
 						imageSunVis >= 0 && imageSunHit >= 0 && imageSunDirect >= 0 && shaderSunUnpack >= 0 && shaderSunDenoise >= 0 &&
 						!RtSunShadows::HelperDenoisedThisFrame();
 					row[2 * kSplitBaseTexel + 1] = sunSplitWant ? (float)(SunSplitBaseWords(w, h, cacheLog2Setup) / 4096ull) : 0.0f;
-					sunSplitThisFrame = sunSplitWant;
 				}
 				lampTexture->UnlockRect(0);
 				if (RtCore::CopyIn(imageLamps, lampTexture)) { flags |= 1024u | (gridOn ? 4096u : 0u) | (restir ? 262144u : 0u) | (cache ? 524288u : 0u) | (restir || cache || energy ? 1048576u : 0u); c.misc[0] = (float)lampCount; c.rect[2] = (float)glowCount; }
-				else { restirState.valid = false; sunSplitThisFrame = false; }
+				else { restirState.valid = false; }
 			}
 		}
-		else sunSplitThisFrame = false;
-		if (!(flags & 1024u)) sunSplitThisFrame = false;
 		if (!(flags & 262144u)) restirState.valid = false;
 		c.accum[3] = (float)flags;	// (the lamp image's flag 1024 comes after the reset check: a lamp list change does not restart the mean)
 		// (2026-11-03 b) FIX: these three were inside the comment above since 940b1ef2 (the lamp image), so the ray length was 0: no
@@ -1500,7 +1503,12 @@ namespace {
 			const bool useGrid = (flags & 4096u) != 0u;
 			const int p1Shader = useGrid ? shaderPrimaryGrid : shaderPrimary;
 			const int p3Shader = useGrid ? shaderBounceGrid : shaderBounce;
-			const bool sunSplitActive = sunSplitThisFrame;
+			const bool sunSplitRoom = RtCore::PassesLeft() >= 1 + ((flags & 524288u) ? 1 : 0) + 2;
+			const bool sunSplitActive = sunSplitScratchReady && sunSplitRoom && S.denoise && S.denoiseSplitSun &&
+				(flags & 512u) != 0u && (flags & 1024u) != 0u && !giReady &&
+				S.debugView == 0 && S.samples == 1 && sunUp && !earlyRecording &&
+				imageSunVis >= 0 && imageSunHit >= 0 && imageSunDirect >= 0 && shaderSunUnpack >= 0 && shaderSunDenoise >= 0 &&
+				!RtSunShadows::HelperDenoisedThisFrame();
 			const bool want3Pass = splitScratchReady && (flags & 512u) != 0u && (flags & 262144u) != 0u && S.debugView == 0 && S.samples == 1 &&
 				p1Shader >= 0 && shaderSpatial >= 0 && p3Shader >= 0 && RtCore::PassesLeft() >= (3 + ((flags & 524288u) ? 1 : 0) + (sunSplitActive ? 2 : 0));
 			bool dispatched = false;
@@ -1755,15 +1763,13 @@ namespace {
 		if (!gameFrame && hdr && (S.detail > 0.0f || S.denoiseGuide > 0.0f || FarWanted())) {	// (2026-11-12: + the far hand-over's game pixel)
 			D3DSURFACE_DESC rd = {};
 			RenderTarget->GetDesc(&rd);
-			static IDirect3DTexture9* copy = nullptr;
-			static IDirect3DSurface9* copySurface = nullptr;
-			static UINT cw = 0, ch = 0; static D3DFORMAT cf = D3DFMT_UNKNOWN;
-			if (!copy || cw != rd.Width || ch != rd.Height || cf != rd.Format) {
-				DxvkCompute::Drop(copySurface); DxvkCompute::Drop(copy);
-				cw = rd.Width; ch = rd.Height; cf = rd.Format;
-				if (SUCCEEDED(Device->CreateTexture(cw, ch, 1, D3DUSAGE_RENDERTARGET, cf, D3DPOOL_DEFAULT, &copy, nullptr)) && copy) copy->GetSurfaceLevel(0, &copySurface);
+			if (!replaceCopyTex || replaceCopyW != rd.Width || replaceCopyH != rd.Height || replaceCopyFmt != rd.Format) {
+				DxvkCompute::Drop(replaceCopySurface); DxvkCompute::Drop(replaceCopyTex);
+				replaceCopyW = rd.Width; replaceCopyH = rd.Height; replaceCopyFmt = rd.Format;
+				if (SUCCEEDED(Device->CreateTexture(replaceCopyW, replaceCopyH, 1, D3DUSAGE_RENDERTARGET, replaceCopyFmt, D3DPOOL_DEFAULT, &replaceCopyTex, nullptr)) && replaceCopyTex)
+					replaceCopyTex->GetSurfaceLevel(0, &replaceCopySurface);
 			}
-			if (copySurface && SUCCEEDED(Device->StretchRect(RenderTarget, nullptr, copySurface, nullptr, D3DTEXF_POINT))) gameFrame = copy;
+			if (replaceCopySurface && SUCCEEDED(Device->StretchRect(RenderTarget, nullptr, replaceCopySurface, nullptr, D3DTEXF_POINT))) gameFrame = replaceCopyTex;
 		}
 		if (hdr) shownGameFrame = gameFrame;	// (2026-11-12 the far hand-over, Replace)
 		// UNOFFICIAL 2026-11-03 (rtgi-cal) PTDebugView 6 / 7: RT GI's bounce light ([Shaders.AmbientOcclusion.RT] GI: NVR_RTGIRaw / the shared
@@ -2000,9 +2006,17 @@ namespace {
 	// millisecond or two: every 16th frame only). False: not measured (a target could not be made or read; too few samples).
 	bool FarMeasure(IDirect3DDevice9* Device, IDirect3DSurface9* scene, IDirect3DTexture9* gameFrame, IDirect3DBaseTexture9* const textures[4], const float k[8][4], const RtFarHandOver::Frame& frame, float zone) {
 		for (int i = 0; i < 3; i++) {
-			if (!farSmall[i] && (FAILED(Device->CreateTexture(kFarW, kFarH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &farSmall[i], nullptr)) || !farSmall[i] ||
-				FAILED(farSmall[i]->GetSurfaceLevel(0, &farSmallSurface[i])))) return false;
-			if (!farSys[i] && FAILED(Device->CreateOffscreenPlainSurface(kFarW, kFarH, D3DFMT_A16B16G16R16F, D3DPOOL_SYSTEMMEM, &farSys[i], nullptr))) return false;
+			if (!farSmall[i] || !farSmallSurface[i]) {
+				if (farSmallSurface[i]) { farSmallSurface[i]->Release(); farSmallSurface[i] = nullptr; }
+				if (farSmall[i]) { farSmall[i]->Release(); farSmall[i] = nullptr; }
+				if (FAILED(Device->CreateTexture(kFarW, kFarH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &farSmall[i], nullptr)) || !farSmall[i] ||
+					FAILED(farSmall[i]->GetSurfaceLevel(0, &farSmallSurface[i])) || !farSmallSurface[i]) {
+					if (farSmallSurface[i]) { farSmallSurface[i]->Release(); farSmallSurface[i] = nullptr; }
+					if (farSmall[i]) { farSmall[i]->Release(); farSmall[i] = nullptr; }
+					return false;
+				}
+			}
+			if (!farSys[i] && (FAILED(Device->CreateOffscreenPlainSurface(kFarW, kFarH, D3DFMT_A16B16G16R16F, D3DPOOL_SYSTEMMEM, &farSys[i], nullptr)) || !farSys[i])) return false;
 		}
 		IDirect3DSurface9* gameSurface = nullptr;
 		if (FAILED(gameFrame->GetSurfaceLevel(0, &gameSurface)) || !gameSurface) return false;
@@ -2307,5 +2321,33 @@ namespace RtPathTrace {
 			RtCore::Running() ? "the core runs" : "the RT core is not running: nothing traced", textureWidth, textureHeight, samples, S.maxSamples, resets,
 			S.bounces, S.samples, S.debugView);
 		return t;
+	}
+
+	void ReleaseResources() {
+		DxvkCompute::Drop(lampTexture);
+		DxvkCompute::Drop(denoisedSurface); DxvkCompute::Drop(denoisedTexture);
+		DxvkCompute::Drop(specSurface); DxvkCompute::Drop(specTexture);
+		DxvkCompute::Drop(specAlbedoASurface); DxvkCompute::Drop(specAlbedoA);
+		DxvkCompute::Drop(specAlbedoBSurface); DxvkCompute::Drop(specAlbedoB);
+		DxvkCompute::Drop(specDenoisedSurface); DxvkCompute::Drop(specDenoised);
+		DxvkCompute::Drop(sunVisSurface); DxvkCompute::Drop(sunVisTexture);
+		DxvkCompute::Drop(sunDirectSurface); DxvkCompute::Drop(sunDirectTexture);
+		DxvkCompute::Drop(parkSurface); DxvkCompute::Drop(parkTexture);
+		DxvkCompute::Drop(replaceCopySurface); DxvkCompute::Drop(replaceCopyTex);
+		replaceCopyW = replaceCopyH = 0; replaceCopyFmt = D3DFMT_UNKNOWN;
+		DxvkCompute::Drop(vmNormalsSurface); DxvkCompute::Drop(vmNormals);
+		DxvkCompute::Drop(vmCheckSurface); DxvkCompute::Drop(vmCheckTex);
+		DxvkCompute::Drop(vmCheckSys);
+		DxvkCompute::Drop(vmPrepPS);
+		vmPrepFailed = false;
+		for (int i = 0; i < 3; i++) {
+			DxvkCompute::Drop(farSmallSurface[i]);
+			DxvkCompute::Drop(farSmall[i]);
+			DxvkCompute::Drop(farSys[i]);
+		}
+		DxvkCompute::Drop(showPipeline);
+		showTried = false;
+		RtDenoise::Release(denoiser);
+		RtDenoise::Release(specDenoiser);
 	}
 }

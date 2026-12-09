@@ -568,4 +568,41 @@ namespace RtDenoise {
 		d->frame++;
 		return ok;
 	}
+
+	void Release(Denoiser* d) {
+		if (!d) return;
+		for (int i = 0; i < 2; i++) {
+			DxvkCompute::Drop(d->history[i]);
+			DxvkCompute::Drop(d->chain[i]);
+			DxvkCompute::Drop(d->historyB[i]);
+			DxvkCompute::Drop(d->chainB[i]);
+			DxvkCompute::Drop(d->historyC[i]);
+		}
+		DxvkCompute::Drop(d->scratchB);
+		DxvkCompute::Drop(d->park);
+		DxvkCompute::Drop(d->conf);
+		d->confW = d->confH = 0;
+		d->width = d->height = 0;
+		d->hasHistory = false;
+	}
+
+	void ReleaseResources() {
+		DxvkCompute::Drop(temporal);
+		DxvkCompute::Drop(atrous);
+		DxvkCompute::Drop(temporalRgb);
+		DxvkCompute::Drop(atrousRgb);
+		DxvkCompute::Drop(temporalSpec);
+		DxvkCompute::Drop(fireflyPipe);
+		DxvkCompute::Drop(confPipe);
+		DxvkCompute::Drop(temporalRgbConf);
+		tried = specTried = confTried = false;
+		DxvkCompute::Drop(backbonePipe);
+		DxvkCompute::Drop(backbone[0]);
+		DxvkCompute::Drop(backbone[1]);
+		backboneNow = nullptr;
+		backboneW = backboneH = 0;
+		backboneHas = false;
+		DxvkCompute::Drop(giMotionPipe);
+		giMotionTried = giMotionHas = false;
+	}
 }

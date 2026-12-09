@@ -141,6 +141,7 @@ public:
 	UINT				smoothComputeFrames = 0;
 	bool	SmoothCompute(IDirect3DDevice9* Device, IDirect3DSurface9* Target, UINT Width, UINT Height);
 	void	SmoothComputeRelease();
+	void	OnDeviceLost(bool shutdown = false);
 	IDirect3DTexture9*	statsTexture = nullptr;			// per sample: light, the occlusion's darkening, the bounce (luma)
 	IDirect3DSurface9*	statsSurface = nullptr;
 	IDirect3DTexture9*	balanceTexture[2] = {};		// x: the bounce's scale (eased), yzw: the averages
@@ -176,6 +177,7 @@ public:
 	IDirect3DTexture9*	gridSunColorTexture = nullptr;	// A8R8G8B8: the sunlit surfaces' own colours (ShadowGridColor.pso)
 	IDirect3DSurface9*	gridSunColorSurface = nullptr;
 	bool				gridSunHasColor = false;
+	bool				gridColorReady = false;
 	bool				gridColorValid = false;			// the finished grid carries colours
 	IDirect3DTexture9*	gridWaveColor[2] = {};			// rgb: colour x light, a: light (each step, as gridWave)
 	IDirect3DSurface9*	gridWaveColorSurface[2] = {};

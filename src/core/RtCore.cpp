@@ -5,6 +5,7 @@
 #include "SkinBones.h"	// 2026-11-18: a skin's bone slots may be stale
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -405,6 +406,7 @@ namespace {
 		UInt32		lastSerial = 0;
 		UINT		width = 0, height = 0;		// the screen size the users' images were made for
 		std::vector<std::string> shaders;		// names, in registration order (the helper's shader indices)
+		uint64_t	shaderFailLogged = 0;
 		char		status[200] = "not started";
 		bool		loggedOff = false;
 
@@ -412,6 +414,10 @@ namespace {
 		NvrRtFrame*	record = nullptr;			// the ring slot being written (null outside an exchange)
 		bool		recording = false;
 		std::vector<PendingCopy> copiesOut;
+		static void ClearPending(std::vector<PendingCopy>& list) {
+			for (PendingCopy& p : list) if (p.target) p.target->Release();
+			list.clear();
+		}
 		// UNOFFICIAL 2026-11-10 (PT early kick, env NVR_RT_EARLY_PT; docs/next/PT-EARLY-KICK-PLAN-2026-11-10.md) RtCore::SubmitEarly's open
 		// frame: its copies out wait here for CollectEarly (copiesOut / record are reused by the frame's later exchange). One frame in flight.
 		bool		submitOnly = false;			// Exchange: signal and return; the copies go to pendingOut (set by SubmitEarly only)
@@ -471,7 +477,7 @@ namespace {
 		// (bench 11-16: the RT sun traces every other frame, so whole lists never matched twice in a row and no frame was ever left open)
 		// The match rule is per copy: each copy of this exchange (same image, same target, same size) was also made by one of the last
 		// kOverlapKeep Frame exchanges, so its target holds a result of that user's own last trace, never a target nobody filled
-		struct KnownCopy { PendingCopy copy; UInt64 last; };
+		struct KnownCopy { int image; uintptr_t targetKey; UINT width, height; UInt64 last; };
 		std::vector<KnownCopy> overlapLast;	// copies of the recent Frame exchanges (the match rule above)
 		UInt64		overlapExchanges = 0;		// Frame exchanges counted for the match rule
 		static constexpr UInt64 kOverlapKeep = 4;
@@ -626,6 +632,13 @@ namespace {
 		void QueueSlot(int slot, IDirect3DBaseTexture9* t, IDirect3DBaseTexture9* nm, IDirect3DBaseTexture9* g) {
 			SlotWant w = { slot, { t, nm, g } };
 			for (IDirect3DBaseTexture9* x : w.tex) if (x) x->AddRef();
+			for (SlotWant& existing : slotQueue) {
+				if (existing.slot == slot) {
+					for (IDirect3DBaseTexture9* x : existing.tex) if (x) x->Release();
+					existing = w;
+					return;
+				}
+			}
 			slotQueue.push_back(w);
 		}
 		void DropSlots(size_t count) {
@@ -1093,7 +1106,11 @@ namespace {
 				(unsigned long long)(texRes.alive >> 20), texRes.count, (UInt32)(p.bytes >> 10)); }
 			return 0;
 		}
-		if (f.opCount + victims.size() + 2 > NVR_RT_MAX_OPS) return -1;
+		if (f.opCount + victims.size() + 2 > NVR_RT_MAX_OPS) {
+			const size_t avail = (NVR_RT_MAX_OPS > f.opCount + 2) ? (size_t)(NVR_RT_MAX_OPS - 2 - f.opCount) : 0u;
+			for (size_t i = 0; i < victims.size() && i < avail; i++) ReleaseTexture((UInt32)victims[i], f, n);
+			return -1;
+		}
 		uint32_t x = 0, y = 0;
 		// UNOFFICIAL 2026-11-12 (RT memory audit): a texture with no smaller level than the cap (a single-level one bigger than the route's
 		// transfer half) can never be placed. Returning "no room this exchange" for it kept it at the head of the queue for good: no later
@@ -1305,31 +1322,45 @@ namespace {
 		Logger::Log("UNOFFICIAL Vegas Shaders DXVK: RT helper: %s", message);
 	}
 
-	DWORD WINAPI Core::WatchdogMain(void* self) {
-		Core* c = (Core*)self;
+	struct WatchdogArgs {
+		Core* c = nullptr;
+		HANDLE process = nullptr;
+		ID3D9NvrExtSharedFence* outputReady = nullptr;
+	};
+
+	DWORD WINAPI Core::WatchdogMain(void* raw) {
+		std::unique_ptr<WatchdogArgs> args((WatchdogArgs*)raw);
+		Core* c = args ? args->c : nullptr;
+		HANDLE proc = args ? args->process : nullptr;
+		ID3D9NvrExtSharedFence* fence = args ? args->outputReady : nullptr;
 		UINT64 lastValue = 0;
 		ULONGLONG lastProgress = GetTickCount64();
 		const char* why = nullptr;
-		while (!InterlockedCompareExchange(&c->watchStop, 0, 0)) {
-			if (WaitForSingleObject(c->process, 100) == WAIT_OBJECT_0) { why = "the helper process exited (NvrRtHelper.log says why)"; break; }
+		while (c && proc && fence && !InterlockedCompareExchange(&c->watchStop, 0, 0)) {
+			if (WaitForSingleObject(proc, 100) == WAIT_OBJECT_0) { why = "the helper process exited (NvrRtHelper.log says why)"; break; }
 			UINT64 done = 0;
-			if (FAILED(c->outputReady->GetCompletedValue(&done))) continue;
+			if (FAILED(fence->GetCompletedValue(&done))) continue;
 			const LONG64 recorded = InterlockedCompareExchange64(&c->lastRecorded, 0, 0);
 			const ULONGLONG now = GetTickCount64();
 			if (done != lastValue || (LONG64)done >= recorded) { lastValue = done; lastProgress = now; }
 			else if (now - lastProgress > 10000) { why = "no frame came back from the helper for 10 seconds"; break; }
 		}
-		if (!why) return 0;
-		strncpy_s(c->tripReason, why, _TRUNCATE);
-		TerminateProcess(c->process, 1);
-		WaitForSingleObject(c->process, 2000);
-		UINT64 done = 0;
-		c->outputReady->GetCompletedValue(&done);
-		const UINT64 recorded = (UINT64)InterlockedCompareExchange64(&c->lastRecorded, 0, 0);
-		// (2026-11-07 rt-shutdown) once the helper process is gone the shared semaphore can read 2^64 - 1 (RT host shutdown scene, AMD iGPU):
-		// every wait is released then, and max(done, recorded) + margin would wrap to a value below the current one
-		if (done < recorded + kReleaseMargin) c->outputReady->SignalFromHost((std::max)(done, recorded) + kReleaseMargin);
-		InterlockedExchange(&c->tripped, 1);
+		if (why && c && !InterlockedCompareExchange(&c->watchStop, 0, 0)) {
+			strncpy_s(c->tripReason, why, _TRUNCATE);
+			if (proc) {
+				TerminateProcess(proc, 1);
+				WaitForSingleObject(proc, 2000);
+			}
+			UINT64 done = 0;
+			if (fence) {
+				fence->GetCompletedValue(&done);
+				const UINT64 recorded = (UINT64)InterlockedCompareExchange64(&c->lastRecorded, 0, 0);
+				if (done < recorded + kReleaseMargin) fence->SignalFromHost((std::max)(done, recorded) + kReleaseMargin);
+			}
+			InterlockedExchange(&c->tripped, 1);
+		}
+		if (fence) fence->Release();
+		if (proc) CloseHandle(proc);
 		return 0;
 	}
 
@@ -1540,14 +1571,17 @@ namespace {
 		for (const RtCore::User& user : users) order.push_back(&user);
 		std::stable_sort(order.begin(), order.end(), [](const RtCore::User* a, const RtCore::User* b) { return a->Order < b->Order; });
 		std::string counts;
+		shaderFailLogged = 0;
 		for (const RtCore::User* user : order) {
 			if (!user->Setup) continue;
 			const size_t before = imageDescs.size();
+			const UINT scratchBefore = scratchMB;
 			user->Setup();
 			char part[96];
 			if (imageDescs.size() > NVR_RT_MAX_IMAGES) {
 				_snprintf_s(part, _TRUNCATE, "%s%s %u LEFT OUT", counts.empty() ? "" : ", ", user->Name, (unsigned)(imageDescs.size() - before));
 				imageNames.resize(before); imageDescs.resize(before); imageSizes.resize(before);
+				scratchMB = scratchBefore;
 				leftOut.push_back(user->Name);
 				Logger::Log("[ERROR] UNOFFICIAL Vegas Shaders DXVK: RT: %s is left out this session: its shared images do not fit the %u the protocol holds "
 					"(turn off another RT effect and restart the game to get it back).", user->Name, (unsigned)NVR_RT_MAX_IMAGES);
@@ -1577,8 +1611,9 @@ namespace {
 			if (FAILED(hr)) { sprintf_s(why, "a shared semaphore could not be made (fork CreateSharedFence: %s)", HrText(hr).c_str()); TurnOff(why); return false; }
 		}
 
-		wchar_t base[96];
-		swprintf_s(base, L"Local\\NvrRt-%lu-%llu", GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+		static volatile LONG sSeq = 0;
+		wchar_t base[112];
+		swprintf_s(base, L"Local\\NvrRt-%lu-%llu-%ld", GetCurrentProcessId(), (unsigned long long)GetTickCount64(), InterlockedIncrement(&sSeq));
 		mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(NvrRtShared), base);
 		shared = mapping ? (NvrRtShared*)MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(NvrRtShared)) : nullptr;
 		frameEvent = CreateEventW(nullptr, FALSE, FALSE, (std::wstring(base) + NVR_RT_EVENT_FRAME_SUFFIX).c_str());
@@ -1705,8 +1740,21 @@ namespace {
 		InterlockedExchange64(&lastRecorded, 0);
 		InterlockedExchange(&watchStop, 0);
 		InterlockedExchange(&tripped, 0);
-		watchdog = CreateThread(nullptr, 64 * 1024, WatchdogMain, this, 0, nullptr);
-		if (!watchdog) { TurnOff("its watchdog thread could not be started"); return false; }
+		HANDLE watchProc = nullptr;
+		if (!DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &watchProc, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+			TurnOff("its watchdog handle could not be duplicated");
+			return false;
+		}
+		outputReady->AddRef();
+		auto* watchArgs = new WatchdogArgs{ this, watchProc, outputReady };
+		watchdog = CreateThread(nullptr, 64 * 1024, WatchdogMain, watchArgs, 0, nullptr);
+		if (!watchdog) {
+			delete watchArgs;
+			outputReady->Release();
+			CloseHandle(watchProc);
+			TurnOff("its watchdog thread could not be started");
+			return false;
+		}
 		startTick = GetTickCount64();
 		startNotes = 0;
 		state = Starting;
@@ -1729,7 +1777,8 @@ namespace {
 		// (lastRecorded includes it) and the shared images go, so its copies out would read nothing. The user keeps last frame's picture.
 		if (pendingN && pendingOverlap) overlapDropped++;	// (2026-11-16 fd-batchH) an open OverlapExchange frame: dropped the same way
 		else if (pendingN) earlyCollectedAt[kAtStop]++;	// UNOFFICIAL 2026-11-11: a drop, counted apart from the collects
-		pendingOut.clear();
+		ClearPending(pendingOut);
+		ClearPending(copiesOut);
 		pendingN = 0;
 		pendingOverlap = false;
 		overlapLast.clear();	// (fd-batchH) the next Frame exchange after a start waits (its targets were never filled by this helper)
@@ -3933,9 +3982,8 @@ bool RtCore::AddPass(int Shader, const int* Images, UINT ImageCount, UINT WriteM
 	// which went on to copy out and use an image nothing had written (all shadow, or last frame's). Refused here instead, so the effect
 	// takes the path it takes for any failed AddPass (its own passes); logged once per shader.
 	if (TheCore.shared && Shader < (int)NVR_RT_MAX_SHADERS && (TheCore.shared->shaderFailures & (1ull << Shader))) {
-		static uint32_t logged = 0;
-		if (!(logged & (1u << Shader))) {
-			logged |= 1u << Shader;
+		if (!(TheCore.shaderFailLogged & (1ull << Shader))) {
+			TheCore.shaderFailLogged |= (1ull << Shader);
 			Logger::Log("[WARNING] UNOFFICIAL Vegas Shaders DXVK: RT helper could not load the trace shader %s (Compute\\Rt\\%s.spv; the helper's log says why): its passes are not run, the effect that asked falls back.",
 				Shader < (int)TheCore.shaders.size() ? TheCore.shaders[Shader].c_str() : "?", Shader < (int)TheCore.shaders.size() ? TheCore.shaders[Shader].c_str() : "?");
 		}
@@ -3964,6 +4012,7 @@ bool RtCore::AddPass(int Shader, const int* Images, UINT ImageCount, UINT WriteM
 bool RtCore::CopyOut(int Image, IUnknown* Target) {
 	if (!TheCore.recording || Image <= 0 || Image >= (int)TheCore.images.size() || !Target) return false;
 	UINT dstW = 0, dstH = 0, cw = 0, ch = 0;
+	Target->AddRef();
 	if (RenderRect::Active() && ResourceDimensions(Target, dstW, dstH) && ResolveActiveSubRect(Image, dstW, dstH, false, cw, ch)) {
 		TheCore.copiesOut.push_back({ Image, Target, cw, ch });
 		return true;
@@ -3974,6 +4023,7 @@ bool RtCore::CopyOut(int Image, IUnknown* Target) {
 
 bool RtCore::CopyOut(int Image, IUnknown* Target, UINT Width, UINT Height) {
 	if (!TheCore.recording || Image <= 0 || Image >= (int)TheCore.images.size() || !Target || !Width || !Height) return false;
+	Target->AddRef();
 	TheCore.copiesOut.push_back({ Image, Target, (std::min)(Width, TheCore.imageSizes[Image].first), (std::min)(Height, TheCore.imageSizes[Image].second) });
 	return true;
 }
@@ -4065,7 +4115,7 @@ namespace {
 		f.opCount = f.instanceCount = f.passCount = f.arenaTexels = 0;
 		c.record = &f;
 		c.recording = true;
-		c.copiesOut.clear();
+		ClearPending(c.copiesOut);
 
 		// UNOFFICIAL 2026-11-10, measurement only (F10 profile): the exchange's three parts on the game's GPU timeline. 'in' = what the game
 		// queues before the signal (scene data, the users' copies in), 'round trip' = from the signal to the first command after the wait
@@ -4139,12 +4189,14 @@ namespace {
 		bool overlapNow = false;
 		if (c.overlapTrack && !only && !c.submitOnly && recorded) {
 			const UInt64 now = ++c.overlapExchanges;
-			auto same = [](const PendingCopy& a, const PendingCopy& b) { return a.image == b.image && a.target == b.target && a.width == b.width && a.height == b.height; };
+			auto same = [](const Core::KnownCopy& a, const PendingCopy& b) {
+				return a.image == b.image && a.targetKey == (uintptr_t)b.target && a.width == b.width && a.height == b.height;
+			};
 			overlapNow = !c.copiesOut.empty();
 			const PendingCopy* unknown = nullptr;
 			for (const PendingCopy& copy : c.copiesOut) {
 				bool known = false;
-				for (const Core::KnownCopy& k : c.overlapLast) if (same(k.copy, copy) && now - k.last <= Core::kOverlapKeep) { known = true; break; }
+				for (const Core::KnownCopy& k : c.overlapLast) if (same(k, copy) && now - k.last <= Core::kOverlapKeep) { known = true; break; }
 				if (!known && !unknown) unknown = &copy;
 				overlapNow = overlapNow && known;
 			}
@@ -4158,8 +4210,8 @@ namespace {
 			}
 			for (const PendingCopy& copy : c.copiesOut) {
 				bool found = false;
-				for (Core::KnownCopy& k : c.overlapLast) if (same(k.copy, copy)) { k.last = now; found = true; break; }
-				if (!found) c.overlapLast.push_back({ copy, now });
+				for (Core::KnownCopy& k : c.overlapLast) if (same(k, copy)) { k.last = now; found = true; break; }
+				if (!found) c.overlapLast.push_back({ copy.image, (uintptr_t)copy.target, copy.width, copy.height, now });
 			}
 			c.overlapLast.erase(std::remove_if(c.overlapLast.begin(), c.overlapLast.end(), [now](const Core::KnownCopy& k) { return now - k.last > 2 * Core::kOverlapKeep; }), c.overlapLast.end());
 			if (overlapNow) c.overlapFrames++; else c.overlapSync++;
@@ -4232,7 +4284,7 @@ namespace {
 				c.hasPendingCamera = false;
 			}
 		}
-		c.copiesOut.clear();
+		Core::ClearPending(c.copiesOut);
 		c.recording = false;
 		c.record = nullptr;
 
@@ -4378,8 +4430,10 @@ void RtCore::Frame(IDirect3DDevice9* Device) {
 	Core& c = TheCore;
 	// UNOFFICIAL 2026-11-10 (PT early kick) an open SubmitEarly is collected here at the latest, even when no user exchanges below (the
 	// path tracer switched off after its submit: its copy targets may go soon). Normally RtPathTrace::CollectBeforeShow already did.
-	if (c.pendingN) c.CollectEarly(Device, Core::kAtFrame);
+	const bool sizeMatches = c.state == Core::Idle || (TheRenderManager && TheRenderManager->width == c.width && TheRenderManager->height == c.height);
+	if (c.pendingN && sizeMatches) c.CollectEarly(Device, Core::kAtFrame);
 	if (!c.Ready()) return;
+	if (c.pendingN) c.CollectEarly(Device, Core::kAtFrame);
 	// UNOFFICIAL 2026-10-28: only the Point-0 users exchange here; with none on, a Point-1 user's Exchange gathers the scene itself.
 	// (2026-11-10 PT early kick) a user submitted early this frame does not count: alone, it needs no second round trip here
 	// (2026-11-11 Q1) nor does a rider of that submit (EarlyThisFrame names both)
@@ -4555,7 +4609,7 @@ namespace {
 			earlyOverlapMs += 1000.0 * (double)(now.QuadPart - earlySignalQpc) / (double)freq.QuadPart;	// signal -> collect: the overlap window
 			earlyCollected++;
 		}
-		if (state != Running || !share || !outputReady) { if (overlapped) hasPendingCamera = false; pendingOut.clear(); return; }	// (Stop clears it first; belt and braces)
+		if (state != Running || !share || !outputReady) { if (overlapped) hasPendingCamera = false; ClearPending(pendingOut); return; }	// (Stop clears it first; belt and braces)
 		static GpuTimer timerCollect("  RT early: collect wait");
 		static GpuTimer timerOverlap("  RT overlap: collect wait");	// (fd-batchH) the game's queue waiting for the previous frame's trace
 		GpuTimer& collectTimer = overlapped ? timerOverlap : timerCollect;
@@ -4589,7 +4643,7 @@ namespace {
 			hasLateCamera = true;
 			hasPendingCamera = false;
 		}
-		pendingOut.clear();
+		ClearPending(pendingOut);
 	}
 }
 

@@ -930,4 +930,9 @@ namespace ManyLamps {
 		StatFrames = 0; StatDraws = StatExtraDraws = StatExtras = StatOver = 0; StatTableMissing = 0;
 		memset(StatByCount, 0, sizeof(StatByCount));
 	}
+
+	inline void ReleaseResources() {
+		if (Table) { Table->Release(); Table = nullptr; }
+		TableFailed = false;
+	}
 }

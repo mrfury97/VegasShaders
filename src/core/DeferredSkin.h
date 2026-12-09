@@ -383,7 +383,10 @@ namespace DeferredSkin {
 		}
 		if (!ComputeRt0DummySurf) {
 			if (FAILED(d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &ComputeRt0DummyTex, NULL)) ||
+				!ComputeRt0DummyTex ||
 				FAILED(ComputeRt0DummyTex->GetSurfaceLevel(0, &ComputeRt0DummySurf))) {
+				if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+				if (ComputeRt0DummyTex)  { ComputeRt0DummyTex->Release();  ComputeRt0DummyTex  = nullptr; }
 				ComputeSssFailed = true;
 				return false;
 			}
@@ -551,7 +554,10 @@ namespace DeferredSkin {
 		}
 		if (!ComputeRt0DummySurf) {
 			if (FAILED(d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &ComputeRt0DummyTex, NULL)) ||
+				!ComputeRt0DummyTex ||
 				FAILED(ComputeRt0DummyTex->GetSurfaceLevel(0, &ComputeRt0DummySurf))) {
+				if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+				if (ComputeRt0DummyTex)  { ComputeRt0DummyTex->Release();  ComputeRt0DummyTex  = nullptr; }
 				ComputeFillFailed = true;
 				return false;
 			}
@@ -683,4 +689,20 @@ namespace DeferredSkin {
 	// Render.cpp's DeferredSpan, after the light passes: v2's Burley disc, or the separable blur's fill (SkinScattering.cpp, where the
 	// effect's targets live); then the span is over (DrawnThisSpan cleared, the highlight target taken off the passes).
 	void AfterPasses(IDirect3DDevice9* d);
+
+	inline void ReleaseResources() {
+		auto drop = [](IDirect3DTexture9*& tex, IDirect3DSurface9*& surf, D3DSURFACE_DESC& desc) {
+			if (surf) { surf->Release(); surf = nullptr; }
+			if (tex) { tex->Release(); tex = nullptr; }
+			desc = {};
+		};
+		drop(FrameCopyTex, FrameCopy, FrameCopyDesc);
+		drop(SpecTex, Spec, SpecDesc);
+		drop(LightTex, LightSurf, LightDesc);
+		if (ComputeRt0DummySurf) { ComputeRt0DummySurf->Release(); ComputeRt0DummySurf = nullptr; }
+		if (ComputeRt0DummyTex) { ComputeRt0DummyTex->Release(); ComputeRt0DummyTex = nullptr; }
+		DxvkCompute::Drop(ComputePrepPipeline);
+		DxvkCompute::Drop(ComputeBlurPipeline);
+		DxvkCompute::Drop(ComputeFillPipeline);
+	}
 }

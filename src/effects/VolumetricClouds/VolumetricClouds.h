@@ -120,7 +120,7 @@ public:
 	// right before above-water particles (RenderBlendedHook(0)) and avoid compositing clouds on top of smoke/particles.
 	void	RenderBuffersForWorld(IDirect3DDevice9* Device);
 	void	CompositeIntoWorldSky(IDirect3DDevice9* Device);
-	void	OnDeviceLost();
+	void	OnDeviceLost(bool shutdown = false);
 	// UNOFFICIAL 2026-10-21 cloud shadows through SunFar: the shadow map for this frame (once; RenderClouds draws it if nothing
 	// asked earlier), the strength SunFar puts on the land (0: no shadows to hand over), and whether SunFar drew them this frame
 	// (it sets this; the composite then leaves the land alone).
@@ -129,7 +129,7 @@ public:
 	// the whole upper sky (VolumetricCloudsSkyProbe.frag), drawn after this frame's clouds when Reflections asks. SkyProbeReady: drawn
 	// this frame or the one before.
 	void	RenderSkyProbe(IDirect3DDevice9* Device);
-	bool	SkyProbeReady() const { return skyProbeFrame != UINT_MAX && skyProbeBands >= 8 && frame - skyProbeFrame <= 2; }
+	bool	SkyProbeReady() const { return Enabled && skyProbeFrame != UINT_MAX && skyProbeBands >= 8 && frame - skyProbeFrame <= 2 && Textures.SkyProbeTexture != nullptr; }
 	UINT	skyProbeFrame = UINT_MAX;
 	UINT	skyProbeBands = 0;	// bands drawn since start (the probe is whole after 8; one 8-row band a frame)
 	float	ShadowStrengthForSunFar();

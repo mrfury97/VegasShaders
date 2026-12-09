@@ -50,11 +50,13 @@ void TerrainShadowMap::RegisterTextures() {
 void TerrainShadowMap::ReleaseTexture() {
 	if (Texture) {
 		TheShaderManager->ClearShaderSamplers("TESR_TerrainShadowBuffer", sizeof("TESR_TerrainShadowBuffer"));
+		ShaderProgram::ForgetAllTexture(Texture);
 		Texture->Release();
 		Texture = nullptr;
 	}
 	if (GroundTexture) {
 		TheShaderManager->ClearShaderSamplers("TESR_TerrainShadowGround", sizeof("TESR_TerrainShadowGround"));
+		ShaderProgram::ForgetAllTexture(GroundTexture);
 		GroundTexture->Release();
 		GroundTexture = nullptr;
 	}

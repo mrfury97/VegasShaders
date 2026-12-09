@@ -54,6 +54,15 @@ void ExposureEffect::RegisterConstants() {
 }
 
 // UNOFFICIAL 2026-11-15 fpnative-fix (Exposure.h): the same tests EffectRecord::Render makes before it draws.
+void ExposureEffect::OnDeviceLost()
+{
+	if (compDummySurf) { compDummySurf->Release(); compDummySurf = nullptr; }
+	if (compDummyTex) { compDummyTex->Release(); compDummyTex = nullptr; }
+	if (compPipe) { compPipe->Release(); compPipe = nullptr; }
+	compTried = false;
+	compFailed = false;
+}
+
 void ExposureEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* Target, IDirect3DSurface9* Rendered, UINT techniqueIndex, bool ClearTarget, IDirect3DSurface9* Source) {
 	if (Enabled && Effect && ShouldRender()) DrawnFrame = TheFrameRateManager->FrameNumber;
 	EffectRecord::Render(Device, Target, Rendered, techniqueIndex, ClearTarget, Source);
@@ -85,6 +94,7 @@ bool ExposureEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* Rend
 				if (!compFailed && !compDummySurf) {
 					if (FAILED(Device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &compDummyTex, NULL)) ||
 						FAILED(compDummyTex->GetSurfaceLevel(0, &compDummySurf))) {
+						if (compDummyTex) { compDummyTex->Release(); compDummyTex = nullptr; }
 						compFailed = true;
 					}
 				}

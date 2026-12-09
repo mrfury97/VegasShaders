@@ -965,7 +965,7 @@ NiNode* ShadowManager::GetRefNode(TESObjectREFR* Ref, ShadowsExteriorEffect::For
 	// The form filter runs before GetNode() and the extra-data walk below, both of which are the
 	// expensive part of this function. Called once per reference per cascade, so a reference the
 	// filter rejects should cost only the flag test and the switch.
-	if (!FormKindCastsShadows(Ref->baseForm->formType, Forms)) return nullptr;
+	if (!Ref->baseForm || !FormKindCastsShadows(Ref->baseForm->formType, Forms)) return nullptr;
 
 	// GetNode() is a plain pointer read, so it stays here. The refraction test is NOT: it calls
 	// into the engine to walk the reference's extra-data list. Callers apply IsRefracting()
@@ -1111,10 +1111,11 @@ void ShadowManager::AccumChildren(NiAVObject* Root, ShadowsExteriorEffect::Forms
 			if (Planes) {
 				if (isLand || isLOD) {
 					BSMultiBoundNode* mbNode = child->IsMultiBoundNode();
+					const bool hasMultiBound = mbNode && mbNode->spMultiBound && mbNode->spMultiBound->spShape;
 #if NVR_TEST_TOOLS
-					if (OrthoProbe::Recording && isLand && !isLOD) { if (mbNode) OP_LAND(8); if (mbNode && !mbNode->spMultiBound->spShape->WithinFrustum(*Planes)) OP_LAND(9); }	// 8 multibound, 9 outside
+					if (OrthoProbe::Recording && isLand && !isLOD) { if (mbNode) OP_LAND(8); if (hasMultiBound && !mbNode->spMultiBound->spShape->WithinFrustum(*Planes)) OP_LAND(9); }	// 8 multibound, 9 outside
 #endif
-					const bool outside = mbNode && !mbNode->spMultiBound->spShape->WithinFrustum(*Planes);
+					const bool outside = hasMultiBound && !mbNode->spMultiBound->spShape->WithinFrustum(*Planes);
 					if (outside) continue;
 				}
 				else if (!child->WithinFrustum(Planes)) {
@@ -2141,6 +2142,14 @@ namespace SunLayers {
 		layer.valid = false;
 	}
 
+	static void OnDeviceLost() {
+		for (int i = 0; i < 4; i++) Release(Layers[i]);
+		if (Depth) { Depth->Release(); Depth = nullptr; }
+		DepthSize = 0;
+		if (Composite) { Composite->Release(); Composite = nullptr; }
+		CompileFailed = false;
+	}
+
 	static bool Ensure(IDirect3DDevice9* Device, Layer& layer, UINT size) {
 		if (layer.size != size) Release(layer);
 		if (!layer.texture) {
@@ -2562,6 +2571,12 @@ void ShadowManager::RenderShadowMaps() {
 	dev->GetRenderState(D3DRS_ALPHAREF, &savedAlphaRef);
 	dev->GetRenderState(D3DRS_NORMALIZENORMALS, &savedNormalize);
 	dev->GetRenderState(D3DRS_POINTSIZE, &savedPointSize);
+	const DWORD savedRsStencilEnable = rs->GetRenderState(D3DRS_STENCILENABLE);
+	const DWORD savedRsStencilRef    = rs->GetRenderState(D3DRS_STENCILREF);
+	const DWORD savedRsStencilFunc   = rs->GetRenderState(D3DRS_STENCILFUNC);
+	const DWORD savedRsAlphaRef      = rs->GetRenderState(D3DRS_ALPHAREF);
+	const DWORD savedRsNormalize     = rs->GetRenderState(D3DRS_NORMALIZENORMALS);
+	const DWORD savedRsPointSize     = rs->GetRenderState(D3DRS_POINTSIZE);
 
 	if (1.0 - NiDX9Renderer::GetSingleton()->m_fZClear) // inverted depth
 		rs->SetRenderState(D3DRS_ZFUNC, D3DCMP_GREATEREQUAL, RenderStateArgs);
@@ -2585,13 +2600,6 @@ void ShadowManager::RenderShadowMaps() {
 
 	// Flag player geometry so we can control if it should be rendered in shadow cubemaps
 	FlagPlayerGeometry();
-
-	// Render directional shadows for Sun/Moon
-	NiNode* playerRoot = Player->GetNode();
-	D3DXVECTOR3 playerRel;
-	playerRel.x = playerRoot->m_worldTransform.pos.x - TheRenderManager->CameraPosition.x;
-	playerRel.y = playerRoot->m_worldTransform.pos.y - TheRenderManager->CameraPosition.y;
-	playerRel.z = playerRoot->m_worldTransform.pos.z - TheRenderManager->CameraPosition.z;
 
 	// Render all shadow maps
 	dev->BeginScene();
@@ -3343,7 +3351,7 @@ void ShadowManager::RenderShadowMaps() {
 			dataConst->z = 1; // plain depth, as the ortho map
 			fx->Constants.ShadowViewProj = ambientLight->GridSunViewProj(sunDir);
 			// With the colour shader: every pass draws depth + the caster's colour (its diffuse texture) into two targets.
-			const bool colour = ShadowGridColorPixel && ambientLight->gridSunColorSurface;
+			const bool colour = ShadowGridColorPixel && ambientLight->gridColorReady && ambientLight->gridSunColorSurface;
 			RenderPass* passes[] = { geometryPass, alphaPass, skinnedGeoPass, speedTreePass, terrainLODPass };
 			ShaderRecordPixel* saved[5] = {};
 			ShaderRecordPixel* savedSkinnedAlpha = nullptr;
@@ -3584,14 +3592,21 @@ void ShadowManager::RenderShadowMaps() {
 			const int spare = ShadowCubeMapsMax - 1;	// its static entries hold each pool cube while it is drawn
 			static bool spareWarned = false;
 			if (!want || exteriorCell || !PointShadowForward::UsesAllSlots(exteriorCell)) {
-				if (!want && !ShadowPool::Cubes.empty()) ShadowPool::Release();
+				if (!want && !ShadowPool::Cubes.empty()) {
+					for (const ShadowPool::Cube& c : ShadowPool::Cubes) StaticCubeSerials.erase(c.texture);
+					ShadowPool::Release();
+				}
 			}
 			else if (shadowedSlots >= spare) {
 				if (!spareWarned) { spareWarned = true; Logger::Log("[WARNING] UNOFFICIAL ShadowPool: needs [Shaders.ShadowsInteriors.Main] LightPoints below %d (it draws through the last slot): off", spare); }
 			}
 			else if (fx->CubeMapSizeCreated && fx->EnsureStaticCubeMap(spare)) {
 				ShadowPool::Frame++;
-				if (ShadowPool::MadeSize != fx->CubeMapSizeCreated) { ShadowPool::Release(); ShadowPool::MadeSize = fx->CubeMapSizeCreated; }
+				if (ShadowPool::MadeSize != fx->CubeMapSizeCreated) {
+					for (const ShadowPool::Cube& c : ShadowPool::Cubes) StaticCubeSerials.erase(c.texture);
+					ShadowPool::Release();
+					ShadowPool::MadeSize = fx->CubeMapSizeCreated;
+				}
 				// UNOFFICIAL 2026-11-11 SkipOwnFixture: the pool's still maps were keyed by lamp position and reach only; the switch, its
 				// distance and the cell's fixture list are part of the key now, so a change redraws them (with ShadowHold each is shown
 				// until its redraw). Off: the key is 0 for every map, as before.
@@ -3807,6 +3822,12 @@ void ShadowManager::RenderShadowMaps() {
 	dev->SetRenderTarget(0, savedTarget);
 	dev->SetViewport(&savedViewport);
 	rs->SetRenderState(D3DRS_ZFUNC, savedRsZFunc, RenderStateArgs);
+	rs->SetRenderState(D3DRS_STENCILENABLE, savedRsStencilEnable, RenderStateArgs);
+	rs->SetRenderState(D3DRS_STENCILREF, savedRsStencilRef, RenderStateArgs);
+	rs->SetRenderState(D3DRS_STENCILFUNC, savedRsStencilFunc, RenderStateArgs);
+	rs->SetRenderState(D3DRS_ALPHAREF, savedRsAlphaRef, RenderStateArgs);
+	rs->SetRenderState(D3DRS_NORMALIZENORMALS, savedRsNormalize, RenderStateArgs);
+	rs->SetRenderState(D3DRS_POINTSIZE, savedRsPointSize, RenderStateArgs);
 	dev->SetRenderState(D3DRS_ZFUNC, savedZFunc);
 	dev->SetRenderState(D3DRS_STENCILENABLE, savedStencilEnable);
 	dev->SetRenderState(D3DRS_STENCILREF, savedStencilRef);
@@ -3949,6 +3970,13 @@ void ShadowManager::BlurShadowAtlas(unsigned cascadeMask) {
 	state->SetRenderState(D3DRS_SCISSORTESTENABLE, oldScissorEnabled, RenderStateArgs);
 	state->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE, RenderStateArgs);
 	state->SetRenderState(D3DRS_ZWRITEENABLE, D3DZB_TRUE, RenderStateArgs);
+}
+
+void ShadowManager::OnDeviceLost() {
+	SunLayers::OnDeviceLost();
+	for (const ShadowPool::Cube& c : ShadowPool::Cubes) StaticCubeSerials.erase(c.texture);
+	ShadowPool::Release();
+	ShadowPool::Failed = false;
 }
 
 // RenderReflectionCubeAlone / RenderReflectionCubeFace -> ShadowCharacterAndRefl.cpp

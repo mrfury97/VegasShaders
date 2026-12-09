@@ -2129,6 +2129,7 @@ namespace RmaosDraw {
 		bool InBsa = false; ID3D9NvrExtSharedImage* SharedImg = nullptr; uint64_t RemoteId = 0; UInt32 AssetWidth = 0, AssetHeight = 0;
 		std::string CoatFile; IDirect3DTexture9* CoatTexture = nullptr; bool CoatMissing = false; bool CoatQueued = false; unsigned long long CoatBytes = 0;
 		bool CoatInBsa = false; ID3D9NvrExtSharedImage* CoatSharedImg = nullptr; uint64_t CoatRemoteId = 0;
+		uint32_t InFlightReads = 0;
 		float ReflRough = -1.0f; unsigned ReflGeneration = 0;	// UNOFFICIAL 2026-10-21 RoughnessOverrides (core/ReflMaterial.h), cached per map
 		unsigned long long Bytes = 0; double LastDrawMs = 0.0, LastSeenMs = 0.0; };
 	struct PendingAsset { uint64_t ReqId = 0; Map* Target = nullptr; bool IsCoat = false; std::string File; bool InBsa = false; };
@@ -2341,7 +2342,7 @@ namespace RmaosDraw {
 		if (!CapTextureLookup(ByTexture, ByTextureCap, ByTextureCleared) || ByPath.size() < 16384) return;
 		for (auto entry = ByPath.begin(); entry != ByPath.end();) {
 			const Map& map = entry->second;
-			if (!map.Texture && !map.CoatTexture && !map.Queued && !map.CoatQueued && FrameNowMs - map.LastSeenMs > 600000.0 && EditorPreviews.find(entry->first) == EditorPreviews.end()) entry = ByPath.erase(entry); else ++entry;
+			if (!map.Texture && !map.CoatTexture && !map.Queued && !map.CoatQueued && map.InFlightReads == 0 && FrameNowMs - map.LastSeenMs > 600000.0 && EditorPreviews.find(entry->first) == EditorPreviews.end()) entry = ByPath.erase(entry); else ++entry;
 		}
 	}
 
@@ -2375,6 +2376,7 @@ namespace RmaosDraw {
 		IDirect3DBaseTexture9* Bound[16] = {};
 		bool Known[16] = {};
 		Stages() {
+			if (!TheRenderManager || !TheRenderManager->device) return;
 			for (DWORD stage = 0; stage < 16; stage++) {
 				Known[stage] = SUCCEEDED(TheRenderManager->device->GetTexture(stage, &Bound[stage]));
 				if (Bound[stage]) Bound[stage]->Release();
@@ -2435,14 +2437,20 @@ namespace RmaosDraw {
 		};
 		dropTex(map.Texture, map.Bytes, map.SharedImg, map.RemoteId);
 		dropTex(map.CoatTexture, map.CoatBytes, map.CoatSharedImg, map.CoatRemoteId);
-		map.Queued = false;
-		map.CoatQueued = false;
 	}
 
 	static void ShutdownAssetBank() {
+		for (PendingAsset& p : PendingAssets) {
+			if (!p.Target) continue;
+			if (p.IsCoat) p.Target->CoatQueued = false;
+			else p.Target->Queued = false;
+			if (p.Target->InFlightReads > 0) p.Target->InFlightReads--;
+		}
 		PendingAssets.clear();
 		auto* asset = AssetBank::GetExtAsset();
-		auto clean = [&](IDirect3DTexture9* tex, ID3D9NvrExtSharedImage*& sharedImg, uint64_t& remoteId) {
+		Stages stages;
+		auto cleanHeldTex = [&](IDirect3DTexture9*& tex, unsigned long long& bytes, ID3D9NvrExtSharedImage*& sharedImg, uint64_t& remoteId) {
+			const bool wasAssetBank = (sharedImg != nullptr || remoteId != 0);
 			if (tex) GpuDrivenWorld::ForgetRawTexture(tex);
 			if (sharedImg) {
 				if (asset && tex) asset->SetTextureOverride(tex, nullptr);
@@ -2453,16 +2461,25 @@ namespace RmaosDraw {
 				AssetBank::ReleaseRemoteResource(remoteId);
 				remoteId = 0;
 			}
+			if (wasAssetBank && tex) {
+				DetachTexture(tex, stages);
+				tex->Release();
+				tex = nullptr;
+				HeldBytes -= (std::min)(HeldBytes, bytes);
+				bytes = 0;
+				if (Loaded > 0) Loaded--;
+			}
 		};
 		for (Map* map : Held) {
 			if (!map) continue;
-			clean(map->Texture, map->SharedImg, map->RemoteId);
-			clean(map->CoatTexture, map->CoatSharedImg, map->CoatRemoteId);
+			cleanHeldTex(map->Texture, map->Bytes, map->SharedImg, map->RemoteId);
+			cleanHeldTex(map->CoatTexture, map->CoatBytes, map->CoatSharedImg, map->CoatRemoteId);
 		}
+		Held.erase(std::remove_if(Held.begin(), Held.end(), [](const Map* map) { return !map || (!map->Texture && !map->CoatTexture); }), Held.end());
 		for (auto& kv : EditorPreviews) {
 			EditorBackup& bk = kv.second;
-			clean(bk.Tex, bk.SharedImg, bk.RemoteId);
-			clean(bk.CoatTexture, bk.CoatSharedImg, bk.CoatRemoteId);
+			cleanHeldTex(bk.Tex, bk.Bytes, bk.SharedImg, bk.RemoteId);
+			cleanHeldTex(bk.CoatTexture, bk.CoatBytes, bk.CoatSharedImg, bk.CoatRemoteId);
 		}
 	}
 
@@ -2485,12 +2502,14 @@ namespace RmaosDraw {
 			const uint64_t reqId = AssetBank::SubmitRequest(req);
 			if (reqId) {
 				queued = true;
+				map->InFlightReads++;
 				PendingAssets.push_back({ reqId, map, isCoat, file, inBsa });
 			}
 			return;
 		}
 		if (inBsa) return;
 		queued = true;
+		map->InFlightReads++;
 		std::lock_guard<std::mutex> hold(Lock);
 		if (!WorkerStarted) { WorkerStarted = true; std::thread(Worker).detach(); }
 		ToRead.push_back({ map, file, {}, {}, isCoat });
@@ -2647,6 +2666,7 @@ namespace RmaosDraw {
 					item.image->Release();
 					if (item.comp.resourceId) AssetBank::ReleaseRemoteResource(item.comp.resourceId);
 					dstQueued = false;
+					if (target.InFlightReads > 0) target.InFlightReads--;
 					continue;
 				}
 				IDirect3DTexture9* stub = nullptr;
@@ -2655,6 +2675,7 @@ namespace RmaosDraw {
 				const HRESULT hrOvr = (SUCCEEDED(hrStub) && stub && asset) ? asset->SetTextureOverride(stub, item.image) : E_FAIL;
 				if (SUCCEEDED(hrStub) && SUCCEEDED(hrOvr)) {
 					dstQueued = false;
+					if (target.InFlightReads > 0) target.InFlightReads--;
 					const bool alreadyHeld = p.IsCoat ? (target.Texture != nullptr) : (target.CoatTexture != nullptr);
 					dstTex = stub;
 					dstShared = item.image;
@@ -2685,6 +2706,7 @@ namespace RmaosDraw {
 						Wake.notify_one();
 					} else {
 						dstQueued = false;
+						if (target.InFlightReads > 0) target.InFlightReads--;
 						dstMissing = true;
 					}
 				}
@@ -2695,6 +2717,7 @@ namespace RmaosDraw {
 				Wake.notify_one();
 			} else {
 				dstQueued = false;
+				if (target.InFlightReads > 0) target.InFlightReads--;
 				dstMissing = true;
 				Logger::Log("[Rmaos] AssetBank could not load %s (status=%d: %s)", p.File.c_str(), item.comp.status, item.comp.detail);
 			}
@@ -2716,6 +2739,7 @@ namespace RmaosDraw {
 			// texture is counted: its bytes, in Held, and as drawn now, so it has KeepSeconds to be seen before it can be released.
 			// (A map that already has a texture cannot come here, one read at a time; if it ever did, the new one is not kept.)
 			Map& target = *job.Target;
+			if (target.InFlightReads > 0) target.InFlightReads--;
 			if (IsPreviewMap(&target)) {
 				if (texture) texture->Release();
 				if (job.IsCoat) target.CoatQueued = false;
@@ -3059,12 +3083,10 @@ namespace RmaosDraw {
 		map->RemoteId = 0;
 		map->Missing = false;
 		map->InBsa = false;
-		map->Queued = false;
 		map->CoatTexture = nullptr;
 		map->CoatSharedImg = nullptr;
 		map->CoatRemoteId = 0;
 		map->CoatMissing = true;
-		map->CoatQueued = false;
 		map->ArrivedMs = -1.0e9;
 		map->LastSeenMs = FrameNowMs;
 		map->LastDrawMs = BudgetClockMs;
@@ -3180,7 +3202,6 @@ namespace RmaosDraw {
 		map->File = fullFilePath;
 		map->Missing = false;
 		map->InBsa = false;
-		map->Queued = false;
 		map->Texture = fresh;
 		map->Bytes = BytesOf(fresh);
 		map->ArrivedMs = -1.0e9;
@@ -4782,7 +4803,25 @@ namespace GameEyes {
 }
 
 // (ShaderManager::ReloadShaders, the warm slot's reloadshaders) the eye records are made again from the .hlsl on their next use
-void GameEyesForgetRecords() { GameEyes::EyeRecords.clear(); GameEyes::EyeDeferredRecords.clear(); }
+void GameEyesForgetRecords() {
+	for (auto& kv : GameEyes::EyeRecords) delete kv.second;
+	for (auto& kv : GameEyes::EyeDeferredRecords) delete kv.second;
+	GameEyes::EyeRecords.clear();
+	GameEyes::EyeDeferredRecords.clear();
+}
+void GameEyesForgetShader(NiD3DPixelShaderEx* pixel) {
+	if (!pixel) return;
+	if (auto it = GameEyes::EyeRecords.find(pixel); it != GameEyes::EyeRecords.end()) {
+		delete it->second;
+		GameEyes::EyeRecords.erase(it);
+	}
+	if (auto it = GameEyes::EyeDeferredRecords.find(pixel); it != GameEyes::EyeDeferredRecords.end()) {
+		delete it->second;
+		GameEyes::EyeDeferredRecords.erase(it);
+	}
+	if (GameEyes::EyePS == pixel) { GameEyes::EyePS = nullptr; GameEyes::Eye = false; }
+	if (GameEyes::PS == pixel) { GameEyes::PS = nullptr; GameEyes::Active = false; }
+}
 
 // UNOFFICIAL 2026-11-12 HairAndEyes (core/FlashlightDeferred.h BeamBegin), for the log's counts only: a hair shader bound in the world's
 // pass while the flashlight's beam is in it: in the main list (before the light pass: its draws mark their pixels) or after it (the
@@ -7685,22 +7724,22 @@ void __cdecl ProcessImageSpaceShadersHook(NiDX9Renderer* Renderer, BSRenderedTex
 	const auto& mainSettings = TheSettingManager->SettingsMain.Main;
 
 	PrepareSceneCameras();
+	IDirect3DTexture9* srcTex = SourceTarget ? SourceTarget->GetD3DTexture(0) : nullptr;
 #if NVR_TEST_TOOLS
 	EffectSelfTest::BeginFrame();	// UNOFFICIAL, diagnostic: NeonSpillSelfTest (sets its configuration after the settings are read)
 	SettingShots::BeginFrame();		// UNOFFICIAL, test only: the auto-test's A/B shots (SettingShots.h)
 	ParityTest::BeginFrame();		// UNOFFICIAL 2026-11-14, test only: the parity self-test (ParityTest.h; after the shots, which may start it)
-	if (ParityTest::CaptureNow && SourceTarget) {	// its 'world' point: the scene target before any effect (as the 'world' shots below)
+	if (ParityTest::CaptureNow && srcTex) {	// its 'world' point: the scene target before any effect (as the 'world' shots below)
 		IDirect3DSurface9* scene = nullptr;
-		if (SUCCEEDED(SourceTarget->GetD3DTexture(0)->GetSurfaceLevel(0, &scene)) && scene) { ParityTest::Capture(ParityTest::World, scene); scene->Release(); }
+		if (SUCCEEDED(srcTex->GetSurfaceLevel(0, &scene)) && scene) { ParityTest::Capture(ParityTest::World, scene); scene->Release(); }
 	}
-	if (SettingShots::WorldCapture && SourceTarget) {	// UNOFFICIAL, test only: 'world' shots, the game's scene buffer before NVR's effects
+	if (SettingShots::WorldCapture && srcTex) {	// UNOFFICIAL, test only: 'world' shots, the game's scene buffer before NVR's effects
 		IDirect3DSurface9* scene = nullptr;
-		if (SUCCEEDED(SourceTarget->GetD3DTexture(0)->GetSurfaceLevel(0, &scene)) && scene) { SettingShots::CaptureWorld(device, scene); scene->Release(); }
+		if (SUCCEEDED(srcTex->GetSurfaceLevel(0, &scene)) && scene) { SettingShots::CaptureWorld(device, scene); scene->Release(); }
 	}
 #endif
 
-	if (SourceTarget && mainSettings.RenderPreTonemapping) {
-		SourceTarget->GetD3DTexture(0)->GetSurfaceLevel(0, &gameSurface);	// the game's render target, as a surface
+	if (srcTex && mainSettings.RenderPreTonemapping && SUCCEEDED(srcTex->GetSurfaceLevel(0, &gameSurface)) && gameSurface) {	// the game's render target, as a surface
 
 		// Disable render state settings that create artefacts
 		// Render states that create artefacts, set in this order (POINTSIZE last: it is the flicker fix)
@@ -7729,9 +7768,9 @@ void __cdecl ProcessImageSpaceShadersHook(NiDX9Renderer* Renderer, BSRenderedTex
 		}
 	}
 #if NVR_TEST_TOOLS
-	if (SettingShots::WorldCapture && SourceTarget) {	// UNOFFICIAL 2026-11-02, test only: the scene buffer as the game's image space gets it
+	if (SettingShots::WorldCapture && srcTex) {	// UNOFFICIAL 2026-11-02, test only: the scene buffer as the game's image space gets it
 		IDirect3DSurface9* scene = nullptr;
-		if (SUCCEEDED(SourceTarget->GetD3DTexture(0)->GetSurfaceLevel(0, &scene)) && scene) { SettingShots::CapturePreImageSpace(TheRenderManager->device, scene); scene->Release(); }
+		if (SUCCEEDED(srcTex->GetSurfaceLevel(0, &scene)) && scene) { SettingShots::CapturePreImageSpace(TheRenderManager->device, scene); scene->Release(); }
 	}
 #endif
 
