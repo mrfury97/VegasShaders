@@ -146,7 +146,7 @@ const uint kFlagVmCoat           = 1u << 29u;   // VmCoat: per-pixel viewmodel c
 #ifdef DS_FAST_PATH
 const uint kDsFastAlwaysOn = kFlagGBufferV2 | kFlagLinearLighting | kFlagDepthIsLinear |
     kFlagForwardShadows | kFlagIsExterior | kFlagPbrV2;
-const uint kDsFastAlwaysOff = kFlagContactHardening | kFlagRtSunLookup |
+const uint kDsFastAlwaysOff = kFlagRtSunLookup |
     kFlagRtSunFirst | kFlagViewModel | kFlagWetFilm | kFlagVmCoat |
     kFlagSmithCorrelated | kFlagSmithCorrTest | kFlagDiffuseKeep;
 bool HasFlag(uint bit) {
@@ -790,7 +790,7 @@ float SampleShadowAtlasPCSS(bool oldAtlas, vec3 position, mat4 lightTransform, v
     lightSpace.xyz /= lightSpace.w;
     vec2 uv = vec2(lightSpace.x * 0.5 + 0.5, lightSpace.y * -0.5 + 0.5) * 0.5 + quad;
     float depth = lightSpace.z - bias;
-    if (!HasFlag(kFlagContactHardening)) {
+    if (!HasFlag(kFlagContactHardening) || !contact) {
         return ShadowPCF3x3(oldAtlas, uv, depth - ShadowSlack(1.5, slopeBias, slackCap, useCap), quad, slopeBias, slackCap, useCap);
     }
     float worldPerDepth = 1.0 / length(vec3(lightTransform[0][2], lightTransform[1][2], lightTransform[2][2]));
@@ -1178,6 +1178,13 @@ void main() {
     if (localPx.x >= cb.viewport.z || localPx.y >= cb.viewport.w) return;
     const ivec2 px = cb.viewport.xy + localPx;
 
+    float rawDepth = 0.0;
+    const bool vmEarlyDepth = HasFlag(kFlagViewModel);
+    if (vmEarlyDepth) {
+        rawDepth = texelFetch(t_depth, px, 0).x;
+        if (HasFlag(kFlagReversedZ) ? (rawDepth <= 1.0e-5) : (rawDepth >= 1.0 - 1.0e-5)) return;
+    }
+
     const vec4 albedo = texelFetch(t_albedo, px, 0);
     if (albedo.a <= 0.5) return;
     if (HasFlag(kFlagGBufferV2) && !HasFlag(kFlagFoliageEnabled) && albedo.a <= 1.0001) return;
@@ -1203,10 +1210,7 @@ void main() {
 
     const vec3 ray = DDRay(vec2(px));
     const float storedZ = normals.b * inversesqrt(dot(ray, ray));
-    const float rawDepth = texelFetch(t_depth, px, 0).x;
-    if (HasFlag(kFlagViewModel)) {
-        if (HasFlag(kFlagReversedZ) ? (rawDepth <= 1.0e-5) : (rawDepth >= 1.0 - 1.0e-5)) return;
-    }
+    if (!vmEarlyDepth) rawDepth = texelFetch(t_depth, px, 0).x;
 
     float viewZ = storedZ;
     if (cb.dsCtrl.y > 0.5) {

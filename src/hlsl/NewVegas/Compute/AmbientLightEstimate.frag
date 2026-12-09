@@ -155,15 +155,21 @@ vec4 Estimate(vec2 uv) {
                     if (fresh != 0u) {
                         // Its surface sends light this way only if it faces this pixel (its normal against the direction to it).
                         float facing = saturate(-dot(OctDecode(Unpack2(texel.y)), dir) * 8.0);
-                        vec3 l = pointLod(t_light, sampleUV).rgb;
-                        sliceLight += (float(bitCount(fresh)) * facing) * (l * l);
+                        if (facing > 0.0) {
+                            vec3 l = pointLod(t_light, sampleUV).rgb;
+                            sliceLight += (float(bitCount(fresh)) * facing) * (l * l);
+                        }
                     }
                     covered |= bits;
                 }
 #endif
             }
         }
+#ifdef NVR_GI
+        float sinN = sinNGI;
+#else
         float sinN = sin(n);
+#endif
         visibility += projectedLength * SliceArc(horizonCos0, horizonCos1, n, cosNormal, sinN);
         float full = projectedLength * SliceArc(lowCos0, lowCos1, n, cosNormal, sinN);
         weightSum += full;

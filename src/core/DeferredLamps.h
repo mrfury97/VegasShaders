@@ -800,8 +800,9 @@ namespace DeferredLamps {
 		memcpy(cb.psFocus, PointShadowForward::Magnified, 16);
 		memcpy(cb.psSoft, PointShadowForward::Soft, 16);
 
+		const bool rtLampLive = RtLampShadows::CompiledIn && RtLampShadows::Mode > 0.0f;
 		IDirect3DBaseTexture9* rtTex = ManyLamps::Table;
-		if (RtLampShadows::CompiledIn) {
+		if (rtLampLive) {
 			memcpy(cb.rtReproject, RtLampShadows::Reproject, sizeof(cb.rtReproject));
 			memcpy(cb.rtParams, RtLampShadows::RtConstant, 16);
 			cb.rtParams[0] = RtLampShadows::Mode;
@@ -818,7 +819,7 @@ namespace DeferredLamps {
 		if (SkinCompiledIn()) flags |= 1u << 2u;
 		if (SkinCompiledIn() && SkinSpecSurface) flags |= 1u << 3u;
 		if (landLive) flags |= 1u << 4u;
-		if (RtLampShadows::CompiledIn) flags |= 1u << 5u;
+		if (rtLampLive) flags |= 1u << 5u;
 		if (depthIsLinear) flags |= 1u << 6u;
 		if ((1.0 - NiDX9Renderer::GetSingleton()->m_fZClear) != 0.0) flags |= 1u << 7u;
 		const bool lampShaped = LampFalloffOverride ? (LampFalloffOverride[0] == '2') :
@@ -949,12 +950,11 @@ namespace DeferredLamps {
 			{ 2, NVR_EXT_BIND_SAMPLER,        mipSampler ? mipSampler : DxvkCompute::LinearClamp(), 0, 0, 0, FALSE },
 		};
 		const bool useFast = ComputeFastPipeline != nullptr &&
-			!RtLampShadows::CompiledIn && DebugView == 0 && !Vm.on && !vmCoatLive &&
+			!rtLampLive && DebugView == 0 && !Vm.on && !vmCoatLive &&
 			(flags & (1u << 21u)) == 0u &&
 			CapturedNormals::V2CompiledIn() &&
 			PointShadowForward::Quality <= 1.5f &&
-			PointShadowForward::Soft[0] <= 0.0f && PointShadowForward::Soft[3] <= 0.0f &&
-			cb.spare[0] <= 0.001f && cb.spare[1] <= 0.001f;
+			(pbrV2On || (cb.spare[0] <= 0.001f && cb.spare[1] <= 0.001f));
 		if (!skipComputeDispatch) {
 			static bool loggedFast = false, loggedSlow = false;
 			if (useFast && !loggedFast) {
@@ -963,8 +963,8 @@ namespace DeferredLamps {
 					(int)intDir.active, SkinSpecSurface ? 1 : 0, (int)tileAligned, (int)vmCoatLive, (int)linear, (int)fogExact, tileMaxX - tileMinX, tileMaxY - tileMinY);
 			} else if (!useFast && ComputeFastPipeline != nullptr && !loggedSlow) {
 				loggedSlow = true;
-				Logger::Log("UNOFFICIAL DeferredLamps: fast compute pipeline SKIPPED (rt=%d dbg=%d vm=%d sss=%d v2=%d vmCoat=%d lin=%d fog=%d q=%.1f soft=%.2f/%.2f cc=%.2f/%.2f)",
-					(int)RtLampShadows::CompiledIn, DebugView, (int)Vm.on, (flags & (1u << 21u)) != 0u ? 1 : 0, (int)CapturedNormals::V2CompiledIn(), (int)vmCoatLive, (int)linear, (int)fogExact,
+				Logger::Log("UNOFFICIAL DeferredLamps: fast compute pipeline SKIPPED (rt=%d dbg=%d vm=%d sss=%d v2=%d vmCoat=%d lin=%d fog=%d q=%.1f soft=%.4f/%.4f cc=%.2f/%.2f)",
+					(int)rtLampLive, DebugView, (int)Vm.on, (flags & (1u << 21u)) != 0u ? 1 : 0, (int)CapturedNormals::V2CompiledIn(), (int)vmCoatLive, (int)linear, (int)fogExact,
 					PointShadowForward::Quality, PointShadowForward::Soft[0], PointShadowForward::Soft[3], cb.spare[0], cb.spare[1]);
 			}
 		}
@@ -1094,10 +1094,10 @@ namespace DeferredLamps {
 			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "KeepDarkening") != 0 &&
 			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "DarkeningBlur") == 0 &&
 			ComputePossible();
-		if (!intDir.active && !intFullScreenApply && !Vm.on && DebugView == 0 && !keepDarkWanted &&
+		if (!intDir.active && !intFullScreenApply && DebugView == 0 && !keepDarkWanted &&
 			ManyLamps::TableFrame == ManyLamps::FrameId && ManyLamps::ListsFrame == ManyLamps::FrameId &&
 			(ManyLamps::ActiveLamps.empty() || ManyLamps::LastFroxelEntries == 0)) {
-			if (Shadows) ShadowedThisFrame = true;
+			if (!Vm.on && Shadows) ShadowedThisFrame = true;
 			StatZeroLamps++;
 			return;
 		}

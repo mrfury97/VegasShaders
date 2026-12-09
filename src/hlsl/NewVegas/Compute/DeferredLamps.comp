@@ -870,7 +870,6 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
         if (HasFlag(kFlagPsMag)) {
             s = max(s, clamp(len * inversesqrt(max(dot(worldPos, worldPos), 1.0e-8)) * cb.psFocus.x + cb.psFocus.y, 0.0, 1.0) * cb.psFocus.z * major);
         }
-#ifndef DL_FAST_PATH
         if ((cb.psSoft.x + cb.psSoft.w > 0.0) && loopIdx < 2 && att > 0.35) {
             float wide = max(cb.psSoft.w * major, s);
             vec4 search = vec4(
@@ -886,7 +885,6 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
             float sz = fade < 0.0 ? cb.psDebug.z : cb.psSoft.z;
             s = clamp(t * (sz * light.w * major + cb.psSoft.x * s * d), cb.psSoft.y * s, wide);
         }
-#endif
 
         vec4 blocked;
         if (cb.psFocus.w > 0.0) {
@@ -1009,6 +1007,16 @@ void main() {
     const ivec2 localPx = ivec2(gl_GlobalInvocationID.xy) + ivec2(cb.dlShadow.xy + 0.5);
     if (localPx.x >= cb.viewport.z || localPx.y >= cb.viewport.w) return;
     const ivec2 px = cb.viewport.xy + localPx;
+
+    // Fetch depth early for ViewModel empty-sky pixels before touching G-buffer textures
+#ifndef DL_FAST_PATH
+    float rawDepth = 0.0;
+    const bool vmEarlyDepth = HasFlag(kFlagViewModel);
+    if (vmEarlyDepth) {
+        rawDepth = texelFetch(t_depth, px, 0).x;
+        if (HasFlag(kFlagReversedZ) ? (rawDepth <= 1.0e-5) : (rawDepth >= 1.0 - 1.0e-5)) return;
+    }
+#endif
 
     // Fetch G-buffer ONCE per pixel (replaces per-lamp re-fetches in D3D9 ps_3_0).
     const vec4 albedo4 = texelFetch(t_albedo, px, 0);
@@ -1139,11 +1147,10 @@ void main() {
     const float storedViewZ = norm4.b * invViewLen;
     const float pulledViewZ = max(storedViewZ * (1.0 - cb.dlDepth.z) - cb.dlDepth.w, 1.0);
     const float gbufProjZ = clamp(cb.dlDepth.x + cb.dlDepth.y / pulledViewZ, 0.0, 1.0);
+#ifdef DL_FAST_PATH
     const float rawDepth = texelFetch(t_depth, px, 0).x;
-#ifndef DL_FAST_PATH
-    if (HasFlag(kFlagViewModel)) {
-        if (HasFlag(kFlagReversedZ) ? (rawDepth <= 1.0e-5) : (rawDepth >= 1.0 - 1.0e-5)) return;
-    }
+#else
+    if (!vmEarlyDepth) rawDepth = texelFetch(t_depth, px, 0).x;
 #endif
     if (HasFlag(kFlagDepthIsLinear)) {
         const float sceneProjZ = rawDepth > 1.0e-4 ? clamp(cb.dlDepth.x + cb.dlDepth.y / rawDepth, 0.0, 1.0) : (HasFlag(kFlagReversedZ) ? 0.0 : 1.0);
@@ -1321,7 +1328,9 @@ void main() {
             }
         } else {
 #ifdef DL_FAST_PATH
-            v2px = PbrV2Setup(gradedAlbedo, metal, v2Rough, v2F0, N, V, 0.0, 0.0);
+            const float dlCoat = hasSpecBit ? clamp(cb.spare.x, 0.0, 1.0) : 0.0;
+            const float dlPearl = hasSpecBit ? clamp(cb.spare.y, 0.0, 1.0) : 0.0;
+            v2px = PbrV2Setup(gradedAlbedo, metal, v2Rough, v2F0, N, V, dlCoat, dlPearl);
 #else
             const float dlCoat = max(hasSpecBit ? clamp(cb.spare.x, 0.0, 1.0) : 0.0, hasVmCoat ? vmCoat.r : 0.0);
             const float dlPearl = max(hasSpecBit ? clamp(cb.spare.y, 0.0, 1.0) : 0.0, hasVmCoat ? vmCoat.b : 0.0);
@@ -1340,6 +1349,10 @@ void main() {
         (objModel > 10.5 && objModel < 14.5));
 #endif
 
+    const bool hasLampSss = wantLamps && count > 0 && HasFlag(kFlagLampSSS);
+    const vec4 lampSssSample = hasLampSss ? texelFetch(t_lampSss, localPx, 0) : vec4(1.0);
+    const float lampSssFadeT = hasLampSss ? clamp((norm4.b - cb.lampSssFade.x) * cb.lampSssFade.y, 0.0, 1.0) : 1.0;
+
     vec4 cachedLv = vec4(0.0);
     if (wantLamps) for (int k = 0; k < count; k++) {
         const int e = k + 1;
@@ -1355,8 +1368,9 @@ void main() {
         const float att = vanillaAtt(lampCam - shadowPos, lp.w);
         if (!(att > 0.002)) continue;
 
-        const vec3 L = toLamp * inversesqrt(toLampLen2);
-        const float toLampLen = sqrt(toLampLen2);
+        const float invLampLen = inversesqrt(toLampLen2);
+        const vec3 L = toLamp * invLampLen;
+        const float toLampLen = toLampLen2 * invLampLen;
         const float bulbRadius = min(bulbSize, 0.1 * lp.w);
         const float geomHorizon = smoothstep(-0.15, 0.05, dot(smoothFacingN, L));
         if (!dbg1 && !isDeferredSkin && !isDeferredGrass) {
@@ -1377,8 +1391,8 @@ void main() {
                 abs(cb.lampSssSlots.z - lf) < 0.5 ? 1.0 : 0.0,
                 abs(cb.lampSssSlots.w - lf) < 0.5 ? 1.0 : 0.0);
             if (dot(pick, vec4(1.0)) > 0.0) {
-                const float contact = dot(texelFetch(t_lampSss, localPx, 0), pick);
-                sh *= mix(contact, 1.0, clamp((norm4.b - cb.lampSssFade.x) * cb.lampSssFade.y, 0.0, 1.0));
+                const float contact = dot(lampSssSample, pick);
+                sh *= mix(contact, 1.0, lampSssFadeT);
             }
         }
         if (!(sh > 0.0)) continue;

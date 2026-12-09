@@ -966,7 +966,6 @@ namespace DeferredSun {
 			(1u << 21u) | // kFlagIsExterior
 			(1u << 25u);  // kFlagPbrV2
 		constexpr UINT kFastMustOff =
-			(1u << 10u) | // kFlagContactHardening
 			(1u << 12u) | // kFlagRtSunLookup
 			(1u << 13u) | // kFlagRtSunFirst
 			(1u << 24u) | // kFlagViewModel

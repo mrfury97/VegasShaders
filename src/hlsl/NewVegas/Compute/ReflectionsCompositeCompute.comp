@@ -236,16 +236,17 @@ void main() {
     const float amount = Reflectivity(ruv, depth, N, roughness);
     if (SurfaceWater || amount <= 0.0) return;
 
-    const vec4 color = imageLoad(i_scene, px);
     const bool pixelWeapon = WeaponAt(ruv);
+    vec4 color = vec4(0.0);
+    bool colorLoaded = false;
 
     float normalVar = 0.0;
+    vec3 centerNs = SmoothViewNormal(ruv);
     if (pixelWeapon) {
         const vec2 dxUv = vec2(cb.reciprocalResolution.x, 0.0);
         const vec2 dyUv = vec2(0.0, cb.reciprocalResolution.y);
-        const vec3 Ns = SmoothViewNormal(ruv);
-        const vec3 dNdx = SmoothViewNormal(ruv + dxUv) - Ns;
-        const vec3 dNdy = SmoothViewNormal(ruv + dyUv) - Ns;
+        const vec3 dNdx = SmoothViewNormal(ruv + dxUv) - centerNs;
+        const vec3 dNdy = SmoothViewNormal(ruv + dyUv) - centerNs;
         const float dZ = abs(readDepthLod(ruv + dxUv) - depth) + abs(readDepthLod(ruv + dyUv) - depth);
         normalVar = min(dot(dNdx, dNdx) + dot(dNdy, dNdy), 0.25) * step(dZ, depth * 0.05 + 2.0);
     }
@@ -309,7 +310,6 @@ void main() {
         vec2 base = floor(position);
         vec2 fraction = position - base;
         float tolerance = depth * 0.03 + 4.0;
-        vec3 centerNs = SmoothViewNormal(ruv);
         float weights = 1.0e-5;
         vec2 rectMaxTap = max(cb.renderScale.xy - 0.5 * LowTexel, 0.5 * LowTexel);
         for (int y = 0; y < 2; y++) {
@@ -320,7 +320,10 @@ void main() {
                 float weight = (x != 0 ? fraction.x : 1.0 - fraction.x) * (y != 0 ? fraction.y : 1.0 - fraction.y);
                 float zDiff = abs(tapDepth - depth);
                 weight *= exp(-zDiff / tolerance);
-                weight *= max(pow(max(dot(centerNs, SmoothViewNormal(tapPixelUV)), 0.0), 12.0), 1.0e-3);
+                float nd = max(dot(centerNs, SmoothViewNormal(tapPixelUV)), 0.0);
+                float nd2 = nd * nd;
+                float nd4 = nd2 * nd2;
+                weight *= max(nd4 * nd4 * nd4, 1.0e-3);
                 if (zDiff > tolerance * 4.0) weight *= 1.0e-4;
                 if (WeaponAt(tapPixelUV) != pixelWeapon) weight *= 1.0e-4;
                 vec4 tap = textureLod(sampler2D(t_buffer, POINT_S), at, 0.0);
@@ -358,6 +361,7 @@ void main() {
                 float brightMetal = max(smoothstep(0.22, 0.72, pMax), smoothstep(0.20, 0.50, sat) * smoothstep(0.12, 0.38, pMax));
                 weaponTint = hue * (pMax * mix(0.18, 0.90, brightMetal));
             } else {
+                color = imageLoad(i_scene, px); colorLoaded = true;
                 vec3 litColour = linearize(color.rgb);
                 float top = max(litColour.r, max(litColour.g, litColour.b));
                 float bot = min(litColour.r, min(litColour.g, litColour.b));
@@ -373,6 +377,7 @@ void main() {
             vec3 baseRgb = albedoKnown ? albedoSample.rgb : textureLod(sampler2D(t_gbAlbedo, POINT_S), ruv, 0.0).rgb;
             metalF0 = mix(ReflMetalF0(max(baseRgb, vec3(0.02)), effRough), vec3(1.0), SurfaceMirror);
         } else {
+            color = imageLoad(i_scene, px); colorLoaded = true;
             vec3 litColour = linearize(color.rgb);
             vec3 tint = saturate(litColour / max(max(litColour.r, max(litColour.g, litColour.b)), 1.0e-4));
             metalF0 = ReflMetalF0(tint, effRough);
@@ -402,9 +407,8 @@ void main() {
     }
 
     if (!pixelWeapon && cb.film.z > 0.5) {
-        vec3 smoothN = SmoothViewNormal(ruv);
         vec3 Rview = reflect(V, N);
-        float horizon = saturate(1.0 + 1.2 * dot(Rview, smoothN));
+        float horizon = saturate(1.0 + 1.2 * dot(Rview, centerNs));
         horizon *= horizon;
         share *= mix(horizon, 1.0, max(SurfaceMirror, SurfaceStanding));
     }
@@ -415,10 +419,12 @@ void main() {
     }
     vec3 reflected = Untame(reflection.rgb / max(reflection.a, 1.0e-4));
     if (any(isnan(reflected)) || any(isinf(reflected)) || isnan(reflection.a)) return;
+    if (max(share.r, max(share.g, share.b)) <= 0.0 && !(hasCoat && (pc.pass & 4u) != 0u && vmCoat.g > 0.002 && CubeOn > 0.0)) return;
+    if (!colorLoaded) { color = imageLoad(i_scene, px); colorLoaded = true; }
 
     vec3 reflectedOut = reflected;
     if (hasCoat && vmCoat.r > 0.001 && CubeOn > 0.0) {
-        vec4 coatEnv = EnvAlong(ViewToWorldDir(reflect(V, SmoothViewNormal(ruv))), 0.015);
+        vec4 coatEnv = EnvAlong(ViewToWorldDir(reflect(V, centerNs)), 0.015);
         if (coatEnv.a > 0.001) {
             float coatFrac = clamp(dot(vmCoatShare, vec3(0.3333)) / max(dot(share, vec3(0.3333)), 1.0e-4), 0.0, 1.0);
             reflectedOut = mix(reflected, coatEnv.rgb / max(coatEnv.a, 1.0e-4), coatFrac * coatEnv.a);
