@@ -228,14 +228,20 @@ vec4 GridLevel(texture2D accumTex, texture2D accumColorTex, vec3 cameraRelative,
 }
 
 vec3 GridBounce(texture2D accumTex, texture2D accumColorTex, vec3 cameraRelative, vec3 normal) {
-    vec4 c, cFine;
-    float fade, fadeFine;
-    vec4 sh = GridLevel(accumTex, accumColorTex, cameraRelative, normal, cb.gridOrigin, 0.0, 2.0, c, fade);
+    vec4 sh = vec4(0.0), c = vec4(0.0);
+    float fade = 0.0;
     if (cb.gridOrigin1.w > 0.0) {
-        vec4 shFine = GridLevel(accumTex, accumColorTex, cameraRelative, normal, cb.gridOrigin1, 1.0, 4.0, cFine, fadeFine);
-        sh = mix(sh, shFine, fadeFine);
-        c = mix(c, cFine, fadeFine);
-        fade = max(fade, fadeFine);
+        sh = GridLevel(accumTex, accumColorTex, cameraRelative, normal, cb.gridOrigin1, 1.0, 4.0, c, fade);
+        if (fade < 0.999) {
+            vec4 cCoarse;
+            float fadeCoarse;
+            vec4 shCoarse = GridLevel(accumTex, accumColorTex, cameraRelative, normal, cb.gridOrigin, 0.0, 2.0, cCoarse, fadeCoarse);
+            sh = mix(shCoarse, sh, fade);
+            c = mix(cCoarse, c, fade);
+            fade = max(fadeCoarse, fade);
+        }
+    } else {
+        sh = GridLevel(accumTex, accumColorTex, cameraRelative, normal, cb.gridOrigin, 0.0, 2.0, c, fade);
     }
     if (fade <= 0.0) return vec3(0.0);
     vec3 colour = vec3(1.0);

@@ -264,28 +264,61 @@ bool AmbientLightEffect::WantsGridSunMap(const D3DXVECTOR3& sunDir) {
 	EnsureGridBuffers();
 	if (!gridSunSurface || !gridSunDepth || !gridWaveSurface[0] || !gridWaveSurface[1] || !gridAccumSurface[0] || !gridAccumSurface[1] || !gridGeometrySurface) return false;
 	gridSunActive = true;
-	return GridMoveOrDue();
+	return GridMoveOrDue(true, &sunDir);
 }
 
-// The grid's corner for the camera now (whole cells), and whether to update it: every 4th frame, at once when it has to move.
-bool AmbientLightEffect::GridMoveOrDue() {
+// The grid's corner for the camera now (with ±0.35-cell hysteresis to avoid cell-edge ping-pong), and event-driven rebuild due check.
+bool AmbientLightEffect::GridMoveOrDue(bool isSun, const D3DXVECTOR3* sunDir) {
 	const NiPoint3 camera = WorldSceneGraph->camera->m_worldTransform.pos;
+	const double cam[3] = { camera.x, camera.y, camera.z };
+	const double halfCells[3] = { 16.0, 16.0, 8.0 };
 	const double cell = gridCell;
-	gridPendingOrigin[0] = floor(camera.x / cell) * cell - 16.0 * cell;
-	gridPendingOrigin[1] = floor(camera.y / cell) * cell - 16.0 * cell;
-	gridPendingOrigin[2] = floor(camera.z / cell) * cell - 8.0 * cell;
-	// UNOFFICIAL 2026-10-22 (lightgrid2): the fine level's corner, in its own whole cells (it follows the camera at every update;
-	// only the coarse grid's move forces one).
 	const double fineCell = cell / 4.0;
-	gridPendingOrigin1[0] = floor(camera.x / fineCell) * fineCell - 16.0 * fineCell;
-	gridPendingOrigin1[1] = floor(camera.y / fineCell) * fineCell - 16.0 * fineCell;
-	gridPendingOrigin1[2] = floor(camera.z / fineCell) * fineCell - 8.0 * fineCell;
-	const bool moved = !gridValid || gridPendingOrigin[0] != gridOrigin[0] || gridPendingOrigin[1] != gridOrigin[1] || gridPendingOrigin[2] != gridOrigin[2];
-	if (moved) {	// UNOFFICIAL 2026-11-01 (SessionLog / frame journal)
+	const bool fresh = !gridValid || TheShaderManager->GameState.isCellChanged || TheShaderManager->GameState.isCameraCut || (gridLastWasSun != isSun);
+
+	bool coarseMoved = fresh;
+	bool fineMoved = fresh || !gridFineValid;
+	for (int i = 0; i < 3; i++) {
+		if (fresh) {
+			gridPendingOrigin[i] = floor(cam[i] / cell + 0.5) * cell - halfCells[i] * cell;
+		} else {
+			const double curCenter = gridOrigin[i] + halfCells[i] * cell;
+			if (fabs(cam[i] - curCenter) >= 0.85 * cell) {
+				gridPendingOrigin[i] = floor(cam[i] / cell + 0.5) * cell - halfCells[i] * cell;
+				if (gridPendingOrigin[i] != gridOrigin[i]) coarseMoved = true;
+			} else {
+				gridPendingOrigin[i] = gridOrigin[i];
+			}
+		}
+		if (fresh || !gridFineValid) {
+			gridPendingOrigin1[i] = floor(cam[i] / fineCell + 0.5) * fineCell - halfCells[i] * fineCell;
+		} else {
+			const double curFineCenter = gridOrigin1[i] + halfCells[i] * fineCell;
+			if (fabs(cam[i] - curFineCenter) >= 0.85 * fineCell) {
+				gridPendingOrigin1[i] = floor(cam[i] / fineCell + 0.5) * fineCell - halfCells[i] * fineCell;
+				if (gridPendingOrigin1[i] != gridOrigin1[i]) fineMoved = true;
+			} else {
+				gridPendingOrigin1[i] = gridOrigin1[i];
+			}
+		}
+	}
+
+	gridFramesSinceUpdate++;
+	bool due = coarseMoved;
+	if (isSun) {
+		const bool sunMoved = !gridSunLastDirValid || !sunDir || D3DXVec3Dot(sunDir, &gridSunLastDir) < 0.99996f;	// ~0.5 deg
+		const D3DXVECTOR4& sc = TheShaderManager->ShaderConst.sunColor;
+		const bool colorMoved = fabsf(sc.x - gridSunLastColor.x) > 0.03f || fabsf(sc.y - gridSunLastColor.y) > 0.03f || fabsf(sc.z - gridSunLastColor.z) > 0.03f;
+		due = due || sunMoved || (colorMoved && gridFramesSinceUpdate >= 8u) || (gridFine && fineMoved && gridFramesSinceUpdate >= 12u) || (gridFramesSinceUpdate >= 60u);
+	} else {
+		due = due || (gridFramesSinceUpdate >= 10u);
+	}
+
+	if (coarseMoved) {	// UNOFFICIAL 2026-11-01 (SessionLog / frame journal)
 		SessionLog::Count.gridRebuilds++;
 		FRAME_JOURNAL("AmbientLight light grid rebuilt (%s)", gridValid ? "moved a cell" : "no grid yet");
 	}
-	return moved || (gridFrame++ % 4) == 0;
+	return due;
 }
 
 // As ShadowsExteriorEffect::GetCascadeViewProj, for a fixed box: the grid (32 x 32 x 16 cells), seen from the sun, in
@@ -314,7 +347,17 @@ D3DXMATRIX AmbientLightEffect::GridSunViewProj(const D3DXVECTOR3& sunDir) {
 	ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
 	gridSunMap.Forms = shadows->ShadowMaps[ShadowManager::MapMiddle].Forms;
 	gridSunMap.Forms.Lod = false;
-	gridSunMap.Forms.MinRadius = gridSunMap.Forms.OrigMinRadius * radius / size;
+	gridSunMap.Forms.Actors = false;
+	gridSunMap.Forms.Apparatus = false;
+	gridSunMap.Forms.Books = false;
+	gridSunMap.Forms.Containers = false;
+	gridSunMap.Forms.Furniture = false;
+	gridSunMap.Forms.Misc = false;
+	gridSunMap.Forms.AlphaEnabled = false;
+	const float texelWorld = 2.0f * radius / size;
+	gridSunMap.Forms.MinRadius = (std::max)(gridSunMap.Forms.OrigMinRadius * radius / size, 0.75f * texelWorld);
+	gridSunLastDir = sunDir;
+	gridSunLastDirValid = true;
 	gridSunMap.ShadowMapResolution = size;
 	gridSunMap.ShadowMapInverseResolution = 1.0f / size;
 	gridSunMap.ShadowMapRadius = radius;
@@ -342,39 +385,47 @@ D3DXMATRIX AmbientLightEffect::GridSunViewProj(const D3DXVECTOR3& sunDir) {
 // UNOFFICIAL 2026-10-22 (lightgrid2) GridLamps: the lamps that can reach the grid (the shadow slots' lamps and the tracked ones, as
 // ShaderManager listed them this frame), nearest first, at most GridLampsMax, into NVR_GridLamps / NVR_GridLampColors (relative to the
 // camera now; colour linear x dimmer). Returns how many (0 also when the setting is off or the shader lacks the parameters).
+int AmbientLightEffect::FillGridLamps(D3DXVECTOR4* outPos, D3DXVECTOR4* outColor) {
+	if (gridLamps <= 0.0f || !outPos || !outColor) return 0;
+	struct Lamp { D3DXVECTOR4 pos, colour; float distance; };
+	Lamp lamps[ShadowCubeMapsMax + TrackedLightsMax];
+	int found = 0;
+	const NiPoint3 camera = WorldSceneGraph->camera->m_worldTransform.pos;
+	const float cell = gridCell;
+	// The grid's box relative to the camera (the corner the grid is being made for).
+	const float lo[3] = { (float)(gridPendingOrigin[0] - camera.x), (float)(gridPendingOrigin[1] - camera.y), (float)(gridPendingOrigin[2] - camera.z) };
+	const float hi[3] = { lo[0] + 32.0f * cell, lo[1] + 32.0f * cell, lo[2] + 16.0f * cell };
+	auto add = [&](const D3DXVECTOR4& p, const D3DXVECTOR4& c) {
+		if (p.w <= 10.0f || c.w <= 0.0f || found >= ShadowCubeMapsMax + TrackedLightsMax) return;
+		const D3DXVECTOR3 rel(p.x - camera.x, p.y - camera.y, p.z - camera.z);
+		const float r[3] = { rel.x, rel.y, rel.z };
+		for (int i = 0; i < 3; i++) if (r[i] < lo[i] - p.w || r[i] > hi[i] + p.w) return;	// cannot reach the grid
+		for (int i = 0; i < found; i++)	// the same lamp in both lists
+			if (fabsf(lamps[i].pos.x - rel.x) < 1.0f && fabsf(lamps[i].pos.y - rel.y) < 1.0f && fabsf(lamps[i].pos.z - rel.z) < 1.0f) return;
+		const float dimmer = c.w;
+		lamps[found++] = { D3DXVECTOR4(rel.x, rel.y, rel.z, p.w),
+			D3DXVECTOR4(powf((std::max)(c.x, 0.0f), 2.2f) * dimmer, powf((std::max)(c.y, 0.0f), 2.2f) * dimmer, powf((std::max)(c.z, 0.0f), 2.2f) * dimmer, 0.0f),
+			D3DXVec3Length(&rel) };
+	};
+	ShaderManager* sm = TheShaderManager;
+	for (int s = 0; s < ShadowCubeMapsMax; s++) add(sm->BatchLightPosition[s], sm->BatchLightColor[s]);
+	for (int t = 0; t < TrackedLightsMax; t++) add(sm->LightPosition[t], sm->LightColor[ShadowCubeMapsScreen + t]);
+	std::sort(lamps, lamps + found, [](const Lamp& a, const Lamp& b) { return a.distance < b.distance; });
+	found = (std::min)(found, GridLampsMax);
+	for (int i = 0; i < found; i++) { outPos[i] = lamps[i].pos; outColor[i] = lamps[i].colour; }
+	for (int i = found; i < GridLampsMax; i++) { outPos[i] = D3DXVECTOR4(0, 0, 0, 0); outColor[i] = D3DXVECTOR4(0, 0, 0, 0); }
+	return found;
+}
+
 int AmbientLightEffect::SetGridLamps() {
 	D3DXHANDLE posHandle = ParameterHandle(paramGridLamps, "NVR_GridLamps");
 	D3DXHANDLE colourHandle = ParameterHandle(paramGridLampColors, "NVR_GridLampColors");
 	D3DXHANDLE infoHandle = ParameterHandle(paramGridLampInfo, "NVR_GridLampInfo");
 	if (!infoHandle) return 0;
-	struct Lamp { D3DXVECTOR4 pos, colour; float distance; };
-	Lamp lamps[ShadowCubeMapsMax + TrackedLightsMax];
 	int found = 0;
 	if (gridLamps > 0.0f && posHandle && colourHandle) {
-		const NiPoint3 camera = WorldSceneGraph->camera->m_worldTransform.pos;
-		const float cell = gridCell;
-		// The grid's box relative to the camera (the corner the grid is being made for).
-		const float lo[3] = { (float)(gridPendingOrigin[0] - camera.x), (float)(gridPendingOrigin[1] - camera.y), (float)(gridPendingOrigin[2] - camera.z) };
-		const float hi[3] = { lo[0] + 32.0f * cell, lo[1] + 32.0f * cell, lo[2] + 16.0f * cell };
-		auto add = [&](const D3DXVECTOR4& p, const D3DXVECTOR4& c) {
-			if (p.w <= 10.0f || c.w <= 0.0f || found >= ShadowCubeMapsMax + TrackedLightsMax) return;
-			const D3DXVECTOR3 rel(p.x - camera.x, p.y - camera.y, p.z - camera.z);
-			const float r[3] = { rel.x, rel.y, rel.z };
-			for (int i = 0; i < 3; i++) if (r[i] < lo[i] - p.w || r[i] > hi[i] + p.w) return;	// cannot reach the grid
-			for (int i = 0; i < found; i++)	// the same lamp in both lists
-				if (fabsf(lamps[i].pos.x - rel.x) < 1.0f && fabsf(lamps[i].pos.y - rel.y) < 1.0f && fabsf(lamps[i].pos.z - rel.z) < 1.0f) return;
-			const float dimmer = c.w;
-			lamps[found++] = { D3DXVECTOR4(rel.x, rel.y, rel.z, p.w),
-				D3DXVECTOR4(powf((std::max)(c.x, 0.0f), 2.2f) * dimmer, powf((std::max)(c.y, 0.0f), 2.2f) * dimmer, powf((std::max)(c.z, 0.0f), 2.2f) * dimmer, 0.0f),
-				D3DXVec3Length(&rel) };
-		};
-		ShaderManager* sm = TheShaderManager;
-		for (int s = 0; s < ShadowCubeMapsMax; s++) add(sm->BatchLightPosition[s], sm->BatchLightColor[s]);
-		for (int t = 0; t < TrackedLightsMax; t++) add(sm->LightPosition[t], sm->LightColor[ShadowCubeMapsScreen + t]);
-		std::sort(lamps, lamps + found, [](const Lamp& a, const Lamp& b) { return a.distance < b.distance; });
-		found = (std::min)(found, GridLampsMax);
 		D3DXVECTOR4 pos[GridLampsMax] = {}, colour[GridLampsMax] = {};
-		for (int i = 0; i < found; i++) { pos[i] = lamps[i].pos; colour[i] = lamps[i].colour; }
+		found = FillGridLamps(pos, colour);
 		Effect->SetVectorArray(posHandle, pos, GridLampsMax);
 		Effect->SetVectorArray(colourHandle, colour, GridLampsMax);
 	}
@@ -423,6 +474,24 @@ void AmbientLightEffect::RenderGrid(IDirect3DDevice9* Device, bool sun, bool scr
 	D3DVIEWPORT9 original = {}, atlas = { 0, 0, (DWORD)GridAtlasWidth, (DWORD)GridAtlasSize, 0.0f, 1.0f };
 	// (lightgrid2) the fine level, outdoors with the sun map (its corner relative to the camera now; w 0: none).
 	const bool fine = sun && gridFine;
+	int extAccum = 0;
+	if (RenderGridExt(sun, screen, fine, walls, colour, origin, data, light, shift, extAccum)) {
+		gridAccumIndex = extAccum;
+		gridColorValid = colour;
+		for (int i = 0; i < 3; i++) gridOrigin[i] = gridPendingOrigin[i];
+		for (int i = 0; i < 3; i++) gridOrigin1[i] = gridPendingOrigin1[i];	// (lightgrid2)
+		gridFineValid = fine;
+		gridValid = true;
+		gridRenderedFrame = TheFrameRateManager->FrameNumber;
+		gridFramesSinceUpdate = 0;
+		gridLastWasSun = sun;
+		if (sun) gridSunLastColor = D3DXVECTOR3(sunColor.x, sunColor.y, sunColor.z);
+		static bool logged = false;
+		if (!logged) Logger::Log("UNOFFICIAL AmbientLight: light grid running (cell %.0f units, %d steps, sun map %s, screen memory %s).",
+			gridCell, gridSteps, sun ? "yes" : "no", screen ? "yes" : "no");
+		logged = true;
+		return;
+	}
 	if (D3DXHANDLE h = ParameterHandle(paramGridOrigin1, "NVR_GridOrigin1")) {
 		D3DXVECTOR4 origin1(fine ? (float)(gridPendingOrigin1[0] - camera.x) : 0.0f, fine ? (float)(gridPendingOrigin1[1] - camera.y) : 0.0f,
 			fine ? (float)(gridPendingOrigin1[2] - camera.z) : 0.0f, fine ? gridCell / 4.0f : 0.0f);
@@ -585,6 +654,9 @@ void AmbientLightEffect::RenderGrid(IDirect3DDevice9* Device, bool sun, bool scr
 		gridFineValid = fine;
 		gridValid = true;
 		gridRenderedFrame = TheFrameRateManager->FrameNumber;
+		gridFramesSinceUpdate = 0;
+		gridLastWasSun = sun;
+		if (sun) gridSunLastColor = D3DXVECTOR3(sunColor.x, sunColor.y, sunColor.z);
 		static bool logged = false;
 		if (!logged) Logger::Log("UNOFFICIAL AmbientLight: light grid running (cell %.0f units, %d steps, sun map %s, screen memory %s).",
 			gridCell, gridSteps, sun ? "yes" : "no", screen ? "yes" : "no");
@@ -1011,6 +1083,152 @@ bool AmbientLightEffect::ExtOn() const {
 	return !ExtFailed && DxvkCompute::PassesOnRect() && (TheSettingManager->SettingsMain.Main.NvrDxvkAmbientLight || computeGI) && !DxvkCompute::KeptOnD3D9(Name);
 }
 
+bool AmbientLightEffect::RenderGridExt(bool sun, bool screen, bool fine, bool walls, bool colour, const D3DXVECTOR4& origin, const D3DXVECTOR4& data,
+	const D3DXVECTOR4& light, const D3DXVECTOR4& shift, int& outAccum) {
+	if (!ExtOn()) return false;
+	if (DxvkCompute::KeptOnD3D9(ALExtShaders[ExtInject].Spv) || DxvkCompute::KeptOnD3D9(ALExtShaders[ExtPropagate].Spv)) return false;
+	if (screen && DxvkCompute::KeptOnD3D9(ALExtShaders[ExtScreen].Spv)) return false;
+	ID3D9NvrExtSampler* samplers[3] = { DxvkCompute::PointClamp(), DxvkCompute::LinearClamp(), DxvkCompute::PointWrap() };
+	if (!samplers[0] || !samplers[1] || !samplers[2]) return false;
+
+	auto ensurePass = [&](ExtShader shader, UINT targetCount) -> ID3D9NvrExtPipeline* {
+		ExtPass& pass = extPasses[shader][targetCount - 1];
+		if (!pass.Tried) {
+			pass.Tried = true;
+			const ALExtShader& info = ALExtShaders[shader];
+			NVR_EXT_BINDING_DESC bindings[16 + 4] = {};
+			for (UINT i = 0; i < info.Textures; i++) bindings[i] = { 1, i, NVR_EXT_BIND_SAMPLED_IMAGE, i, NVR_EXT_VIEW_2D, FALSE, 0 };
+			bindings[info.Textures] = { 2, 0, NVR_EXT_BIND_UNIFORM_BUFFER, 0, NVR_EXT_VIEW_2D, FALSE, 0 };
+			for (UINT s = 0; s < 3; s++) bindings[info.Textures + 1 + s] = { 0, 0, NVR_EXT_BIND_SAMPLER, s, NVR_EXT_VIEW_2D, FALSE, 16 + 4 * s };
+			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(info.Spv, bindings, info.Textures + 4, sizeof(ALExtPush), true, targetCount);
+		}
+		return pass.Pipeline;
+	};
+
+	const UINT injectTargets = colour ? 4u : 2u;
+	const UINT screenTargets = walls ? 3u : 2u;
+	ID3D9NvrExtPipeline* screenPipe = screen ? ensurePass(ExtScreen, screenTargets) : nullptr;
+	ID3D9NvrExtPipeline* injectPipe = ensurePass(ExtInject, injectTargets);
+	ID3D9NvrExtPipeline* propagatePipe = ensurePass(ExtPropagate, injectTargets);
+	if ((screen && !screenPipe) || !injectPipe || !propagatePipe) return false;
+
+	IDirect3DBaseTexture9* depthTex = nullptr;
+	IDirect3DBaseTexture9* normalsTex = nullptr;
+	if (screen) {
+		depthTex = ExtFileTexture("TESR_DepthBuffer");
+		normalsTex = ExtFileTexture("TESR_NormalsBuffer");
+		if (!depthTex || !normalsTex || !TheTextureManager->RenderedTexture) return false;
+	}
+	IDirect3DBaseTexture9* standIn = ExtFileTexture("TESR_DepthBuffer");
+	if (!standIn) standIn = TheTextureManager->DepthTexture ? (IDirect3DBaseTexture9*)TheTextureManager->DepthTexture : gridGeometry;
+	if (!standIn) return false;
+
+	const NiPoint3 camera = WorldSceneGraph->camera->m_worldTransform.pos;
+	const bool wallsKeep = walls;
+	const bool wallsRead = walls && (screen ? wallsKeep : (gridScreenValid && gridWallsValid));
+
+	// Pack ALExtConstants once directly (zero D3DX Effect->Set/Get calls across all grid steps).
+	static_assert(_countof(ALExtMatrices) == 6 && _countof(ALExtVectors) == 30 && _countof(ALExtArrays) == 2 && _countof(ALExtTailVectors) == 3, "ALExtConstants layout");
+	ALExtConstants constants = {};
+	constants.matrices[0] = TheRenderManager->projMatrix;
+	constants.matrices[1] = TheRenderManager->InvProjMatrix;
+	constants.matrices[2] = TheRenderManager->viewMatrix;
+	constants.matrices[4] = gridSunToGrid;
+	constants.matrices[5] = gridToSun;
+	constants.vectors[2] = TheShaderManager->ShaderConst.ReciprocalResolution;	// TESR_ReciprocalResolution
+	constants.vectors[14] = TheShaderManager->ShaderConst.SunDir;				// TESR_SunDirection
+	constants.vectors[17] = TheRenderManager->DepthConstants;					// TESR_DepthConstants
+	constants.vectors[18] = TheRenderManager->CameraData;						// TESR_CameraData (farZ for ScreenInject readDepthLod)
+	constants.vectors[21] = origin;												// NVR_GridOrigin
+	constants.vectors[22] = D3DXVECTOR4(fine ? (float)(gridPendingOrigin1[0] - camera.x) : 0.0f,
+		fine ? (float)(gridPendingOrigin1[1] - camera.y) : 0.0f,
+		fine ? (float)(gridPendingOrigin1[2] - camera.z) : 0.0f,
+		fine ? gridCell / 4.0f : 0.0f);										// NVR_GridOrigin1
+	constants.vectors[23] = data;												// NVR_GridData
+	constants.vectors[24] = light;												// NVR_GridLight
+	constants.vectors[25] = D3DXVECTOR4(0.0f, gridBlocking, sun ? 1.0f : 0.0f, screen ? 1.0f : 0.0f);	// NVR_GridStep (.x via pc.variant; screen sets gridScreenValid before Inject)
+	constants.vectors[26] = shift;												// NVR_GridShift
+	constants.vectors[27] = D3DXVECTOR4(gridScreenStrength, 0.0f, 0.0f, 0.0f);	// NVR_GridScreen
+	constants.vectors[28] = D3DXVECTOR4(wallsKeep ? 1.0f : 0.0f, wallsRead ? 1.0f : 0.0f, (wallsKeep && gridWallsValid) ? 1.0f : 0.0f, 0.0f);	// NVR_GridWalls
+
+	int lampCount = 0;
+	if (!sun && wallsRead && gridLamps > 0.0f) lampCount = FillGridLamps(constants.arrays[0], constants.arrays[1]);
+	constants.vectors[29] = D3DXVECTOR4((float)lampCount, (!sun && wallsRead) ? gridLamps : 0.0f, (!sun && wallsRead) ? gridBlocking : 0.0f, 0.0f);
+	constants.tailVectors[0] = RenderRect::Active()
+		? D3DXVECTOR4(RenderRect::ScaleX, RenderRect::ScaleY, 1.0f / RenderRect::ScaleX, 1.0f / RenderRect::ScaleY)
+		: D3DXVECTOR4(1.0f, 1.0f, 1.0f, 1.0f);
+
+	static bool lampsLogged = false;
+	if (lampCount > 0 && !lampsLogged) {
+		lampsLogged = true;
+		Logger::Log("UNOFFICIAL AmbientLight: light grid lamps: %d lamps light the grid (GridLamps %.1f).", lampCount, gridLamps);
+	}
+	if (Constants.Data2.w > 11.5f) {
+		if (D3DXHANDLE h = ParameterHandle(paramGridStep, "NVR_GridStep")) Effect->SetVector(h, &constants.vectors[25]);
+	}
+
+	ID3D9NvrExtBuffer* uniforms = ExtUniforms(extUniforms, &constants, sizeof(constants));
+	if (!uniforms) return false;
+
+	auto bindAndDraw = [&](ID3D9NvrExtPipeline* pipeline, ExtShader shader, IDirect3DSurface9* const* targets, UINT targetCount,
+		IDirect3DBaseTexture9* const* textures, UINT variant, LONG vpWidth) -> bool {
+		const ALExtShader& info = ALExtShaders[shader];
+		NVR_EXT_RESOURCE_BINDING resources[16 + 4] = {};
+		for (UINT i = 0; i < info.Textures; i++) {
+			IDirect3DBaseTexture9* tex = textures[i];
+			if (!tex && (info.Optional & (1u << i))) tex = standIn;
+			if (!tex) return false;
+			resources[i] = { i, NVR_EXT_BIND_SAMPLED_IMAGE, tex, 0, 0, 0, FALSE };
+		}
+		UINT count = info.Textures;
+		resources[count++] = { 0, NVR_EXT_BIND_UNIFORM_BUFFER, uniforms, 0, 0, 0, FALSE };
+		for (UINT s = 0; s < 3; s++) resources[count++] = { s, NVR_EXT_BIND_SAMPLER, samplers[s], 0, 0, 0, FALSE };
+		ALExtPush push = {};
+		// Keep full atlas UV mapping (256x128) while clamping raster viewport width to 128 when !fine.
+		push.frame = D3DXVECTOR4(1.0f / (float)GridAtlasWidth, 1.0f / (float)GridAtlasSize,
+			(1.0f / (float)TheRenderManager->width) * 0.5f, (1.0f / (float)TheRenderManager->height) * 0.5f);
+		push.variant = variant;
+		RECT viewport = { 0, 0, vpWidth, (LONG)GridAtlasSize };
+		return ExtDrawTo(pipeline, targets, targetCount, resources, count, &push, sizeof(push), &viewport, ExtUv::TexelCentre);
+	};
+
+	if (screen) {
+		const int read = gridScreenIndex, write = gridScreenIndex ^ 1;
+		IDirect3DSurface9* screenTgt[] = { gridScreenSurface[write], gridScreenColorSurface[write], wallsKeep ? gridScreenWallsSurface[write] : nullptr };
+		IDirect3DBaseTexture9* screenTex[] = { gridScreen[read], gridScreenColor[read], wallsKeep && gridWallsValid ? gridScreenWalls[read] : nullptr,
+			depthTex, normalsTex, TheTextureManager->RenderedTexture };
+		if (!bindAndDraw(screenPipe, ExtScreen, screenTgt, screenTargets, screenTex, 0, (LONG)GridAtlasSize)) return false;
+		gridScreenIndex = write;
+		gridScreenValid = true;
+		gridWallsValid = wallsKeep;
+		for (int i = 0; i < 3; i++) gridScreenOrigin[i] = gridPendingOrigin[i];
+	}
+
+	const LONG atlasW = fine ? (LONG)GridAtlasWidth : (LONG)GridAtlasSize;
+	int wave = 0, accum = 0;
+	for (int step = 0; step <= gridSteps; step++) {
+		const int writeWave = step == 0 ? 0 : wave ^ 1, writeAccum = step == 0 ? 0 : accum ^ 1;
+		IDirect3DSurface9* extTargets[] = { gridWaveSurface[writeWave], step == 0 ? gridGeometrySurface : gridAccumSurface[writeAccum],
+			colour ? gridWaveColorSurface[writeWave] : nullptr, colour ? gridAccumColorSurface[writeAccum] : nullptr };
+		if (step == 0) {
+			const bool screenIn = screen && gridScreenValid;
+			IDirect3DBaseTexture9* injectTextures[] = { sun ? gridSunTexture : nullptr, sun && gridSunHasColor ? gridSunColorTexture : nullptr,
+				screenIn ? gridScreen[gridScreenIndex] : nullptr, screenIn ? gridScreenColor[gridScreenIndex] : nullptr,
+				wallsRead ? gridScreenWalls[gridScreenIndex] : nullptr };
+			if (!bindAndDraw(injectPipe, ExtInject, extTargets, injectTargets, injectTextures, 0, atlasW)) return false;
+		} else {
+			IDirect3DBaseTexture9* spreadTextures[] = { gridGeometry, gridWave[wave], gridAccum[accum],
+				colour ? gridWaveColor[wave] : nullptr, colour ? gridAccumColor[accum] : nullptr };
+			if (!bindAndDraw(propagatePipe, ExtPropagate, extTargets, injectTargets, spreadTextures, step == 1 ? 1u : 0u, atlasW)) return false;
+		}
+		wave = writeWave;
+		accum = writeAccum;
+	}
+	outAccum = accum;
+	if (++ExtFrames == 1) Logger::Log("UNOFFICIAL Vegas Shaders DXVK: %s runs as Vulkan passes.", Name);
+	return true;
+}
+
 // One pass as a Vulkan pass into Targets (1-4 of one size, as the D3D9 pass's render targets 0..n-1) over Viewport (at 0, 0: the D3D9
 // pass's), Textures in the shader's binding order (what the D3D9 pass has on those stages). False: not drawn (the D3D9 pass runs).
 bool AmbientLightEffect::ExtDraw(ExtShader Shader, IDirect3DSurface9* const* Targets, UINT TargetCount, IDirect3DBaseTexture9* const* Textures, UINT Variant, const D3DVIEWPORT9& Viewport) {
@@ -1234,7 +1452,7 @@ void AmbientLightEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* Ren
 		const bool buffers = gridWaveSurface[0] && gridWaveSurface[1] && gridAccumSurface[0] && gridAccumSurface[1] && gridGeometrySurface;
 		if (buffers) {
 			if (gridSunActive) { if (gridSunFresh) RenderGrid(Device, true, false); }
-			else if (GridMoveOrDue()) RenderGrid(Device, false, true);
+			else if (GridMoveOrDue(false)) RenderGrid(Device, false, true);
 		}
 		gridSunFresh = false;
 		gridSunActive = false;	// WantsGridSunMap sets it again next frame while the sun map is in use
