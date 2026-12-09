@@ -681,7 +681,7 @@ namespace CapturedNormals {
 				"  if (Q.x > 0.5f) { float r = tex2Dlod(VM, float4(uv, 0.0f, 0.0f)).x; if (Q.y > 0.5f ? r > 0.0f : r < 0.99999f) clip(-1.0f); }"
 				"  float4 m = tex2D(M, uv); clip(m.r - 0.5);"
 				"  float b = m.b < -1.99 && m.b > -3.01 ? -2.0 - m.b : m.b; clip(b);"	// (2026-11-12 ptbump: a no-highlight record's roughness, as before the code)
-				"  return float4(saturate(b), saturate(frac(m.r) / 0.49), 0.5, 0.0); }";
+				"  return float4(saturate(b), saturate((m.r - floor(m.r + 0.004)) / 0.484375), 0.5, 0.0); }";
 			ReflMergePS = FullScreenShader(d, kPS, "Reflections MaterialBufferRoughness", ReflMergeFailed);
 			if (!ReflMergePS) return false;
 		}
@@ -2128,7 +2128,7 @@ namespace CapturedNormals {
 							float v[4]; D3DXFloat16To32Array(v, row + x * 4, 4);
 							if (!MaterialWritten(v)) continue;	// (2026-11-14 GBufferV2: either layout)
 							{ const int cls = MaterialClass(v); if (cls <= 7) byClass[(std::max)(cls, 0)]++; }	// 2026-10-31: r = class + 0.49 x metal
-							const float metal = (std::max)(v[0] - floorf(v[0] + 0.004f), 0.0f) / 0.49f;
+							const float metal = (std::max)(v[0] - floorf(v[0] + 0.004f), 0.0f) / 0.484375f;
 							if (metal > 0.02f) { metalTexels++; metalMax = (std::max)(metalMax, metal); }
 							if (V2Compiled) { if (v[0] >= 15.99f) v2Specular++; if (fabsf(v[1]) <= 1.001f) v2Normals++; else v2NoNormal++; if (MaterialClass(v) > 7) v2ByModel[(std::min)(MaterialClass(v), 15) - 8]++; }
 							else thickMax = (std::max)(thickMax, v[1]);
@@ -2415,7 +2415,7 @@ namespace CapturedNormals {
 			"  float hasN = written > 0.5f && abs(m.g) <= 1.001f ? 1.0f : 0.0f;"
 			"  float3 sm = n.a > 0.5f ? Oct(n.rg) : 0.0f;"
 			"  float3 sn = hasN > 0.5f ? Oct(float2(m.g, m.a)) : sm;"
-			"  float metal = saturate(frac(m.r) / 0.49f);"
+			"  float metal = (written > 0.5f && abs(c - 4.0f) >= 0.5f) ? saturate((m.r - floor(m.r + 0.004f)) / 0.484375f) : 0.0f;"
 			"  float rough = m.b >= 0.0f ? m.b : (m.b < -1.99f && m.b > -3.01f ? -2.0f - m.b : -1.0f);"
 			"  float v = V.x; float3 o = 0.0f;"
 			"  if (v < 1.5f) o = pow(saturate(a.rgb), 1.0f / 2.2f) * (a.a > 0.0f ? 1.0f : 0.0f);"

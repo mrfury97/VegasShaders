@@ -1261,7 +1261,15 @@ void SyncStateForSelectedPart() {
 		AcquireBaseRmaos(part);
 		S.rmaosPreviewActive = S.livePreviewPaths.count(part.normDiffuse) != 0;
 		S.ruleDirty = false;
-		MaterialEditorBridge::QueryRule(part.normDiffuse, part.meshName.c_str(), S.editRule, S.ruleIsFile, S.ruleHasOverride);
+		MaterialRules::MeshSignals sig = {};
+		sig.HasEnvMap = part.hasEnvMap;
+		sig.HasEnvMask = !part.normEnvMask.empty() || part.envMaskD3D != nullptr;
+		sig.EnvMapScale = part.envMapScale;
+		sig.HasSpecular = part.hasSpecular;
+		sig.HasMaterial = true;
+		sig.Glossiness = part.glossiness;
+		sig.SpecularLuma = part.hasSpecular ? 0.5f : 0.0f;
+		MaterialEditorBridge::QueryRule(part.normDiffuse, part.meshName.c_str(), S.editRule, S.ruleIsFile, S.ruleHasOverride, &sig);
 		if (S.editRule.RoughMin < 0.0f || S.editRule.RoughMax < 0.0f) {
 			// Give sensible starting roughness sliders if the matched rule leaves rough unspecified.
 		}
@@ -1582,7 +1590,15 @@ void DrawMaterialRulesTab(const TargetPart& part) {
 	if (ImGui::Button("Revert Live Rule##mr_rev")) {
 		for (const std::string& p : S.liveRulePaths) MaterialEditorBridge::ClearLiveRuleOverride(p);
 		S.liveRulePaths.clear();
-		MaterialEditorBridge::QueryRule(part.normDiffuse, part.meshName.c_str(), S.editRule, S.ruleIsFile, S.ruleHasOverride);
+		MaterialRules::MeshSignals sig = {};
+		sig.HasEnvMap = part.hasEnvMap;
+		sig.HasEnvMask = !part.normEnvMask.empty() || part.envMaskD3D != nullptr;
+		sig.EnvMapScale = part.envMapScale;
+		sig.HasSpecular = part.hasSpecular;
+		sig.HasMaterial = true;
+		sig.Glossiness = part.glossiness;
+		sig.SpecularLuma = part.hasSpecular ? 0.5f : 0.0f;
+		MaterialEditorBridge::QueryRule(part.normDiffuse, part.meshName.c_str(), S.editRule, S.ruleIsFile, S.ruleHasOverride, &sig);
 		S.ruleDirty = false;
 		SetStatus("Reverted live material rule.");
 	}

@@ -82,7 +82,7 @@ PS_OUT main(PS_IN IN) {
     clip(distFade - 1.0e-4f);
     const float3 W = WS_World.xyz + P;
 
-    const float origMetal = saturate((m.r - floor(m.r + 0.004f)) / 0.49f);
+    const float origMetal = saturate((m.r - floor(m.r + 0.004f)) / 0.484375f);
     const float origRough = m.b < -1.5f ? -2.0f - m.b : (m.b < 0.0f ? 1.0f : m.b);
     const bool hasN = abs(m.g) <= 1.001f;
     const float3 Ns = WSDecode(normals.rg);

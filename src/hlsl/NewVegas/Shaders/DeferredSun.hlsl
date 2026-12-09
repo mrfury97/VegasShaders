@@ -351,7 +351,7 @@ float4 main(PS_IN IN, out float depth : DEPTH DS_SKIN_SPEC_OUT) : COLOR0 {
     const float model = FDModel(m.r);
     const bool land = abs(model - 4.0f) < 0.5f;
     const float r = GBufferRoughness(m.b);	// (2026-11-16 fd-sunvis: the deferred passes' one decode, Includes/Object.hlsl)
-    const float metal = saturate((m.r - floor(m.r)) / 0.49f);
+    const float metal = abs(model - 4.0f) < 0.5f ? 0.0f : saturate((m.r - floor(m.r + 0.004f)) / 0.484375f);
     const float3 L = DS_Sun.xyz;
 #ifdef FD_TEST_SUN_COLOR
     const float3 sunLin = LinColor(FD_TEST_SUN_COLOR) * DS_Sun.w;	// TEST ONLY (frame replay A/B, FD-SUN-RESULTS.md section 13): never defined by the plugin

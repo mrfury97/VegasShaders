@@ -1240,7 +1240,7 @@ void main() {
     const float model = FDModel(m.r);
     const bool land = abs(model - 4.0) < 0.5;
     const float rawR = GBufferRoughness(m.b);
-    const float rawMetal = clamp((m.r - floor(m.r)) / 0.49, 0.0, 1.0);
+    const float rawMetal = DecodeGBufferMetal(m.r);
     const bool objScale = !skinPx && !land && !foliage;
     const float roughScale = objScale ? max(1.0 + cb.pbrMath.w, 0.05) : 1.0;
     const float metalScale = objScale ? max(1.0 + cb.pbrMath.z, 0.0) : 1.0;

@@ -757,7 +757,7 @@ vec3 BrdfPi(Surface s, vec3 n, vec3 v, vec3 l) {
 	// (2026-11-12 ptbump) PTRoughFresnel: a rough non-metal's grazing reflectance (F90) below 1; key 0: F90 = 1, the line as it was.
 	// Not skin and not hair (their rim of light at low angles is their look, and their roughness is their own shaders' value)
 	const vec3 F0 = FresnelF0(s);
-	const vec3 f90 = gRoughFresnel > 0.0 && s.kind != kKindHair ?
+	const vec3 f90 = gRoughFresnel > 0.0 && s.kind != kKindHair && s.kind != kKindSkin ?
 		mix(vec3(1.0), max(vec3(1.0 - s.rough), F0), gRoughFresnel * (1.0 - clamp(s.metal, 0.0, 1.0))) : vec3(1.0);
 	const float omv = 1.0 - vh, omv2 = omv * omv;
 	vec3 F = F0 + (f90 - F0) * (omv2 * omv2 * omv);
@@ -2203,7 +2203,7 @@ bool ScreenHit(ivec2 pixel, out vec3 hit, out vec3 n, out Surface s) {
 		// FDFoliageGrassCode). The class test stays on both: in the old layout an object's g is its bound radius, often in [32, 1024).
 		gScreenGrass = cls == 7.0 && ((m.a > 0.5 && abs(m.g - 0.5) < 0.1) || abs(m.g - 4.5) < 0.1 || (m.g > 31.99 && m.g < 1024.0));
 		if (cls >= 1.0) {
-			s.metal = clamp(fract(m.r) / 0.49, 0.0, 1.0);   // (2026-11-14: fract, the class may carry GBufferV2's specular bit)
+			s.metal = cls == 4.0 ? 0.0 : clamp((m.r - floor(m.r + 0.004)) / 0.484375, 0.0, 1.0);   // (2026-11-14: fract, the class may carry GBufferV2's specular bit; 0.484375 exact for FP16 [16,32))
 			s.rough = m.b >= 0.0 ? clamp(m.b, 0.05, 1.0) : cls == 4.0 || cls == 5.0 ? 0.95 : 0.7;
 			// (2026-11-12 ptbump) PTMatteNoHighlight: a record the game draws with no highlight (b = -2 - the shader's roughness, objects
 			// only: class 1-3; the land's b, -8 .. -6, is its bump below): matte with the key, else the roughness as before the code

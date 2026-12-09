@@ -259,7 +259,7 @@ PS_OUT main(PS_IN IN) {
     [branch] if (wetPx > 0.5f) {
     const float keep = FDLightFreeKeep(albedo.a);
     const float model = FDModel(m.r);
-    DWPuddleLevelMul = land > 0.5f || (DW_Ctrl.y > 0.5f && abs(model - 2.0f) > 0.5f && abs(model - 8.0f) > 0.5f) ? 1.0f : 0.0f;
+    DWPuddleLevelMul = land > 0.5f || (DW_Ctrl.y > 0.5f && abs(model - 2.0f) > 0.5f && abs(model - 5.0f) > 0.5f && abs(model - 8.0f) > 0.5f) ? 1.0f : 0.0f;
     // the land's layers' height; objects none (theirs came from the colour texture's detail, ObjectPuddles only: not carried, the noise field
     // alone shapes their standing water)
     const float height = land > 0.5f ? saturate((m.r - 4.0f) / DW_HEIGHT_SCALE) : -1.0f;
@@ -287,7 +287,7 @@ PS_OUT main(PS_IN IN) {
     Wetness wet = GetWetness(P, geoN, land > 0.5f ? Nb : geoN, height);
     // the albedo, as the forward templates darken it before any light sees it: porosity 1 on the land, 1 - sqrt(metal) on objects (metals
     // darken less: ObjectTemplate.hlsl's METAL path; the others wrote metal 0)
-    const float porosity = land > 0.5f ? 1.0f : 1.0f - sqrt(saturate((m.r - floor(m.r)) / 0.49f));
+    const float porosity = land > 0.5f ? 1.0f : 1.0f - sqrt(saturate((m.r - floor(m.r + 0.004f)) / 0.484375f));
     float3 wetAlbedo = WetAlbedo(albedo.rgb, wet.darkening, porosity);
 #ifdef PUDDLES_COMPILED
     // standing water hides the normal map (TerrainTemplate.hlsl: combinedNormal toward the tangent frame's z, the smooth normal)

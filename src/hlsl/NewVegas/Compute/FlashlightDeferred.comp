@@ -272,7 +272,7 @@ void main() {
                         const float roughScale = objScale ? max(1.0 + cb.pbrMath.w, 0.05) : 1.0;
                         const float metalScale = objScale ? max(1.0 + cb.pbrMath.z, 0.0) : 1.0;
                         float roughness = (objScale && rawRough >= 0.0) ? clamp(rawRough * roughScale, 0.04, 1.0) : rawRough;
-                        float metal = clamp(saturate((m.r - floor(m.r)) / 0.49) * metalScale, 0.0, 1.0);
+                        float metal = clamp(DecodeGBufferMetal(m.r) * metalScale, 0.0, 1.0);
                         float diffKeep = HasFlag(kFlagPbrV2) ? 1.0 : DiffuseEnergyKeep(max(shades(N, -ray), 0.00001), roughness);
                         vec3 albedo = albedo4.rgb;
                         vec3 graded = mix(vec3(luma(albedo)), albedo, cb.pbrExtraData.x);

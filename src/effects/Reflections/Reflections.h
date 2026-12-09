@@ -220,6 +220,7 @@ public:
 	// MaterialAware's copy is skipped whenever UnifiedReflections reads the G-buffer (and when DeferredFirstPerson captures the viewmodel into
 	// the G-buffer, even with Weapon reflections active).
 	bool	MaterialCopySkipped();
+	bool	MaterialCopyLikelySkipped() const;
 	// UNOFFICIAL 2026-11-20/30 unified reflections: distance out to which Unified Reflections owns wet surfaces (WetReach) and world G-buffer
 	// indirect IBL (UnifiedIblReach, replacing forward getSurfaceIBL inside DrawDistance without doubling).
 	float	WetReach();

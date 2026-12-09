@@ -841,6 +841,7 @@ PS_OUTPUT main(PS_INPUT pin)
             BridgeSetup(nmap.a, glossPower);	// UNOFFICIAL 2026-11-05 VanillaBridge (Object.hlsl)
         #endif
         float rough = HudRainRoughness(getRoughness(nmap.a));	// UNOFFICIAL: wet under the rain drops
+        rough = SpecularAA(nmap.xyz, rough);	// match ObjectTemplate geometric specular AA
         SetDiffuseEnergyKeep(nmap.xyz, pin.viewDir.xyz, rough);	// UNOFFICIAL 2026-10-16 EnergySplit (Includes/PBR.hlsl): once per pixel, every lamp reuses it
         #if CAPTURED_NORMALS_ON >= 4 && !defined(DIFFUSE) && !defined(ONLY_SPECULAR)
             // UNOFFICIAL 2026-11-14 GBufferV2 (Includes/CapturedNormals.hlsl): the normal-mapped normal in world axes through the screen-derivative
@@ -940,7 +941,7 @@ PS_OUTPUT main(PS_INPUT pin)
 
     // UNOFFICIAL 2026-11-23 DecoupleGlowMaps: attenuate scene lighting on glowing texels so ambient/light scales don't wash out glow maps.
     #ifdef SI
-        float3 glowRaw = tex2D(GlowMap, pin.texc.xy).rgb * EmittanceColor.rgb;
+        float3 glowRaw = tex2D(GlowMap, offsetUV.xy).rgb * EmittanceColor.rgb;
         float glowDecouple = GlowDecoupleMask(glowRaw);
         litSum = litSum * (1.0f - glowDecouple) + albedoPx.rgb * LinColor(glowRaw) * GlowScaleFactor();
     #endif

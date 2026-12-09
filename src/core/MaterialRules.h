@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,10 @@
 //                                         textures\nvdlc01\clutter\x.dds match as textures\clutter\x.dds
 // Order: file, final folder, keyword, folder, pathword, fallback folder, else no rule (today's look). The class "default" is no rule too.
 namespace MaterialRules {
+
+	inline std::atomic<uint32_t> gMaterialRevision{ 1u };
+	inline uint32_t MaterialRevision() { return gMaterialRevision.load(std::memory_order_relaxed); }
+	inline void BumpMaterialRevision() { gMaterialRevision.fetch_add(1u, std::memory_order_relaxed); }
 
 	enum Metal { MetalGuess = 0, MetalMask = 1, MetalFull = 2, MetalOff = 3 };
 	enum SssProfile {

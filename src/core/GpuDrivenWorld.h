@@ -149,6 +149,7 @@ namespace GpuDrivenWorld {
 		UInt8              skipSub = 0u;             // 1=rmaos 2=cloth 3=tree 4=plant 5=pipboy 6=debug
 		UInt8              matClass = 1u;            // 1 = world, 2 = worn gear (Bip01), 11..14 = MaterialSSS model
 		bool               hasRule = false;          // true if a MaterialRules entry applies
+		UInt8              metalMode = 0u;           // 0=off, 1=guess, 2=mask, 3=full, 4=unruledGuess
 		float              metal = 0.0f;             // MaterialRules metal strength (0..1)
 		float              roughMin = -1.0f;         // MaterialRules roughMin (< 0 = none)
 		float              roughMax = -1.0f;         // MaterialRules roughMax

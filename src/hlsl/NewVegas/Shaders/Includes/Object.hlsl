@@ -214,9 +214,15 @@ void RmaosRead(float2 uv) {
             MicroShadowAO = saturate(1.0f - (1.0f - RmaosValue.b) * TESR_MicroShadow.x * max(NVR_Rmaos.y, 0.0f) * (RMAOS_FADING ? NVR_Rmaos.x : 1.0f));
         #endif
     }
-    #ifdef ENV_FROM_DATA
-        #ifndef ENV_NO_MASK
+    #ifndef ENV_NO_MASK
+        #if defined(ENV_FROM_DATA) && defined(MATERIAL_RULES) && !defined(NVR_SLOT_TIGHT)
+        [branch] if (NVR_EnvData.z > 0.5f || (TESR_MaterialRule.x > 0.0f && TESR_MaterialRule.z > 1.25f && TESR_MaterialRule.z < 1.75f))
+            RmaosValue.g = tex2Dgrad(NVR_RmaosMap, uv, dx, dy).r;	// UNOFFICIAL 2026-11-09 FromGameData / MetalMask: _m mask on s2
+        #elif defined(ENV_FROM_DATA)
         [branch] if (NVR_EnvData.z > 0.5f) RmaosValue.g = tex2Dgrad(NVR_RmaosMap, uv, dx, dy).r;	// UNOFFICIAL 2026-11-09 FromGameData: the _m mask (no map then)
+        #elif defined(MATERIAL_RULES) && !defined(NVR_SLOT_TIGHT)
+        [branch] if (TESR_MaterialRule.x > 0.0f && TESR_MaterialRule.z > 1.25f && TESR_MaterialRule.z < 1.75f)
+            RmaosValue.g = tex2Dgrad(NVR_RmaosMap, uv, dx, dy).r;
         #endif
     #endif
 }
@@ -592,9 +598,13 @@ float getMetalStrength() {
 
 float getDerivedMetallicGuess(float specMask, float greyness) {
     #ifdef MATERIAL_RULES
-        // A rule's "full" metal (chrome, brass) is metal whatever its colour; otherwise the guess at the rule's strength.
-        [branch] if (TESR_MaterialRule.x > 0.0f)
-            return TESR_MaterialRule.z > 1.5f ? TESR_MaterialRule.y : saturate(greyness * lerp(TESR_PBRMetal.y, 1.0f, getMetalMask(specMask)) * TESR_MaterialRule.y);
+        // A rule's "full" metal (chrome, brass) is metal whatever its colour; "mask" reads _m.r; otherwise the guess at the rule's strength.
+        [branch] if (TESR_MaterialRule.x > 0.0f) {
+            #if !defined(ENV_NO_MASK) && !defined(NVR_SLOT_TIGHT)
+            if (TESR_MaterialRule.z > 1.25f && TESR_MaterialRule.z < 1.75f) return saturate(RmaosValue.g * TESR_MaterialRule.y);
+            #endif
+            return TESR_MaterialRule.z > 1.75f ? TESR_MaterialRule.y : saturate(greyness * lerp(TESR_PBRMetal.y, 1.0f, getMetalMask(specMask)) * TESR_MaterialRule.y);
+        }
     #endif
     return saturate(greyness * lerp(TESR_PBRMetal.y, 1.0f, getMetalMask(specMask)) * TESR_PBRMetal.x);
 }

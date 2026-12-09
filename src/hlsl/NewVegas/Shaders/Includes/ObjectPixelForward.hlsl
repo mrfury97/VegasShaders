@@ -845,9 +845,17 @@ PS_OUTPUT main(PS_INPUT IN) {
         // UNOFFICIAL 2026-11-15 DeferredTransparents (Includes/ForwardPlus.hlsl): every lamp of the pixel's froxel from the frame's table, in
         // place of the game's lamps compiled out above (the bumped normal: G-buffer v2's derivative frame where it is compiled in)
         #if CAPTURED_NORMALS_ON >= 4 && !defined(ONLY_SPECULAR)
-            lighting += FPLampSum(IN.shadowWorldPos.xyz, FPUnit(gbShadingNormal, faceNormal), SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f, surface.rgb, rough, 0.0f);
+            #ifdef METAL
+                lighting += FPLampSum(IN.shadowWorldPos.xyz, FPUnit(gbShadingNormal, faceNormal), SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f, surface.rgb, lerp(rough, metalRoughness, metallic), metallic);
+            #else
+                lighting += FPLampSum(IN.shadowWorldPos.xyz, FPUnit(gbShadingNormal, faceNormal), SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f, surface.rgb, rough, 0.0f);
+            #endif
         #else
-            lighting += FPLampSum(IN.shadowWorldPos.xyz, FPUnit(faceNormal, faceNormal), SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f, surface.rgb, rough, 0.0f);
+            #ifdef METAL
+                lighting += FPLampSum(IN.shadowWorldPos.xyz, FPUnit(faceNormal, faceNormal), SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f, surface.rgb, lerp(rough, metalRoughness, metallic), metallic);
+            #else
+                lighting += FPLampSum(IN.shadowWorldPos.xyz, FPUnit(faceNormal, faceNormal), SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f, surface.rgb, rough, 0.0f);
+            #endif
         #endif
     #endif
 

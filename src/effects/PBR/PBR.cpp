@@ -4,6 +4,7 @@
 #include "../../core/CapturedNormals.h"	// UNOFFICIAL 2026-10-29 ShadowContrast (the game's lamp passes)
 #include "../../core/LinearPreDecode.h"
 #include "../../core/RainState.h"	// UNOFFICIAL 2026-11-12 RainStateGuard
+#include "../../core/MaterialRules.h"
 
 void PBRShaders::RegisterConstants() {
 	ShaderManager* sm = TheShaderManager;
@@ -262,6 +263,26 @@ void PBRShaders::UpdateSettings() {
 		out.RmaosMetalnessScale = std::clamp(RmaosScaleOr1(g.section, "MetalnessScale"), 0.0f, 2.0f);	// UNOFFICIAL 2026-10-18 (_rmaos maps)
 		out.RmaosAOScale = std::clamp(RmaosScaleOr1(g.section, "AOScale"), 0.0f, 2.0f);
 		out.RmaosRoughnessScale = std::clamp(RmaosScaleOr1(g.section, "RoughnessScale"), 0.25f, 2.0f);
+	}
+	{
+		static float sLastMatSig[11] = { -1.0f };
+		const float curSig[11] = {
+			MaterialRulesSettings.Enabled ? 1.0f : 0.0f,
+			MaterialRulesSettings.MetalOn ? 1.0f : 0.0f,
+			MaterialRulesSettings.DebugView ? 1.0f : 0.0f,
+			RmaosSettings.On ? 1.0f : 0.0f,
+			RmaosSettings.Occlusion,
+			RmaosSettings.MetalFromMap ? 1.0f : 0.0f,
+			Settings.Default.RmaosAOScale,
+			Settings.Rain.RmaosAOScale,
+			Settings.Night.RmaosAOScale,
+			Settings.NightRain.RmaosAOScale,
+			Settings.Interiors.RmaosAOScale,
+		};
+		if (memcmp(sLastMatSig, curSig, sizeof(curSig)) != 0) {
+			if (sLastMatSig[0] >= 0.0f) MaterialRules::BumpMaterialRevision();
+			memcpy(sLastMatSig, curSig, sizeof(curSig));
+		}
 	}
 }
 

@@ -712,14 +712,14 @@ void main() {
             if (metalFromMap) {
                 metal = clamp(rmaos.g, 0.0, 1.0);
             } else if (isEnvMapped) {
-                const float envMaskVal = (inst.tex.w != 0u) ? sampleBindless(inst.tex.w, smpIdx, v_uv, mipBias).g : mix(gloss, 1.0, 0.0);
+                const float envMaskVal = mix(gloss, 1.0, 0.0);
                 metal = clamp(inst.matParams.y * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
             } else if (inst.matParams.y > 0.0) {
                 metal = clamp(inst.matParams.y, 0.0, 1.0) * f.pbrEnv.w;
             }
         } else if (isEnvMapped) {
             const float envMaskVal = (inst.tex.w != 0u)
-                ? sampleBindless(inst.tex.w, smpIdx, v_uv, mipBias).g
+                ? sampleBindless(inst.tex.w, smpIdx, objUV, mipBias).r
                 : mix(gloss, 1.0, inst.matParams2.y);
             metal = clamp(inst.matParams.y * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
             if (metal > 0.001) {
@@ -731,14 +731,29 @@ void main() {
                 }
                 rough = mix(rough, metalRough, metal);
             }
-        } else if (inst.matParams.y > 0.0) {
-            metal = clamp(inst.matParams.y, 0.0, 1.0);
+        } else {
+            const int metalMode = (inst.matParams2.y >= 9.5) ? int(floor(inst.matParams2.y - 10.0 + 0.5)) : 0;
+            float metalMaskW = gloss;
+            if (metalMode == 3) {
+                metal = clamp(inst.matParams.y, 0.0, 1.0);
+            } else if (metalMode == 2 && inst.tex.w != 0u) {
+                const float maskR = sampleBindless(inst.tex.w, smpIdx, objUV, mipBias).r;
+                metal = clamp(maskR * inst.matParams.y, 0.0, 1.0);
+                metalMaskW = maskR;
+            } else if (metalMode == 1 || metalMode == 2 || metalMode == 4) {
+                const float peak = max(max(albedoStored.r, albedoStored.g), albedoStored.b);
+                const float chroma = (peak - min(min(albedoStored.r, albedoStored.g), albedoStored.b)) / max(peak, 0.001);
+                const float greyness = 1.0 - smoothstep(f.pbrMetal.z, max(f.pbrMetal.w, f.pbrMetal.z + 0.001), chroma);
+                const float maskMix = mix(f.pbrMetal.y, 1.0, smoothstep(0.05, 0.45, gloss));
+                const float strength = (metalMode == 4) ? f.pbrEnv.w : inst.matParams.y;
+                metal = clamp(greyness * maskMix * strength, 0.0, 1.0);
+            }
             if (metal > 0.001) {
                 float metalRough = clamp((inst.matParams.x >= 0.0)
-                    ? mix(inst.matParams2.w, inst.matParams.x, gloss)
-                    : mix(f.pbrEnv.y, f.pbrEnv.z, gloss), 0.02, 1.0);
+                    ? mix(inst.matParams2.w, inst.matParams.x, metalMaskW)
+                    : mix(f.pbrEnv.y, f.pbrEnv.z, metalMaskW), 0.02, 1.0);
                 if (bridgeT > 0.0) {
-                    metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * gloss);
+                    metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * metalMaskW);
                 }
                 rough = mix(rough, metalRough, metal);
             }

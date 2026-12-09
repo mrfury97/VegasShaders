@@ -2,6 +2,7 @@
 // Hybrid Vulkan GPU-driven static world renderer paired with DXVK fork patch 0038 (ID3D9NvrExtBindless).
 
 #include "GpuDrivenWorld.h"
+#include "MaterialRules.h"
 #include "DxvkCompute.h"
 #include "GpuProfiler.h"
 #include "DeferredRenderer.h"
@@ -182,8 +183,9 @@ namespace {
 		float  terrainVarExtra[4];
 		float  parallaxData[4];
 		float  outerDelta[4];
+		float  pbrMetal[4];
 	};
-	static_assert(sizeof(GpuWorldFrame) == 1136, "GpuWorldFrame must match GpuWorldCommon.glsl (1136 bytes)");
+	static_assert(sizeof(GpuWorldFrame) == 1152, "GpuWorldFrame must match GpuWorldCommon.glsl (1152 bytes)");
 
 	struct alignas(16) GpuGrassFrame {
 		float  vpRows[4][4];
@@ -614,6 +616,7 @@ namespace {
 	std::unordered_map<IDirect3DBaseTexture9*, UINT> sSteadyTexSlots;
 	std::unordered_map<const NiGeometry*, GeoClaimCacheEntry> sGeoClaimCache;
 	UInt32                       sGeoClaimCacheRev = 0u;
+	UInt32                       sGeoClaimCacheMatRev = 0u;
 	uint32_t                     sGeoClaimCacheOuterGen = 0u;
 	double                       sCamOrigin[3] = {};
 	bool                         sUseHdr       = false;
@@ -2408,7 +2411,7 @@ namespace {
 		}
 
 		const bool hasRmaos = (matInfo.rmaosTex != nullptr);
-		const bool useEnvMap = !hasRmaos && isEnvMapped && matInfo.envLive;
+		const bool useEnvMap = isEnvMapped && matInfo.envLive && (!hasRmaos || !matInfo.rmaosMetalFromMap);
 		const bool isParallax = wantParallax && !isSkinned && !isStaticDecal && !hasRmaos && !useEnvMap && (tex[3] && *tex[3]);
 		if (wantParallax && !isParallax) return FailPass(FbParallax);
 		UINT envMaskSlot = 0;
@@ -2416,7 +2419,7 @@ namespace {
 			if (!RegisterRawTexture(matInfo.rmaosTex, envMaskSlot)) return FailPass(FbTexReg);
 		} else if (isParallax) {
 			if (!RegisterSourceTexture(*tex[3], envMaskSlot)) return FailPass(FbTexReg);
-		} else if (useEnvMap && tex[5] && *tex[5]) {
+		} else if ((useEnvMap || matInfo.metalMode == 2u) && tex[5] && *tex[5]) {
 			RegisterSourceTexture(*tex[5], envMaskSlot);
 		}
 
@@ -2495,15 +2498,22 @@ namespace {
 		inst.tex[3] = envMaskSlot;
 
 		inst.matParams[0] = matInfo.roughMin;
-		if (hasRmaos && matInfo.rmaosMetalFromMap) {
-			inst.matParams[1] = (matInfo.hasRule && matInfo.metal <= 0.0f) ? -1.0f : 0.0f;
+		float rmaosPacked = 0.0f;
+		if (hasRmaos) {
+			if (matInfo.rmaosMetalFromMap) {
+				inst.matParams[1] = (matInfo.hasRule && matInfo.metal <= 0.0f) ? -1.0f : 0.0f;
+			} else {
+				inst.matParams[1] = useEnvMap ? (std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount) : matInfo.metal;
+			}
+			rmaosPacked = -(1.0f + std::clamp(matInfo.rmaosAoStrength, 0.0f, 4.0f) + (matInfo.rmaosMetalFromMap ? 8.0f : 0.0f));
+		} else if (useEnvMap) {
+			inst.matParams[1] = std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount;
+			rmaosPacked = matInfo.envNoMask;
 		} else {
-			inst.matParams[1] = useEnvMap ? (std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount) : matInfo.metal;
+			const UInt8 effMetalMode = (matInfo.metalMode == 2u && envMaskSlot == 0u) ? 1u : matInfo.metalMode;
+			inst.matParams[1] = matInfo.metal;
+			rmaosPacked = 10.0f + (float)effMetalMode;
 		}
-
-		const float rmaosPacked = hasRmaos
-			? -(1.0f + std::clamp(matInfo.rmaosAoStrength, 0.0f, 4.0f) + (matInfo.rmaosMetalFromMap ? 8.0f : 0.0f))
-			: (useEnvMap ? matInfo.envNoMask : 0.04f);
 
 		const NiMaterialProperty* mat = (const NiMaterialProperty*)g->propertyState.m_spMaterialProperty;
 		const float baseShine = std::clamp(mat ? mat->fShine : 10.0f, 2.0f, 2048.0f);
@@ -2988,11 +2998,13 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	if ((sInnerFrameSeq % 300u) == 0u) sSteadyTexSlots.clear();
 	TESObjectCELL* cell = Player ? Player->parentCell : nullptr;
 	const uint32_t curOuterGen = OuterRingLod::GetShadowGeneration();
-	if (sGeoClaimCacheRev != sSettingsRev || sGeoClaimCacheOuterGen != curOuterGen ||
+	const uint32_t curMatRev = MaterialRules::MaterialRevision();
+	if (sGeoClaimCacheRev != sSettingsRev || sGeoClaimCacheMatRev != curMatRev || sGeoClaimCacheOuterGen != curOuterGen ||
 	    cell != sLastCell || sGeoClaimCache.size() > 8192u) {
 		sGeoClaimCache.clear();
 		sSteadyTexSlots.clear();
 		sGeoClaimCacheRev = sSettingsRev;
+		sGeoClaimCacheMatRev = curMatRev;
 		sGeoClaimCacheOuterGen = curOuterGen;
 	}
 	if (cell != sLastCell) {
@@ -3443,6 +3455,10 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	frame.pbrEnv[1] = pbr ? pbr->Constants.MetalLook.x    : 0.55f;
 	frame.pbrEnv[2] = pbr ? pbr->Constants.MetalLook.y    : 0.18f;
 	frame.pbrEnv[3] = pbr ? pbr->Constants.Metal.x        : 0.0f;
+	frame.pbrMetal[0] = pbr ? pbr->Constants.Metal.x      : 0.0f;
+	frame.pbrMetal[1] = pbr ? pbr->Constants.Metal.y      : 0.0f;
+	frame.pbrMetal[2] = pbr ? pbr->Constants.Metal.z      : 0.15f;
+	frame.pbrMetal[3] = pbr ? pbr->Constants.Metal.w      : 0.35f;
 
 	const TAAEffect* taa = TheShaderManager ? TheShaderManager->Effects.TAA : nullptr;
 	const float mipBias = taa ? (std::clamp)(taa->WorldMipBias(), -3.0f, 0.0f) : 0.0f;

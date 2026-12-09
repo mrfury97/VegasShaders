@@ -447,7 +447,7 @@ float4 main(PS_IN IN, out float depth : DEPTH DL_SKIN_SPEC_OUT) : COLOR0 {
                 const float4 m = tex2Dlod(DL_Material, uv4); \
                 const float3 N = DL_NORMAL(m, uv4); \
                 const float3 lit = DL_Debug.x > 0.5f && DL_Debug.x < 1.5f ? color * DL_DEBUG_ATT(att) : LIGHT_FN(DL_LIT_VECTOR(toLamp, N), att, color, -ray, N, \
-                    tex2Dlod(DL_Albedo, uv4).rgb, GBufferRoughness(m.b), saturate((m.r - floor(m.r)) / 0.49f)); \
+                    tex2Dlod(DL_Albedo, uv4).rgb, GBufferRoughness(m.b), saturate((m.r - floor(m.r + 0.004f)) / 0.484375f)); \
                 light += lit * shadow; \
             } \
         } \

@@ -528,7 +528,7 @@ vec4 GBufferMaterial(vec2 uv) {
     if (abs(model - 5.0) < 0.5) return vec4(1.0, 0.0, 0.5, 0.0);
     float b = m.b < -1.99 && m.b > -3.01 ? -2.0 - m.b : m.b;   // (the path tracer's matte code back to the roughness)
     if (b < 0.0) return vec4(0.0);                              // no roughness recorded
-    float metal = saturate((m.r - floor(m.r)) / 0.49);
+    float metal = abs(model - 4.0) < 0.5 ? 0.0 : saturate((m.r - floor(m.r + 0.004)) / 0.484375);
     // Terrain (4) uses floor/wet rule (0.5); solid world/gear/cloth/SSS objects (1..3, 11..14) get 1.0 (all-surface) when specular or metal,
     // and 0.6 when diffuse-only (eligible for wet walls & gentle probe tier).
     float kind = abs(model - 4.0) < 0.5 ? 0.5 : (spec > 0.5 || metal > 0.02 ? 1.0 : 0.6);
@@ -659,7 +659,7 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
             float wb = written.b < -1.99 && written.b > -3.01 ? -2.0 - written.b : written.b;
             if (written.r > 0.5 && wb >= 0.0) {
                 partRough = saturate(wb);
-                partMetal = saturate((written.r - floor(written.r + 0.004)) / 0.49);
+                partMetal = saturate((written.r - floor(written.r + 0.004)) / 0.484375);
                 hasPartRough = true;
             }
         }
@@ -670,7 +670,7 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
                 float wb = written.b < -1.99 && written.b > -3.01 ? -2.0 - written.b : written.b;
                 if (written.r > 0.5 && wb >= 0.0) {
                     partRough = saturate(wb);
-                    partMetal = saturate((written.r - floor(written.r + 0.004)) / 0.49);
+                    partMetal = saturate((written.r - floor(written.r + 0.004)) / 0.484375);
                 }
             }
             float baseRough = clamp(partRough * MaterialRoughnessScale, 0.02, 1.0);

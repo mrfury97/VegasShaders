@@ -70,7 +70,7 @@ void main() {
                 if (!(model > 3.5 && model < 10.5)) {
                     const float b = (rawM.b < -1.99 && rawM.b > -3.01) ? (-2.0 - rawM.b) : rawM.b;
                     if (b >= 0.0) {
-                        const float metal = saturate((rawM.r - floor(rawM.r)) / 0.49);
+                        const float metal = abs(model - 4.0) < 0.5 ? 0.0 : saturate((rawM.r - floor(rawM.r + 0.004)) / 0.484375);
                         if (spec > 0.5 || metal > 0.02) {
                             const float rEff = clamp(saturate(b) * MaterialRoughnessScale, 0.02, 1.0);
                             const float maxRough = max(cb.material.y, 0.05);

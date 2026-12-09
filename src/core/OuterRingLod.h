@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "AssetBank.h"
+#include "MaterialRules.h"
 #include "../NewVegas/nvse/Game.h"
 #include "../NewVegas/nvse/GameNi.h"
 #include "../NewVegas/Managers.h"
@@ -28,6 +29,7 @@ struct OuterMatResolved {
 	float   envAmount = 0.0f;
 	float   envNoMask = 0.04f;
 	uint8_t matClass = 1u;
+	uint8_t metalMode = 0u;
 	bool    hasRule  = false;
 	bool    envLive  = false;
 	bool    noHighlightGlobal = false;
@@ -208,6 +210,7 @@ namespace detail {
 	inline float    LastShadowGenTerR   = 0.0f;
 	inline float    LastShadowGenObjR   = 0.0f;
 	inline uint32_t LastMatSettingsRev  = 0xFFFFFFFFu;
+	inline uint32_t LastMatRev          = 0u;
 	inline uint32_t DisabledPollCursor  = 0u;
 
 	inline void ResetSlotPools() {
@@ -1895,15 +1898,16 @@ namespace detail {
 
 				const bool isSpecular  = (fl & 0x0004u) != 0u;
 				const bool isEnvMapped = (fl & 0x4000u) != 0u;
-				const bool useEnvMap   = !isOuterGrass && (rmaosSlot == 0u) && isEnvMapped && mr.envLive;
+				const bool useEnvMap   = !isOuterGrass && isEnvMapped && mr.envLive && (rmaosSlot == 0u || !mr.rmaosMetalFromMap);
 				if (!useEnvMap) fl &= ~0x4000u;
 				if (mr.noHighlightGlobal && !isSpecular && !useEnvMap) fl |= 0x0080u;
 				inst.geom[3] = fl;
 
+				const uint8_t effMetalMode = (!useEnvMap && rmaosSlot == 0u && mr.metalMode == 2u && envMaskSlot == 0u) ? 1u : mr.metalMode;
 				inst.tex[0] = diffSlot;
 				inst.tex[1] = normSlot;
 				inst.tex[2] = glowSlot;
-				inst.tex[3] = (rmaosSlot != 0u) ? rmaosSlot : (useEnvMap ? envMaskSlot : 0u);
+				inst.tex[3] = (rmaosSlot != 0u) ? rmaosSlot : ((useEnvMap || effMetalMode == 2u) ? envMaskSlot : 0u);
 
 				const float baseShine = std::clamp(src.specPower, 2.0f, 2048.0f);
 				const float packedShine = mr.replaceAuthored ? -baseShine : baseShine;
@@ -1925,7 +1929,7 @@ namespace detail {
 					inst.matParams[2]  = src.emit[0];
 					inst.matParams[3]  = src.emit[1];
 					inst.matParams2[0] = src.emit[2];
-					inst.matParams2[1] = useEnvMap ? mr.envNoMask : 0.04f;
+					inst.matParams2[1] = useEnvMap ? mr.envNoMask : (10.0f + (float)effMetalMode);
 					inst.matParams2[2] = packedShine;
 					inst.matParams2[3] = mr.roughMax;
 				}
@@ -1958,10 +1962,12 @@ namespace detail {
 			detail::HasOuterAnchor   = true;
 			detail::StaticInstsDirty = true;
 		}
-		if (TheSettingManager) {
-			const uint32_t rev = TheSettingManager->SettingsRevision;
-			if (rev != detail::LastMatSettingsRev) {
+		{
+			const uint32_t rev = TheSettingManager ? TheSettingManager->SettingsRevision : 0u;
+			const uint32_t matRev = MaterialRules::MaterialRevision();
+			if (rev != detail::LastMatSettingsRev || matRev != detail::LastMatRev) {
 				detail::LastMatSettingsRev = rev;
+				detail::LastMatRev = matRev;
 				detail::MatCache.clear();
 				detail::StaticInstsDirty = true;
 			}

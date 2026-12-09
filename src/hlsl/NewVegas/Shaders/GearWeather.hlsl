@@ -151,7 +151,7 @@ PS_OUT main(PS_IN IN) {
         o.material = m;
         return o;
     }
-    float metal = saturate((m.r - floor(m.r + 0.004f)) / 0.49f);
+    float metal = saturate((m.r - floor(m.r + 0.004f)) / 0.484375f);
     const bool hasN = abs(m.g) <= 1.001f;
     const float3 Ns = GWDecode(normals.rg);
     float3 N = hasN ? GWDecode(m.ga) : Ns;

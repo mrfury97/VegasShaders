@@ -185,7 +185,7 @@ float4 main(PS_IN IN, out float depth : DEPTH) : COLOR0 {
     // (2026-11-16 fd-sunvis) the deferred passes' one decode (Includes/Object.hlsl GBufferRoughness): the foliage records' 2 + sun weight fully
     // rough as before; none (-1) and the land's old -8 .. -6 fully rough (0.7 here until then)
     const float roughness = GBufferRoughness(m.b);
-    const float metal = saturate((m.r - floor(m.r)) / 0.49f);
+    const float metal = abs(FDModel(m.r) - 4.0f) < 0.5f ? 0.0f : saturate((m.r - floor(m.r + 0.004f)) / 0.484375f);
     SetDiffuseEnergyKeep(N, -ray, roughness);
     const float3 albedo = tex2Dlod(FL_Albedo, uv4).rgb;
 #if CAPTURED_NORMALS_ON >= 4

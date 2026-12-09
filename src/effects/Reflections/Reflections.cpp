@@ -428,7 +428,7 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x62529F7Au }, { "ReflectionsRTResolve", 0xC51BFD11u }, { "ReflectionsRayGen", 0xE1846CFFu }, { "ReflectionsTemporal", 0xBDC10E74u },
+		{ "ReflectionsComposite", 0xB969AFADu }, { "ReflectionsRTResolve", 0xC51BFD11u }, { "ReflectionsRayGen", 0x4B5A6D63u }, { "ReflectionsTemporal", 0x4C4C068Fu },
 		{ "ReflectionsCapture", 0x48C95434u }, { "ReflectionsFilter", 0xD2A3D198u },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
@@ -1037,6 +1037,18 @@ bool ReflectionsEffect::MaterialCopySkipped() {
 	if (!GBufferFrame()) return false;
 	if (!(Settings.RtWeapon > 0.0f && RtWanted())) return true;
 	return CapturedNormals::VmCapturedThisFrame(TheFrameRateManager->FrameNumber);
+}
+
+bool ReflectionsEffect::MaterialCopyLikelySkipped() const {
+	if (!FdIndirect::Base() || !FdIndirect::Key("UnifiedReflections")) return false;
+	if (TAAEffect::UpscaledBeforeEffects()) return false;
+	const bool vulkan = !ExtFailed && DxvkCompute::PassesOnRect() && !DxvkCompute::KeptOnD3D9(Name);
+	if (!vulkan && !FdIndirect::UnifiedCompiledIn()) return false;
+	if (Settings.RtWeapon > 0.0f && RtWanted()) {
+		if (!TheSettingManager || TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredFirstPerson") == 0)
+			return false;
+	}
+	return true;
 }
 
 // UNOFFICIAL 2026-11-20/30 unified reflections: with UnifiedReflections active outdoors in a wet frame, this effect owns wet reflections

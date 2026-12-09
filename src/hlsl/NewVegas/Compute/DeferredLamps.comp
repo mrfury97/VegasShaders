@@ -362,18 +362,11 @@ float EvalLampAtt(float att, bool shaped, float exponent) {
 
 // Evaluate interior directional fill under PbrV2 with full Chan 2018 rough diffuse and physical GGX specular.
 vec3 EvalPbrV2IntDir(PbrV2Pixel v2px, bool hasSpecBit, float v2Rough, float metal, vec3 gradedAlbedo, float pixelCav, vec3 N, vec3 V, vec3 Lsun, vec3 intRad) {
-    if (!hasSpecBit && metal < 0.05) {
-        return PbrDiffuseOnly(gradedAlbedo, metal, v2Rough, N, V, Lsun) * intRad;
-    }
     return PbrV2Light(v2px, N, V, Lsun, Lsun, 1.0) * intRad;
 }
 
-// Evaluate interior point-lamp lighting under PbrV2 while keeping non-SPECULAR matte walls/floors/ceilings diffuse-only.
+// Evaluate interior point-lamp lighting under PbrV2 with unified Chan diffuse + physical GGX specular.
 vec3 EvalPbrV2IntLamp(PbrV2Pixel v2px, bool hasSpecBit, float v2Rough, float metal, vec3 gradedAlbedo, float pixelCav, vec3 N, vec3 V, vec3 toLamp, float toLampLen, float bulbRadius, vec3 rad) {
-    if (!hasSpecBit && metal < 0.05) {
-        const vec3 L = toLamp * (1.0 / toLampLen);
-        return gradedAlbedo * ((1.0 - metal) * max(dot(N, L), 0.0)) * rad;
-    }
     return PbrV2Lamp(v2px, N, V, toLamp, toLampLen, bulbRadius) * rad;
 }
 
@@ -547,8 +540,7 @@ vec3 SkinShadow(float sh) {
 }
 
 vec3 SkinLinearColor(vec3 c) {
-    if (HasFlag(kFlagLinearLighting) && cb.linearLighting.x > 1.0) return c;
-    return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+    return LinColor(sqrt(max(c, vec3(0.0))));
 }
 
 vec3 SkinTransmittance(float d) {
@@ -1061,7 +1053,7 @@ void main() {
         (abs(baseModel - 4.0) > 0.5 || cb.dlLand.y > 0.5) &&
         abs(baseModel - 8.0) > 0.5 && abs(baseModel - 9.0) > 0.5 && abs(baseModel - 10.0) > 0.5;
     const bool wantIntIbl = intPbrV2 && intSurfaceOk;
-    const bool wantIntSd = (cb.spare.z > 0.001) && intSurfaceOk &&
+    const bool wantIntSd = (cb.spare.z > 0.001 || cb.spare.w > 0.001) && intSurfaceOk &&
         abs(baseModel - 5.0) > 0.5 && abs(baseModel - 7.0) > 0.5 && abs(mat4v.g) <= 1.001;
     const bool wantIntIndirect = wantIntIbl || wantIntSd;
     if (!wantLamps && !wantIntDir && !wantIntIndirect) return;
@@ -1132,7 +1124,7 @@ void main() {
         (abs(baseModel - 4.0) > 0.5 || cb.dlLand.y > 0.5) &&
         abs(baseModel - 8.0) > 0.5 && abs(baseModel - 9.0) > 0.5 && abs(baseModel - 10.0) > 0.5;
     const bool wantIntIbl = intPbrV2 && intSurfaceOk;
-    const bool wantIntSd = (cb.spare.z > 0.001) && intSurfaceOk &&
+    const bool wantIntSd = (cb.spare.z > 0.001 || cb.spare.w > 0.001) && intSurfaceOk &&
         abs(baseModel - 5.0) > 0.5 && abs(baseModel - 7.0) > 0.5 && abs(mat4v.g) <= 1.001;
     const bool wantIntIndirect = wantIntIbl || wantIntSd;
     if (!wantLamps && !wantIntDir && !wantIntIndirect) return;
@@ -1200,7 +1192,7 @@ void main() {
     }
     const vec3 V = -ray;
     const float rawRough = GBufferRoughness(mat4v.b);
-    const float rawMetal = clamp((mat4v.r - floor(mat4v.r)) / 0.49, 0.0, 1.0);
+    const float rawMetal = DecodeGBufferMetal(mat4v.r);
     const bool pbrV2 = HasFlag(kFlagPbrV2);
     const bool isLand = HasFlag(kFlagLandEnabled) && cb.dlLand.x > 0.5 && abs(floor(mat4v.r + 0.01) - 20.0) < 0.5;
     const bool objScale = !isDeferredSkin && !isLand;
@@ -1281,7 +1273,13 @@ void main() {
 #endif
 
     const float objModel = FDModel(mat4v.r);
-    const float pixelCav = 1.0;
+    const float cavStrength = cb.spare.w * max(cb.pbrData.x, 0.0);
+    const float cavDistFade = 1.0 - smoothstep(2500.0, 7000.0, norm4.b);
+    const float pixelCav = (!isDeferredSkin && !isLand && !HasFlag(kFlagViewModel) &&
+        abs(objModel - 5.0) > 0.5 && abs(objModel - 7.0) > 0.5 && abs(objModel - 8.0) > 0.5 &&
+        v2 && abs(mat4v.g) <= 1.001 && cavStrength > 0.001 && cavDistFade > 0.001)
+        ? EvalMicroCavity(px, N, smoothN, norm4.b, cavStrength, cavDistFade)
+        : 1.0;
 
     // PBR v2: the pixel's surface once, for every lamp. A lamp's bulb has a size ([Shaders.PointShadows] lamp size, the one
     // its soft shadows use; 5 units, about 7 cm, when that is off), so its highlight is a small disc, not a point.
@@ -1550,7 +1548,11 @@ void main() {
             const bool grassF = FDFoliageIsGrass(mat4v.g) > 0.5;
             light += albedo4.rgb * hueF * FoliageSunWeightOf(mat4v.b) + (grassF ? hueF * FoliageHighlightOf(FDFoliageHighlightEnc(mat4v.g)) : vec3(0.0));
         } else if (sunLand) {
-            light += albedo4.rgb * shades(N, Lsun) * sunLin * sunVis;
+            if (pbrV2 && cb.dlLand.y > 0.5) {
+                light += PbrV2Light(v2px, N, V, Lsun, Lsun, 1.0) * (sunLin * (cb.dlLand.w * sunVis));
+            } else {
+                light += albedo4.rgb * shades(N, Lsun) * sunLin * sunVis;
+            }
         } else {
             const float dirMicro = wantIntSd
                 ? EvalLampMicroShadow(pixelCav, clamp(dot(N, Lsun), 0.0, 1.0), max(dot(smoothFacingN, Lsun), 0.0))
@@ -1591,7 +1593,11 @@ void main() {
             const bool grassF = FDFoliageIsGrass(mat4v.g) > 0.5;
             light += albedo4.rgb * hueF * FoliageSunWeightOf(mat4v.b) + (grassF ? hueF * FoliageHighlightOf(FDFoliageHighlightEnc(mat4v.g)) : vec3(0.0));
         } else if (sunLand) {
-            light += albedo4.rgb * shades(N, Lsun) * sunLin * sunVis;
+            if (pbrV2 && cb.dlLand.y > 0.5) {
+                light += PbrV2Light(v2px, N, V, Lsun, Lsun, 1.0) * (sunLin * (cb.dlLand.w * sunVis));
+            } else {
+                light += albedo4.rgb * shades(N, Lsun) * sunLin * sunVis;
+            }
         } else if (pbrV2) {
             const float dirMicro = wantIntSd
                 ? EvalLampMicroShadow(pixelCav, clamp(dot(N, Lsun), 0.0, 1.0), max(dot(smoothFacingN, Lsun), 0.0))

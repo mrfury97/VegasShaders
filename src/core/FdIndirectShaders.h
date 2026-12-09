@@ -64,7 +64,7 @@ namespace FdIndirectShaders {
 		"  if (Q.x > 0.5f) { float r = tex2Dlod(VM, float4(uv, 0.0f, 0.0f)).x; if (Q.y > 0.5f ? r > 0.0f : r < 0.99999f) clip(-1.0f); }"
 		"  float4 m = tex2D(M, uv); clip(m.r - 0.5f);"
 		"  float c = floor(m.r + 0.01f); float spec = c >= 16.0f ? 1.0f : 0.0f; float model = c - 16.0f * spec;"
-		"  float metal = saturate(frac(m.r) / 0.49f);"
+		"  float metal = abs(model - 4.0f) < 0.5f ? 0.0f : saturate((m.r - floor(m.r + 0.004f)) / 0.484375f);"
 		"  if (model > 4.5f && model < 9.5f) return float4(1.0f, 0.0f, 0.5f, 0.0f);"
 		"  float b = m.b < -1.99f && m.b > -3.01f ? -2.0f - m.b : m.b; clip(b);"
 		"  return float4(saturate(b), metal, (spec > 0.5f || metal > 0.02f) && (model < 3.5f || model > 10.5f) ? 1.0f : 0.5f, 0.0f); }";
@@ -96,7 +96,7 @@ namespace FdIndirectShaders {
 		"  float metal = 0.0f;"
 		"  if (G.y > 0.5f) {"
 		"    float4 m = tex2D(M, uv);"
-		"    metal = m.r > 0.5f ? saturate(frac(m.r) / 0.49f) : 0.0f;"
+		"    metal = (m.r > 0.5f && abs(floor(m.r + 0.01f) - 4.0f) >= 0.5f && abs(floor(m.r + 0.01f) - 20.0f) >= 0.5f) ? saturate((m.r - floor(m.r + 0.004f)) / 0.484375f) : 0.0f;"
 		"  }"
 		"  float gain = G.y > 0.5f ? G.x : 1.0f;"
 		"  return float4(max(a.rgb, 0.0f) * (1.0f - metal) * gain, a.a); }";

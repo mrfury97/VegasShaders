@@ -86,7 +86,7 @@ float4 MainPS(float2 uv : TEXCOORD0, float2 vpos : VPOS) : COLOR0 {
 	bool hairOrEye  = (model > 7.5f && model < 10.5f);
 	bool solidSssPx = (model > 10.5f && model < 15.5f); // 11=wax/plastic, 12=marble, 13=snow, 14=flesh, 15=custom
 
-	float metal = foliagePx ? 0.0f : saturate((m.r - floor(m.r)) / 0.49f);
+	float metal = (foliagePx || landPx) ? 0.0f : saturate((m.r - floor(m.r + 0.004f)) / 0.484375f);
 	float rough = foliagePx ? 0.78f : SssRoughness(m.b);
 	bool explicitCloth = (abs(model - 3.0f) < 0.5f);
 	bool clothPx = !foliagePx && !landPx && !skinPx && !hairOrEye && !solidSssPx && metal < 0.15f && (explicitCloth || rough > 0.65f);

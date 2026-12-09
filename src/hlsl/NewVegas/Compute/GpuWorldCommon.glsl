@@ -83,7 +83,8 @@ struct GpuWorldFrame {
     vec4  terrainVarData;  // TESR_TerrainVariationData: x=latticeScale (0 off), y=heightInfluence, z=startDist, w=fadeRange
     vec4  terrainVarExtra; // TESR_TerrainVariationExtra: x=normalMapsOn
     vec4  parallaxData;    // TESR_ParallaxData: x=heightScale (0 off), y=pbrOn, z=0, w=parallaxLite
-    vec4  outerDelta;      // xyz = curCam - outerAnchor, w = unused (total 1136 bytes)
+    vec4  outerDelta;      // xyz = curCam - outerAnchor, w = unused
+    vec4  pbrMetal;        // TESR_PBRMetal (x=worldStrength, y=worldGreyMetal, z=colourStart, w=colourEnd) (total 1152 bytes)
 };
 
 // geom.w flags:

@@ -85,7 +85,7 @@ void FDSkinSetup(float a, float roughness) {
     skinRoughness = roughness;
     skinSpecScale = mask * 2.0f * TESR_SkinMaterial.x * (1.0f + wet);
     skinThinness = thin;
-    skinCurvature = TESR_SkinDebug.w > 0.5f ? 0.0f : saturate(thin * TESR_SkinMaterial.z);
+    skinCurvature = saturate(thin * TESR_SkinMaterial.z) * (TESR_SkinDebug.w > 0.5f ? 0.55f : 1.0f);
     fdSkinSoft = soft;
     // (SSS v2 Transmission: the transmission from the thickness the sun's shadow map measures, FDSkinSunTransmission, in place of the guess
     // from the curvature; skinThinness feeds nothing else)
@@ -200,7 +200,7 @@ float3 FDSkinLampDiffuse(float3 albedo, float3 N, float3 Ngeo, float3 V, float3 
     const float geometricNdotL = dot(Ngeo, L);
     const float3 scattered = SkinDiffusion(N, Nsoft, L);
     const float3 direct = min(scattered, saturate(dot(N, L)));
-    const float3 wrapped = scattered - direct;
+    const float3 wrapped = (scattered - direct) * float3(1.12f, 0.72f, 0.62f);
     float selfShadowed = saturate((0.05f - geometricNdotL) / 0.15f);
     selfShadowed = selfShadowed * selfShadowed * (3.0f - 2.0f * selfShadowed) * saturate(TESR_SkinLook.z);
     const float3 shadowColor = SkinShadow(1.0f);

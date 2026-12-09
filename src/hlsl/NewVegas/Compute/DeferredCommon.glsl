@@ -27,6 +27,13 @@ float FDModel(float r) {
     return m;
 }
 
+// IEEE FP16 ULP is 1/64 in [16, 32), so 0.49 * 1.0 rounds down to 31/64 = 0.484375.
+// Dividing by 0.484375 restores exact 1.0 for pure metals, and skipping model 4 prevents FD_FAR_LAND_MARK (20 + 1/64) bleeding.
+float DecodeGBufferMetal(float r) {
+    if (abs(FDModel(r) - 4.0) < 0.5) return 0.0;
+    return clamp((r - floor(r + 0.004)) / 0.484375, 0.0, 1.0);
+}
+
 float FDLightFreeKeep(float a) {
     if (HasFlag(kFlagGBufferV2)) return saturate(a > 2.5 ? a - 3.0 : a - 1.0);
     const float base = a < 4.5 ? 3.0 : a < 6.5 ? 5.0 : 7.0;
@@ -232,14 +239,14 @@ PbrV2Pixel PbrV2Setup(vec3 graded, float metal, float r, float dielF0, vec3 N, v
     const float ess = max(dfg.x + dfg.y, 1.0e-3);
     p.s.specScale = vec3(1.0) + f0 * (1.0 / ess - 1.0);
     const float f0Max = max(f0.x, max(f0.y, f0.z));
-    const float pbrSetupF90 = clamp(50.0 * f0Max, 0.0, 1.0);
-    const float reflScale = clamp(1.0 + cb.pbrMath.y, 0.0, 2.0);
-    const float s1 = 1.0 - clamp(r, 0.0, 1.0);
-    const float dielF90 = max(clamp(s1 * s1 * reflScale, 0.0, 1.0), f0Max);
-    const float metalF90 = mix(f0Max, pbrSetupF90, s1 * s1 * smoothstep(0.03, 0.25, f0Max));
-    p.s.f90 = mix(dielF90, metalF90, metal);
+    // PbrDfgLut.h is pre-integrated for F90 = 1.0; keep analytic F90 = clamp(50 * f0Max, 0, 1) to match Kulla-Conty specScale
+    // while reserving roughness-damped F90 strictly for PbrV2IblEnvSpec. Preserve VanillaBridge's capped dielectric diffuse F0 split.
+    p.s.f90 = clamp(50.0 * f0Max, 0.0, 1.0);
     p.s.envSpec = (f0 * dfg.x + vec3(p.s.f90 * dfg.y)) * p.s.specScale;
-    const vec3 kD = max(vec3(1.0) - p.s.envSpec, vec3(0.0)) * (1.0 - metal);
+    const vec3 f0Diff = (metal < 0.05 && dielF0 > 0.04) ? ReflectivityF0Rough(mix(vec3(0.04), p.metalCol, metal), r) : f0;
+    const vec3 specScaleDiff = (metal < 0.05 && dielF0 > 0.04) ? (vec3(1.0) + f0Diff * (1.0 / ess - 1.0)) : p.s.specScale;
+    const vec3 envSpecDiff = (metal < 0.05 && dielF0 > 0.04) ? ((f0Diff * dfg.x + vec3(p.s.f90 * dfg.y)) * specScaleDiff) : p.s.envSpec;
+    const vec3 kD = max(vec3(1.0) - envSpecDiff, vec3(0.0)) * (1.0 - metal);
     p.s.diffuse = graded * kD * dfg.z;
     return p;
 }
@@ -250,10 +257,11 @@ PbrV2Pixel PbrV2Setup(vec3 graded, float metal, float r, float dielF0, vec3 N, v
 const float kPbrV2MatteF0 = 0.025;
 float PbrV2MatteRough(float r) { return r < 0.08 ? 0.78 : clamp(r, 0.55, 0.92); }
 
-// Unified IBL helpers (Lagarde 2014 dominant direction + premultiplied cube unpack + local-light energy match + SpecularOcc).
+// Unified IBL helpers (Lagarde 2014 Eq. 69 dominant direction + premultiplied cube unpack + local-light energy match + SpecularOcc).
 vec3 PbrV2DominantDir(vec3 N, vec3 V, float rough) {
-    const float f = rough * (sqrt(max(1.0 - rough, 0.0)) + rough);
-    return PbrNormalize(mix(reflect(-V, N), N, f));
+    const float s = clamp(1.0 - rough, 0.0, 1.0);
+    const float f = s * (sqrt(s) + rough);
+    return PbrNormalize(mix(N, reflect(-V, N), f));
 }
 float PbrV2CubeLod(float rough, float maxMip, float invCubeStrength) {
     return rough * maxMip * mix(invCubeStrength, 1.0, clamp((rough - 0.2) / 0.3, 0.0, 1.0));
@@ -379,19 +387,20 @@ PbrV2Pixel PbrV2SetupCoat(vec3 graded, float metal, float r, float dielF0, vec3 
     const float NdotV = dot(N, V);
     if (allowNonMetalCoat && pearl > 0.001) {
         const vec3 chamBase = EvalChameleonColor(graded, max(NdotV, 0.0001), pearl, metal);
-        PbrV2Pixel p = PbrV2Setup(mix(graded, chamBase, 0.35), metal, r, dielF0, N, V, clearcoat, 0.0);
+        const vec3 blendedAlbedo = mix(graded, chamBase, 0.35);
+        PbrV2Pixel p = PbrV2Setup(blendedAlbedo, metal, r, dielF0, N, V, clearcoat, 0.0);
         p.metalCol = chamBase;
-        p.s = PbrSetup(mix(graded, chamBase, 0.35), ReflectivityF0Rough(mix(vec3(dielF0), p.metalCol, metal), r), metal, r, NdotV);
-        const float reflScale = clamp(1.0 + cb.pbrMath.y, 0.0, 2.0);
-        const float s1 = 1.0 - clamp(r, 0.0, 1.0);
-        const float f0Max = max(p.s.f0.x, max(p.s.f0.y, p.s.f0.z));
-        const float dielF90 = max(clamp(s1 * s1 * reflScale, 0.0, 1.0), f0Max);
-        const float metalF90 = mix(f0Max, p.s.f90, s1 * s1 * smoothstep(0.03, 0.25, f0Max));
-        p.s.f90 = mix(dielF90, metalF90, metal);
-        const vec3 dfg = PbrDfg(p.s.NdotV, r);
-        p.s.envSpec = (p.s.f0 * dfg.x + vec3(p.s.f90 * dfg.y)) * p.s.specScale;
-        const vec3 kD = max(vec3(1.0) - p.s.envSpec, vec3(0.0)) * (1.0 - metal);
-        p.s.diffuse = mix(graded, chamBase, 0.35) * kD * dfg.z;
+        if (metal > 0.001) {
+            const vec3 f0 = ReflectivityF0Rough(mix(vec3(dielF0), chamBase, metal), r);
+            const vec3 dfg = PbrDfg(p.s.NdotV, r);
+            const float ess = max(dfg.x + dfg.y, 1.0e-3);
+            p.s.f0 = f0;
+            p.s.specScale = vec3(1.0) + f0 * (1.0 / ess - 1.0);
+            p.s.f90 = clamp(50.0 * max(f0.x, max(f0.y, f0.z)), 0.0, 1.0);
+            p.s.envSpec = (f0 * dfg.x + vec3(p.s.f90 * dfg.y)) * p.s.specScale;
+            const vec3 kD = max(vec3(1.0) - p.s.envSpec, vec3(0.0)) * (1.0 - metal);
+            p.s.diffuse = blendedAlbedo * kD * dfg.z;
+        }
         if (clearcoat > 0.001) p.clearcoat = clearcoat;
         return p;
     }

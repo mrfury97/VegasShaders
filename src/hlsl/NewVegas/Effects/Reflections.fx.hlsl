@@ -285,7 +285,7 @@ float4 GBufferMaterial(float2 uv) {
 	[branch] if (model > 4.5 && model < 9.5) return float4(1.0, 0.0, 0.5, 0.0);
 	float b = m.b < -1.99 && m.b > -3.01 ? -2.0 - m.b : m.b;   // (the path tracer's matte code back to the roughness)
 	[branch] if (b < 0.0) return 0.0;                         // no roughness recorded
-	float metal = saturate(frac(m.r) / 0.49);
+	float metal = abs(model - 4.0) < 0.5 ? 0.0 : saturate((m.r - floor(m.r + 0.004)) / 0.484375);
 	return float4(saturate(b), metal, (spec > 0.5 || metal > 0.02) && (model < 3.5 || model > 10.5) ? 1.0 : 0.5, 0.0);
 }
 // The surface's material: the G-buffer's while TESR_ReflectionsGBuffer.x is 1, else MaterialAware's copy (or none).
