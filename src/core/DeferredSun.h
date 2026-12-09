@@ -12,6 +12,7 @@
 // that DeferredLamps' "deferred record still bound" restore and its F10 lines stay the span's last, as before.
 #include "PbrDfgLut.h"
 #include "CapturedNormals.h"
+#include "MaterialPayload.h"
 #include "DeferredDepth.h"
 #include "DeferredLamps.h"
 #include "LightFreeRecords.h"
@@ -639,6 +640,7 @@ namespace DeferredSun {
 				{ 1, 17, NVR_EXT_BIND_SAMPLED_IMAGE,  17, NVR_EXT_VIEW_2D,   FALSE, 0 }, // t_wetFilm
 				{ 1, 18, NVR_EXT_BIND_SAMPLED_IMAGE,  18, NVR_EXT_VIEW_2D,   FALSE, 0 }, // t_vmCoat
 				{ 1, 19, NVR_EXT_BIND_SAMPLED_IMAGE,  19, NVR_EXT_VIEW_2D,   FALSE, 0 }, // t_vmFlake
+				{ 1, 20, NVR_EXT_BIND_SAMPLED_IMAGE,  20, NVR_EXT_VIEW_2D,   FALSE, 0 }, // t_matPayload
 				{ 2, 0,  NVR_EXT_BIND_UNIFORM_BUFFER, 0,  NVR_EXT_VIEW_2D,   FALSE, 0 }, // Constants
 				{ 0, 0,  NVR_EXT_BIND_SAMPLER,        0,  NVR_EXT_VIEW_2D,   FALSE, 0 }, // linearSampler
 				{ 0, 0,  NVR_EXT_BIND_SAMPLER,        1,  NVR_EXT_VIEW_2D,   FALSE, 4 }, // pointSampler
@@ -862,6 +864,8 @@ namespace DeferredSun {
 		if (sheenPuddleGate) flags |= 1u << 28u;	// kFlagSheenPuddleGate
 		const bool vmCoatLive = Vm.on ? VmCoat::HasVmData(t.Width, t.Height) : VmCoat::HasWorldData(t.Width, t.Height);
 		if (vmCoatLive) flags |= 1u << 29u;	// kFlagVmCoat
+		const bool matPayloadLive = CapturedNormals::PayloadDrawn && CapturedNormals::MaterialPayloadTexture != nullptr;
+		if (matPayloadLive) flags |= 1u << 30u;	// kFlagMatPayload
 		// UNOFFICIAL 2026-11-28 mountain shadows on the sunlight (core/TerrainShadowBridge.h): outdoors, the map live and published this frame,
 		// and SunFar's Vulkan pass running (only it can leave the land's part out on the pixels lit here). The first person too: its
 		// position is near the camera, and SunFar leaves out the pixels the world's G-buffer marks deferred under it.
@@ -952,6 +956,7 @@ namespace DeferredSun {
 			{ 17, NVR_EXT_BIND_SAMPLED_IMAGE, filmTex ? filmTex : depthTex,   0, 0, 0, FALSE },
 			{ 18, NVR_EXT_BIND_SAMPLED_IMAGE, vmCoatLive ? static_cast<IDirect3DBaseTexture9*>(VmCoat::CoatTex) : depthTex,  0, 0, 0, FALSE },
 			{ 19, NVR_EXT_BIND_SAMPLED_IMAGE, vmCoatLive ? static_cast<IDirect3DBaseTexture9*>(VmCoat::FlakeTex) : depthTex, 0, 0, 0, FALSE },
+			{ 20, NVR_EXT_BIND_SAMPLED_IMAGE, matPayloadLive ? static_cast<IDirect3DBaseTexture9*>(CapturedNormals::MaterialPayloadTexture) : depthTex, 0, 0, 0, FALSE },
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                       0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        DxvkCompute::LinearClamp(),       0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        DxvkCompute::PointClamp(),        0, 0, 0, FALSE },
@@ -1073,6 +1078,8 @@ namespace DeferredSun {
 		if (!Vm.on) {
 			if (DeferredWetness::CompiledIn() && linearDepth && DeferredWetness::WetNow() && !toLinear()) return;
 			DeferredWetness::Apply(d, target, linearDepth);
+			if (DeferredWetness::FilmLive && DeferredWetness::FilmTexture)
+				MaterialPayload::SyncWetness(d, DeferredWetness::FilmTexture);
 		}
 		if (!DeferredDepth::Ready() && !linearDepth && !Vm.on) DeferredDepth::FillFrame(d);	// the ray mapping (TESR_DeferredDepthFrame) without the copy
 		if (!Vm.on) LogSources(linearDepth);

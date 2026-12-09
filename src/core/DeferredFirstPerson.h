@@ -50,6 +50,8 @@
 #include "GearWeather.h"
 #include "RtLightUnits.h"
 #include "ScopeOverlay.h"
+#include "ReflMaterial.h"
+#include "MaterialPayload.h"
 
 namespace DeferredFirstPerson {
 	inline const char* kSection = "Main.Main.Quality";
@@ -512,6 +514,7 @@ namespace DeferredFirstPerson {
 		// 2. the weather on the gear (its own targets: the G-buffer's albedo and material)
 		const bool gwApplied = GearWeather::Apply(d, Frame, Eye, box);
 		d->SetRenderTarget(1, nullptr);
+		MaterialPayload::FillRemaining(d, target, !ReflMaterial::FirstPersonLive);
 		// 3. the light passes into the light target, at the mark only. The target is cleared at the mark (a stencil-tested quad, not the box:
 		// a marked pixel outside the parts' bounds must not keep an old frame's light)
 		d->SetRenderTarget(0, LightSurf);

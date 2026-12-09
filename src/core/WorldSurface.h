@@ -100,6 +100,7 @@ namespace WorldSurface {
 				{ 1, 4, NVR_EXT_BIND_STORAGE_IMAGE,  4, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_scene
 				{ 1, 5, NVR_EXT_BIND_STORAGE_IMAGE,  5, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_albedo
 				{ 1, 6, NVR_EXT_BIND_STORAGE_IMAGE,  6, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_material
+				{ 1, 7, NVR_EXT_BIND_STORAGE_IMAGE,  7, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_payload
 				{ 2, 0, NVR_EXT_BIND_UNIFORM_BUFFER, 0, NVR_EXT_VIEW_2D, FALSE, 0 }, // Constants
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        0, NVR_EXT_VIEW_2D, FALSE, 0 }, // pointSampler
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        1, NVR_EXT_VIEW_2D, FALSE, 4 }, // noiseSampler
@@ -150,6 +151,11 @@ namespace WorldSurface {
 		IDirect3DBaseTexture9* depthBind = depthTex
 			? static_cast<IDirect3DBaseTexture9*>(depthTex)
 			: static_cast<IDirect3DBaseTexture9*>(CapturedNormals::Texture);
+		const bool hasPayload = CapturedNormals::PayloadCompiled && CapturedNormals::MaterialPayloadSurface != nullptr && CapturedNormals::PayloadDrawn;
+		if (!CapturedNormals::PayloadDummySurf && !hasPayload) {
+			d->CreateRenderTarget(1, 1, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &CapturedNormals::PayloadDummySurf, NULL);
+		}
+		IDirect3DSurface9* payloadBind = hasPayload ? CapturedNormals::MaterialPayloadSurface : CapturedNormals::PayloadDummySurf;
 		NVR_EXT_RESOURCE_BINDING bindings[] = {
 			{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  CopyTex[1],                       0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLED_IMAGE,  CapturedNormals::Texture,         0, 0, 0, FALSE },
@@ -158,12 +164,14 @@ namespace WorldSurface {
 			{ 4, NVR_EXT_BIND_STORAGE_IMAGE,  target,                           0, 0, 0, FALSE },
 			{ 5, NVR_EXT_BIND_STORAGE_IMAGE,  CapturedNormals::AlbedoSurface,   0, 0, 0, FALSE },
 			{ 6, NVR_EXT_BIND_STORAGE_IMAGE,  CapturedNormals::MaterialSurface, 0, 0, 0, FALSE },
+			{ 7, NVR_EXT_BIND_STORAGE_IMAGE,  payloadBind,                      0, 0, 0, FALSE },
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                       0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        pointSamp,                        0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        noiseSamp,                        0, 0, 0, FALSE },
 		};
 		ComputePush push = {};
 		push.landOut = DeferredWetness::CompiledIn() ? 1u : 0u;
+		push.pad1    = hasPayload ? 1u : 0u;
 		NVR_EXT_DISPATCH_DESC dispatch = {};
 		dispatch.pPipeline = ComputePipeline;
 		dispatch.BindingCount = _countof(bindings);

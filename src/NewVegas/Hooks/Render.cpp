@@ -44,6 +44,7 @@
 #define MIXCHECK_IMPLEMENTATION	// UNOFFICIAL 2026-10-30 NvrDxvkMixCheck: the check's bodies are compiled here, once
 #include "../../core/MixCheck.h"
 #include "../../core/CapturedNormals.h"	// UNOFFICIAL 2026-10-28 CapturedNormals: the main list's surfaces write their smooth normals
+#include "../../core/MaterialPayload.h"
 #include "../../core/VmCoat.h"
 #include "../../core/GBufferCensus.h"	// UNOFFICIAL 2026-11-14 GBufferCensus (test only): every draw of one frame by place, shader, blend and G-buffer write
 #include "../../core/PassSort.h"	// UNOFFICIAL 2026-11-14 PassSort (test only): pass 0xFC sorted by mesh before the main list (FD-BATCH-DESIGN.md iv)
@@ -4237,6 +4238,7 @@ namespace GrassFirst {
 				LARGE_INTEGER t1 = prof ? MainListProf::Now() : LARGE_INTEGER{};
 				if (prof) MainListProf::DefDepthSum += MainListProf::DiffMs(t0, t1);
 				ShaderSplit::MarkStage("DFR SKIN PRE"); DeferredSkin::BeforePasses(dev);
+				MaterialPayload::FillRemaining(dev, nullptr, !ReflMaterial::Writing);
 				ShaderSplit::MarkStage("WORLD SURF"); WorldSurface::Apply(dev);
 				ShaderSplit::MarkStage("BLOOD FLUID"); BloodFluid::Apply(dev);
 				ShaderSplit::MarkStage("HUD RAIN"); HudRainWorld::Apply(dev);

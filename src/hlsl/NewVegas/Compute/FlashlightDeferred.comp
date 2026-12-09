@@ -14,6 +14,7 @@ layout(set = 1, binding = 3) uniform texture2D t_depth;      // DeferredDepth::L
 layout(set = 1, binding = 4) uniform texture2D t_shadowMap;  // spot shadow map (POINT, CLAMP)
 layout(set = 1, binding = 5) uniform texture2D t_cookie;     // flashlight cookie (LINEAR, CLAMP)
 layout(set = 1, binding = 6, rgba16f) uniform image2D i_scene; // Scene HDR RT0
+layout(set = 1, binding = 7) uniform texture2D t_matPayload;   // CapturedNormals::MaterialPayloadTexture (RGBA8)
 
 layout(push_constant) uniform Push {
     uint linearSampler;   // 0: LINEAR, CLAMP (cookie)
@@ -60,10 +61,12 @@ const uint kFlagSceneIsLinear   = 1u << 10u;
 const uint kFlagPbrV2           = 1u << 11u;   // [Shaders.PBR.Main] PbrV2: the PbrCore.glsl BRDF
 const uint kFlagBeamOnly        = 1u << 12u;   // Post-world EffectChain volumetric beam pass (CombinedDepthTexture + optional DepthTextureViewModel)
 const uint kFlagBeamHasVmDepth  = 1u << 13u;   // t_normals holds DepthTextureViewModel in kFlagBeamOnly mode
+const uint kFlagMatPayload      = 1u << 14u;   // Compact RGBA8 material payload (t_matPayload)
 
 bool HasFlag(uint bit) { return (pc.flags & bit) != 0u; }
 
 #include "DeferredCommon.glsl"
+#include "MaterialPayload.glsl"
 
 float vanillaAtt(vec3 toLight, float radius) {
     float r = max(radius, 1.0e-3);
@@ -282,6 +285,15 @@ void main() {
                         float shaped = LampAtt(att);
 
                         float specF0Scalar = v2 ? (isSkin ? 0.028 : (abs(model - 4.0) < 0.5 ? 0.04 : FDSpecF0Decode(stored.a))) : 0.04;
+                        if (HasFlag(kFlagMatPayload) && !isSkin && abs(model - 4.0) >= 0.5 && !foliage) {
+                            const vec4 mp = texelFetch(t_matPayload, px, 0);
+                            if (HasMaterialPayload(mp)) {
+                                float mpMetal, mpRough, mpAo, mpF0;
+                                DecodeMaterialPayload(mp, mpMetal, mpRough, mpAo, mpF0);
+                                metal = clamp(mpMetal * metalScale, 0.0, 1.0);
+                                if (v2) specF0Scalar = mpF0;
+                            }
+                        }
 
                         vec3 lit;
                         if (foliage) {

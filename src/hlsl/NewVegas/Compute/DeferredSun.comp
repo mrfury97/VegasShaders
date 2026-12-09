@@ -34,6 +34,7 @@ layout(set = 1, binding = 16, rgba16f) uniform image2D i_terrainMark; // (review
 layout(set = 1, binding = 17) uniform texture2D t_wetFilm;        // DeferredWetness::FilmTexture (stand-in t_depth unless FilmLive)
 layout(set = 1, binding = 18) uniform texture2D t_vmCoat;         // VmCoat::CoatTex (R=clearcoat, G=flakeCov, B=pearl, A=sharpness)
 layout(set = 1, binding = 19) uniform texture2D t_vmFlake;        // VmCoat::FlakeTex (RG=Jacobian dir, B=tiltMag, A=seed)
+layout(set = 1, binding = 20) uniform texture2D t_matPayload;     // CapturedNormals::MaterialPayloadTexture (RGBA8: metal, rough, rmaosAO, F0)
 
 layout(push_constant) uniform Push {
     uint linearSampler;   // 0: LINEAR, CLAMP (cloud shadow)
@@ -142,6 +143,7 @@ const uint kFlagTerrainShadow    = 1u << 26u;   // (2026-11-28) the land's shado
 const uint kFlagWetFilm          = 1u << 27u;   // DeferredWetness's film target holds this frame's film (DS_WET_FILM)
 const uint kFlagSheenPuddleGate  = 1u << 28u;   // SunSheen: drop it on the land's smooth pixels without film
 const uint kFlagVmCoat           = 1u << 29u;   // VmCoat: per-pixel viewmodel clearcoat + micro-flake layer (t_vmCoat / t_vmFlake)
+const uint kFlagMatPayload       = 1u << 30u;   // Compact RGBA8 material payload (t_matPayload)
 
 #ifdef DS_FAST_PATH
 const uint kDsFastAlwaysOn = kFlagGBufferV2 | kFlagLinearLighting | kFlagDepthIsLinear |
@@ -162,6 +164,7 @@ bool IsDebugView() { return cb.dsCtrl.x > 0.5; }
 
 #define DEFERRED_HAS_SUN_AND_FOLIAGE
 #include "DeferredCommon.glsl"
+#include "MaterialPayload.glsl"
 
 const float kSkinF0 = 0.028;
 const float kSkinLobe0 = 0.72;
@@ -1232,12 +1235,12 @@ void main() {
     const float model = FDModel(m.r);
     const bool land = abs(model - 4.0) < 0.5;
     const float rawR = GBufferRoughness(m.b);
-    const float rawMetal = DecodeGBufferMetal(m.r);
+    float rawMetal = DecodeGBufferMetal(m.r);
     const bool objScale = !skinPx && !land && !foliage;
     const float roughScale = objScale ? max(1.0 + cb.pbrMath.w, 0.05) : 1.0;
     const float metalScale = objScale ? max(1.0 + cb.pbrMath.z, 0.0) : 1.0;
     const float r = (objScale && rawR >= 0.0) ? clamp(rawR * roughScale, 0.04, 1.0) : rawR;
-    const float metal = clamp(rawMetal * metalScale, 0.0, 1.0);
+    float metal = clamp(rawMetal * metalScale, 0.0, 1.0);
     const vec3 L = cb.dsSun.xyz;
     const vec3 sunLin = LinColor(cb.dsSunColor.rgb) * cb.dsSun.w;
     const vec3 Lland = cb.dsLandSun.w > 0.5 ? cb.dsLandSun.xyz : L;
@@ -1246,7 +1249,17 @@ void main() {
     float sunVis, specF0;
     FDSunVisDecode(normals.a, sunVis, specF0);
     sunVis = (land && cb.dsVis.x < 0.5) ? 1.0 : sunVis;
-    const float dsSpecF0 = (cb.dsVis.y > 0.5 && !land) ? specF0 : 0.04;
+    float dsSpecF0 = (cb.dsVis.y > 0.5 && !land) ? specF0 : 0.04;
+    float payloadRmaosAo = 1.0;
+    if (HasFlag(kFlagMatPayload) && !skinPx && !foliage && !land) {
+        const vec4 mp = texelFetch(t_matPayload, px, 0);
+        if (HasMaterialPayload(mp)) {
+            float mpRough, mpF0;
+            DecodeMaterialPayload(mp, rawMetal, mpRough, payloadRmaosAo, mpF0);
+            metal = clamp(rawMetal * metalScale, 0.0, 1.0);
+            if (cb.dsVis.y > 0.5) dsSpecF0 = mpF0;
+        }
+    }
     const float dsSpecFade = cb.dsVis.w > 0.0 ? clamp(1.0 - (length(P) - cb.dsVis.z) * cb.dsVis.w, 0.0, 1.0) : 1.0;
 
     const bool pbrV2On = HasFlag(kFlagPbrV2);
@@ -1538,7 +1551,9 @@ void main() {
             indirectAdd += LinColor(skyRad) * (brdf * skyScale * horizon * skyUp * nonMetal * 0.55 * cb.dsShadowDetail.z * sdDistFade);
         }
         if (!HasFlag(kFlagViewModel) && cavStrength > 0.001 && bumped > 0.5 && cavDistFade > 0.001) {
-            indirectMul *= cavityMul;
+            indirectMul *= cavityMul * mix(1.0, payloadRmaosAo, min(aoScale, 1.0) * 0.5);
+        } else if (payloadRmaosAo < 0.999 && aoScale > 0.001) {
+            indirectMul *= mix(1.0, payloadRmaosAo, min(aoScale, 1.0) * 0.5);
         }
         if (pbrV2On && abs(model - 9.0) > 0.5 && abs(model - 10.0) > 0.5) {
             const bool hasSpec = land || FDSunSpecular(albedo.a, m.r) > 0.5;
@@ -1580,7 +1595,7 @@ void main() {
                     if (hasVmCoat) coatEnvRad *= 1.35;
                 }
             }
-            const float rawAo = clamp(cavityMul, 0.25, 1.0) * clamp(1.0 - 0.25 * (1.0 - sunVis), 0.75, 1.0);
+            const float rawAo = clamp(cavityMul * payloadRmaosAo, 0.25, 1.0) * clamp(1.0 - 0.25 * (1.0 - sunVis), 0.75, 1.0);
             const float ao = clamp(mix(1.0, rawAo, min(aoScale, 1.5)), 0.15, 1.0);
             const float coatHor = PbrHorizonOcc(reflect(-V, Nw), Nw);
             float reflKeep = 1.0;

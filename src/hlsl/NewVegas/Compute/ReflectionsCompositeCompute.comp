@@ -15,8 +15,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 1, binding = 33) uniform texture2D t_vmCoat;
 layout(set = 1, binding = 34) uniform texture2D t_vmFlake;
 layout(set = 1, binding = 36, std430) readonly buffer PbrDfgBuf { vec4 data[1024]; } b_pbrDfg;
+layout(set = 1, binding = 37) uniform texture2D t_matPayload;
 #define PBR_DFG(i) b_pbrDfg.data[i].xyz
 #include "PbrCore.glsl"
+#include "MaterialPayload.glsl"
 
 float pow5(float x) { float x2 = x * x; return x2 * x2 * x; }
 
@@ -331,6 +333,18 @@ void main() {
     const vec4 albedoSample = cb.wetFx2.z > 0.5 ? textureLod(sampler2D(t_albedo, POINT_S), ruv, 0.0) : vec4(0.0);
     const bool albedoKnown = albedoSample.a > 0.5;
     float baseDielectricF0 = SurfaceGlass ? 0.04 : DecodeGBufferF0(ruv);
+    float payloadRmaosAo = 1.0;
+    if ((pc.pass & 8u) != 0u && !SurfaceGlass && !pixelWeapon) {
+        const vec4 mp = texelFetch(t_matPayload, px, 0);
+        if (HasMaterialPayload(mp)) {
+            float mpMetal, mpRough, mpF0;
+            DecodeMaterialPayload(mp, mpMetal, mpRough, payloadRmaosAo, mpF0);
+            if (!SurfaceWater && SurfaceStanding <= 0.0) {
+                SurfaceMetal = mpMetal;
+                baseDielectricF0 = mpF0;
+            }
+        }
+    }
     const float waterMask = saturate(max(SurfaceWetShare, SurfaceStanding));
     if (waterMask > 0.0) baseDielectricF0 = mix(baseDielectricF0, 0.02, waterMask);
     else if (SurfaceWetGloss > 0.0 || Wetness > 0.0) baseDielectricF0 = mix(baseDielectricF0, 0.02, max(SurfaceWetGloss, saturate(Wetness)));
@@ -410,6 +424,9 @@ void main() {
         float grazingBoost = pow(saturate(1.0 - NdotV), 1.5);
         float mirrorFloor = MirrorPuddleShare * saturate(PuddleMirror) * mix(0.04, 1.0, grazingBoost);
         share = max(share, vec3(mirrorFloor * SurfaceStanding * saturate(amount) * saturate(reflection.a)));
+    }
+    if (SurfaceMirror <= 0.0 && SurfaceWetShare <= 0.0) {
+        share *= mix(1.0, payloadRmaosAo, 0.35);
     }
     vec3 reflected = Untame(reflection.rgb / max(reflection.a, 1.0e-4));
     if (any(isnan(reflected)) || any(isinf(reflected)) || isnan(reflection.a)) return;

@@ -288,6 +288,23 @@ namespace CapturedNormals {
 		return AlbedoCompiled;
 	}
 	inline IDirect3DSurface9* AlbedoDrawSurface() { return AlbedoSurface; }
+	// Tier 3 thin full-res RGBA8_UNORM MaterialPayload sidecar: R=metal8, G=rough8, B=rmaosAO8, A=F0_254 (0 = sentinel).
+	inline bool PayloadChecked = false, PayloadCompiled = false;
+	inline IDirect3DTexture9* MaterialPayloadTexture = nullptr; inline IDirect3DSurface9* MaterialPayloadSurface = nullptr;
+	inline IDirect3DTexture9* VmNativePayloadTex = nullptr;     inline IDirect3DSurface9* VmNativePayloadSurf = nullptr;
+	inline IDirect3DTexture9* SavedWorldPayloadTex = nullptr;   inline IDirect3DSurface9* SavedWorldPayloadSurf = nullptr;
+	inline bool PayloadDrawn = false;
+	inline ID3D9NvrExtPipeline* PayloadFillPipe = nullptr;
+	inline IDirect3DSurface9* PayloadDummySurf = nullptr;
+	inline bool PayloadFillTried = false, PayloadFillFailed = false;
+	inline bool PayloadCompiledIn() {
+		if (!PayloadChecked) {
+			PayloadChecked = true;
+			PayloadCompiled = AlbedoCompiledIn() && DxvkCompute::Available();
+		}
+		return PayloadCompiled;
+	}
+	inline IDirect3DSurface9* PayloadDrawSurface() { return MaterialPayloadSurface; }
 	// UNOFFICIAL 2026-11-14 GBufferV2 (CAPTURED_NORMALS_ON 4; Includes/CapturedNormals.hlsl): permanently enabled for DeferredRenderer = 2.
 	inline bool V2Checked = false, V2Compiled = false;
 	inline bool V2CompiledIn() {
@@ -1059,9 +1076,11 @@ namespace CapturedNormals {
 		Texture = SavedWorldTex;            TextureSurface = SavedWorldSurf;
 		MaterialTexture = SavedWorldMatTex; MaterialSurface = SavedWorldMatSurf;
 		AlbedoTexture = SavedWorldAlbTex;   AlbedoSurface = SavedWorldAlbSurf;
+		MaterialPayloadTexture = SavedWorldPayloadTex; MaterialPayloadSurface = SavedWorldPayloadSurf;
 		SavedWorldTex = nullptr;            SavedWorldSurf = nullptr;
 		SavedWorldMatTex = nullptr;         SavedWorldMatSurf = nullptr;
 		SavedWorldAlbTex = nullptr;         SavedWorldAlbSurf = nullptr;
+		SavedWorldPayloadTex = nullptr;     SavedWorldPayloadSurf = nullptr;
 		VmNativeSwapped = false;
 	}
 
@@ -1072,10 +1091,10 @@ namespace CapturedNormals {
 			if (surf) { surf->Release(); surf = nullptr; }
 			if (tex) { tex->Release(); tex = nullptr; }
 		};
-		auto ensurePair = [&](IDirect3DTexture9*& tex, IDirect3DSurface9*& surf) -> bool {
+		auto ensurePairFmt = [&](IDirect3DTexture9*& tex, IDirect3DSurface9*& surf, D3DFORMAT fmt) -> bool {
 			if (tex && surf) return true;
 			releasePair(tex, surf);
-			if (FAILED(d->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &tex, NULL)) || !tex ||
+			if (FAILED(d->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, fmt, D3DPOOL_DEFAULT, &tex, NULL)) || !tex ||
 				FAILED(tex->GetSurfaceLevel(0, &surf)) || !surf) {
 				releasePair(tex, surf);
 				return false;
@@ -1086,14 +1105,25 @@ namespace CapturedNormals {
 			releasePair(VmNativeTex, VmNativeSurf);
 			releasePair(VmNativeMatTex, VmNativeMatSurf);
 			releasePair(VmNativeAlbTex, VmNativeAlbSurf);
+			releasePair(VmNativePayloadTex, VmNativePayloadSurf);
 			VmNativeW = VmNativeH = 0;
 		}
-		if (!ensurePair(VmNativeTex, VmNativeSurf) || !ensurePair(VmNativeMatTex, VmNativeMatSurf) || !ensurePair(VmNativeAlbTex, VmNativeAlbSurf)) {
+		if (!ensurePairFmt(VmNativeTex, VmNativeSurf, D3DFMT_A16B16G16R16F) ||
+			!ensurePairFmt(VmNativeMatTex, VmNativeMatSurf, D3DFMT_A16B16G16R16F) ||
+			!ensurePairFmt(VmNativeAlbTex, VmNativeAlbSurf, D3DFMT_A16B16G16R16F)) {
 			releasePair(VmNativeTex, VmNativeSurf);
 			releasePair(VmNativeMatTex, VmNativeMatSurf);
 			releasePair(VmNativeAlbTex, VmNativeAlbSurf);
+			releasePair(VmNativePayloadTex, VmNativePayloadSurf);
 			VmNativeW = VmNativeH = 0;
 			return false;
+		}
+		if (PayloadCompiledIn()) {
+			if (!ensurePairFmt(VmNativePayloadTex, VmNativePayloadSurf, D3DFMT_A8R8G8B8)) {
+				releasePair(VmNativePayloadTex, VmNativePayloadSurf);
+			} else {
+				ClearSurface(d, VmNativePayloadSurf, w, h, D3DCOLOR_ARGB(0, 0, 0, 0), true);
+			}
 		}
 		VmNativeW = w; VmNativeH = h;
 		ClearSurface(d, VmNativeSurf, w, h, D3DCOLOR_ARGB(0, 0, 0, 0), true);
@@ -1102,9 +1132,11 @@ namespace CapturedNormals {
 		SavedWorldTex = Texture;            SavedWorldSurf = TextureSurface;
 		SavedWorldMatTex = MaterialTexture; SavedWorldMatSurf = MaterialSurface;
 		SavedWorldAlbTex = AlbedoTexture;   SavedWorldAlbSurf = AlbedoSurface;
+		SavedWorldPayloadTex = MaterialPayloadTexture; SavedWorldPayloadSurf = MaterialPayloadSurface;
 		Texture = VmNativeTex;              TextureSurface = VmNativeSurf;
 		MaterialTexture = VmNativeMatTex;   MaterialSurface = VmNativeMatSurf;
 		AlbedoTexture = VmNativeAlbTex;     AlbedoSurface = VmNativeAlbSurf;
+		MaterialPayloadTexture = VmNativePayloadTex; MaterialPayloadSurface = VmNativePayloadSurf;
 		VmNativeSwapped = true;
 		return true;
 	}
@@ -1122,12 +1154,20 @@ namespace CapturedNormals {
 		if (VmNativeMatTex) { VmNativeMatTex->Release(); VmNativeMatTex = nullptr; }
 		if (VmNativeAlbSurf) { VmNativeAlbSurf->Release(); VmNativeAlbSurf = nullptr; }
 		if (VmNativeAlbTex) { VmNativeAlbTex->Release(); VmNativeAlbTex = nullptr; }
+		if (VmNativePayloadSurf) { VmNativePayloadSurf->Release(); VmNativePayloadSurf = nullptr; }
+		if (VmNativePayloadTex) { VmNativePayloadTex->Release(); VmNativePayloadTex = nullptr; }
 		if (TextureSurface) { TextureSurface->Release(); TextureSurface = nullptr; }
 		if (Texture) { Texture->Release(); Texture = nullptr; }
 		if (MaterialSurface) { MaterialSurface->Release(); MaterialSurface = nullptr; }
 		if (MaterialTexture) { MaterialTexture->Release(); MaterialTexture = nullptr; }
 		if (AlbedoSurface) { AlbedoSurface->Release(); AlbedoSurface = nullptr; }
 		if (AlbedoTexture) { AlbedoTexture->Release(); AlbedoTexture = nullptr; }
+		if (MaterialPayloadSurface) { MaterialPayloadSurface->Release(); MaterialPayloadSurface = nullptr; }
+		if (MaterialPayloadTexture) { MaterialPayloadTexture->Release(); MaterialPayloadTexture = nullptr; }
+		if (PayloadDummySurf) { PayloadDummySurf->Release(); PayloadDummySurf = nullptr; }
+		DxvkCompute::Drop(PayloadFillPipe);
+		PayloadFillTried = PayloadFillFailed = false;
+		PayloadDrawn = false;
 		if (VmSkinSurface) { VmSkinSurface->Release(); VmSkinSurface = nullptr; }
 		if (VmSkinTex) { VmSkinTex->Release(); VmSkinTex = nullptr; }
 		if (ContrastCopy) { ContrastCopy->Release(); ContrastCopy = nullptr; }
@@ -1196,6 +1236,16 @@ namespace CapturedNormals {
 				if (AlbedoSurface) { AlbedoSurface->Release(); AlbedoSurface = nullptr; }
 				if (AlbedoTexture) { AlbedoTexture->Release(); AlbedoTexture = nullptr; }
 				AlbedoCompiled = false;
+			}
+		}
+		if (ok && MaterialCompiled && AlbedoCompiled && PayloadCompiledIn()) {
+			bool made = SUCCEEDED(d->CreateTexture(t.Width, t.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &MaterialPayloadTexture, NULL)) &&
+				SUCCEEDED(MaterialPayloadTexture->GetSurfaceLevel(0, &MaterialPayloadSurface));
+			if (!made) {
+				Logger::Log("[WARNING] MaterialPayload: could not make its %ux%u RGBA8 target: falling back to G-buffer decode", t.Width, t.Height);
+				if (MaterialPayloadSurface) { MaterialPayloadSurface->Release(); MaterialPayloadSurface = nullptr; }
+				if (MaterialPayloadTexture) { MaterialPayloadTexture->Release(); MaterialPayloadTexture = nullptr; }
+				PayloadCompiled = false;
 			}
 		}
 		if (!ok) {
@@ -2055,7 +2105,8 @@ namespace CapturedNormals {
 		if (MaterialTexture && MaterialCompiled) ClearSurface(d, MaterialDrawSurface(), t.Width, t.Height, D3DCOLOR_ARGB(0, 0, 0, 0), forceFullClear);	// UNOFFICIAL MaterialBuffer: class 0
 		MaterialDrawn = MaterialBound = ForwardSkinDrawn = false;
 		if (AlbedoTexture && AlbedoCompiled) ClearSurface(d, AlbedoDrawSurface(), t.Width, t.Height, D3DCOLOR_ARGB(0, 0, 0, 0), forceFullClear);	// UNOFFICIAL 2026-10-31 AlbedoBuffer: unwritten
-		AlbedoDrawn = AlbedoBound = false;
+		if (MaterialPayloadTexture && PayloadCompiled) ClearSurface(d, MaterialPayloadSurface, t.Width, t.Height, D3DCOLOR_ARGB(0, 0, 0, 0), forceFullClear);
+		AlbedoDrawn = AlbedoBound = PayloadDrawn = false;
 		SkinAlbedoTex = nullptr; SkinAlbedoMsaa = nullptr; SkinAlbedoSurface = nullptr;	// (noted again by the skin draws of this span)
 		SkinScatteringBound = false;
 		{	// (2026-11-11) [Main.Main.Quality] CapturedBlendedAlpha, live (a missing key: on); a log line of its work now and then

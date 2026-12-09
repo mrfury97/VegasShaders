@@ -5,12 +5,16 @@
 // COM OnDeviceLost null-idempotency / gridColorReady reset invariants.
 
 #define STALE_PRESET_VALUES_TABLE_ONLY
+#define MATERIAL_PAYLOAD_CPU_ONLY
 #include "../src/core/StalePresetValues.h"
 #include "../src/core/RtTexturePack.h"
 #include "../src/core/RrRectPlan.h"
 #include "../src/core/ReflMaterialRule.h"
+#include "../src/core/MaterialResolver.h"
+#include "../src/core/MaterialPayload.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -356,6 +360,101 @@ static void TestOuterRingTightZBounds() {
 	std::printf("PASS: TestOuterRingTightZBounds\n");
 }
 
+static void TestMaterialResolverAndPayload() {
+	using namespace MaterialResolver;
+	MaterialRules::Table tbl;
+	std::string loadErrs;
+	const bool loaded = tbl.Load(
+		"class steel metal=mask strength=0.85 rough=0.18-0.38 reflections=1.20\n"
+		"class plaster metal=off rough=0.75-0.95 reflections=0.10\n"
+		"folder textures\\architecture\\vault steel\n"
+		"file textures\\architecture\\vault\\plaster_override.dds plaster\n",
+		loadErrs);
+	CHECK(loaded && loadErrs.empty(), "MaterialRules::Table::Load failed: %s", loadErrs.c_str());
+
+	GlobalSettings g;
+	g.rulesEnabled = true;
+	g.metalOn = true;
+	g.rmaosEnabled = true;
+	g.rmaosAoStrength = 0.9f;
+	g.rmaosMetalFromMap = true;
+	g.envLive = true;
+	g.envAmount = 0.6f;
+	g.envNoMask = 0.04f;
+	g.noHighlightGlobal = true;
+
+	// 1. Exact file rule overrides folder rule, sets plaster dielectric (non-specular diffuse mesh -> noHighlight).
+	SurfaceInput inFile;
+	inFile.table = &tbl;
+	inFile.normDiffuse = "textures\\architecture\\vault\\plaster_override.dds";
+	inFile.signals.HasSpecular = false;
+	const ResolvedMaterial rFile = ResolveSurface(g, inFile);
+	CHECK(rFile.hasRule && rFile.isExactFileRule && rFile.metalMode == MetalMode::Off,
+		"Exact file rule must win over folder rule (mode=%d)", (int)rFile.metalMode);
+	CHECK(std::fabs(rFile.roughMin - 0.75f) < 1e-4f && rFile.noHighlight,
+		"Plaster rule roughMin/noHighlight preserved (roughMin=%.3f, noHl=%d)", rFile.roughMin, (int)rFile.noHighlight);
+
+	// 2. Folder rule + RMAOS + Coat BuildGpuDesc + HashGpuDesc determinism/sensitivity.
+	SurfaceInput inVault;
+	inVault.table = &tbl;
+	inVault.normDiffuse = "textures\\architecture\\vault\\door01.dds";
+	inVault.rmaosReady = true;
+	inVault.hasCoatTex = true;
+	inVault.signals.HasEnvMap = true;
+	inVault.signals.EnvMapScale = 2.0f;
+	inVault.signals.HasSpecular = true;
+	const ResolvedMaterial rVault = ResolveSurface(g, inVault);
+	CHECK(rVault.hasRule && rVault.metalMode == MetalMode::Mask && rVault.ruleReflective,
+		"Folder rule resolved steel mask & ruleReflective");
+	CHECK(!rVault.useEnvMap, "RMAOS + rmaosMetalFromMap must disable env-map fallback");
+
+	const GpuMaterialDesc d1 = BuildGpuDesc(rVault, g, 42u, 0u, 77u, 0.5f);
+	const GpuMaterialDesc d2 = BuildGpuDesc(rVault, g, 42u, 0u, 77u, 0.5f);
+	const GpuMaterialDesc d3 = BuildGpuDesc(rVault, g, 43u, 0u, 77u, 0.5f);
+	CHECK(HashGpuDesc(d1) == HashGpuDesc(d2), "HashGpuDesc must be deterministic");
+	CHECK(HashGpuDesc(d1) != HashGpuDesc(d3), "HashGpuDesc must distinguish slot changes");
+	CHECK((d1.flags & kMatFlagRmaosMetalFromMap) != 0u && (d1.flags & kMatFlagHasCoat) != 0u,
+		"BuildGpuDesc must set RMAOS metal & Coat flags");
+
+	// 3. Unruled env-eligible mesh without RMAOS enables env map; metal=Mask without mask demotes to Guess in BuildGpuDesc.
+	SurfaceInput inEnv;
+	inEnv.table = &tbl;
+	inEnv.normDiffuse = "textures\\clutter\\unknown.dds";
+	inEnv.signals.HasEnvMap = true;
+	inEnv.signals.EnvMapScale = 1.5f;
+	const ResolvedMaterial rEnv = ResolveSurface(g, inEnv);
+	CHECK(!rEnv.hasRule && rEnv.useEnvMap && std::fabs(rEnv.envScale - 0.9f) < 1e-4f,
+		"Env-eligible mesh uses envScale (%.3f)", rEnv.envScale);
+
+	ResolvedMaterial maskNoSlot = rVault;
+	maskNoSlot.useEnvMap = false;
+	const GpuMaterialDesc dDemoted = BuildGpuDesc(maskNoSlot, g, 0u, 0u, 0u, 0.0f);
+	const uint32_t demotedMode = (dDemoted.flags >> kMatMetalModeShift) & 0xFu;
+	CHECK(demotedMode == static_cast<uint32_t>(MetalMode::Guess),
+		"MetalMode::Mask without env slot or useEnvMap must demote to Guess (got %u)", demotedMode);
+
+	// 4. MaterialPayload RGBA8 encode/decode: sentinel, exact 0.04 F0 round-trip, and clamp.
+	const uint8_t sentinelRgba[4] = { 128u, 64u, 255u, 0u };
+	const auto decSentinel = MaterialPayload::DecodeRgba8(sentinelRgba);
+	CHECK(!decSentinel.valid, "Alpha 0 must decode as invalid sentinel");
+
+	uint8_t enc[4] = {};
+	MaterialPayload::EncodeRgba8(0.8f, 0.35f, 0.6f, 0.04f, enc);
+	CHECK(enc[3] == 41u, "F0 0.04 must quantize to byte 41 (got %u)", (unsigned)enc[3]);
+	const auto dec = MaterialPayload::DecodeRgba8(enc);
+	CHECK(dec.valid && std::fabs(dec.f0 - 0.04f) < 1e-5f, "F0 0.04 must round-trip exactly (%.6f)", dec.f0);
+	CHECK(std::fabs(dec.metal - 0.8f) < 0.005f && std::fabs(dec.rough - 0.35f) < 0.005f && std::fabs(dec.rmaosAO - 0.6f) < 0.005f,
+		"Payload channels must round-trip within 8-bit quantization");
+
+	uint8_t encHigh[4] = {};
+	MaterialPayload::EncodeRgba8(1.5f, -0.2f, 2.0f, 0.95f, encHigh);
+	const auto decHigh = MaterialPayload::DecodeRgba8(encHigh);
+	CHECK(decHigh.valid && encHigh[0] == 255u && encHigh[1] == 0u && encHigh[2] == 255u && encHigh[3] == 255u &&
+		std::fabs(decHigh.f0 - MaterialPayload::kMaxF0) < 1e-5f,
+		"Out-of-range payload values must clamp cleanly");
+	std::printf("PASS: TestMaterialResolverAndPayload\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -366,6 +465,7 @@ int main() {
 	TestSamplerStateEpochCache();
 	TestClearSamplersStageMask();
 	TestOuterRingTightZBounds();
+	TestMaterialResolverAndPayload();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

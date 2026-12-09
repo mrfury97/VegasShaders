@@ -35,6 +35,7 @@
 #include "../../core/Diagnostics.h"	// UNOFFICIAL 2026-11-21 HistoryProbe (pre-tonemap native AA)
 #include "../../core/SessionLog.h"	// UNOFFICIAL 2026-11-21 HistoryReset
 #include "../../core/TemporalBackbone.h"	// UNOFFICIAL 2026-11-21 BackboneReset (pre-tonemap native AA)
+#include "../../core/CapturedNormals.h"
 
 namespace {
 	// Constants of FSRPrep.comp (std140).
@@ -71,10 +72,10 @@ namespace {
 	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction: DlssRRGuides.comp (colour, normals, depth, material; the five guides; the constants)
 	// and DlssRRComposite.frag (RR's output, the frame before RR, the weapon's depth). Same conventions as above.
 	const NVR_EXT_BINDING_DESC RRGuidesBindings[] = { IMG(0), IMG(1), IMG(2), IMG(3), UAV(4), UAV(5), UAV(6), UAV(7), UAV(8), CB(2, 0), POINTS, IMG(9),
-		IMG(10), IMG(11), IMG(12) };	// IMG(9): UNOFFICIAL 2026-10-31 TESR_AlbedoBuffer (RRAlbedo 2); IMG(10-12): 2026-11-07 (ptaaa-denoiser) the path tracer's albedos
+		IMG(10), IMG(11), IMG(12), IMG(15) };	// IMG(9): UNOFFICIAL 2026-10-31 TESR_AlbedoBuffer (RRAlbedo 2); IMG(10-12): 2026-11-07 (ptaaa-denoiser) the path tracer's albedos; IMG(15): MaterialPayload
 	// UNOFFICIAL 2026-11-15 (rt-denoise-inputs) DlssRRGuides-mirror: + UAV(13) FSRPrep's motion image, IMG(14) the path tracer's specular image
 	const NVR_EXT_BINDING_DESC RRGuidesMirrorBindings[] = { IMG(0), IMG(1), IMG(2), IMG(3), UAV(4), UAV(5), UAV(6), UAV(7), UAV(8), CB(2, 0), POINTS, IMG(9),
-		IMG(10), IMG(11), IMG(12), UAV(13), IMG(14) };
+		IMG(10), IMG(11), IMG(12), UAV(13), IMG(14), IMG(15) };
 	const NVR_EXT_BINDING_DESC RRCompositeBindings[] = { IMG(0), IMG(1), IMG(2), POINTS };
 #undef IMG
 #undef UAV
@@ -1015,7 +1016,8 @@ bool TAAEffect::RayReconstruct(IDirect3DDevice9* Device, IDirect3DSurface9* Rend
 			ptMode > 0.5f ? "is the path tracer's diffuse one (the specular albedo and roughness: the G-buffer's)" : "and roughness are the G-buffer's (no path traced picture)");
 	}
 	guides.options = D3DXVECTOR4(albedoOn ? 2.0f : RRSettings.Albedo >= 1 ? 1.0f : 0.0f, RRSettings.Normals == 1 ? 1.0f : 0.0f, materialOn ? 1.0f : 0.0f, ptMode);	// x 2: the albedo buffer (2026-10-31)
-	guides.size = D3DXVECTOR4((float)rw, (float)rh, 0.0f, 0.0f);	// (perf-rr) the render size: one thread per render pixel, the rect of every image
+	const bool matPayloadLive = CapturedNormals::PayloadDrawn && CapturedNormals::MaterialPayloadTexture != nullptr;
+	guides.size = D3DXVECTOR4((float)rw, (float)rh, matPayloadLive ? 1.0f : 0.0f, 0.0f);	// (perf-rr) the render size: one thread per render pixel, the rect of every image; .z = MaterialPayload live
 	// UNOFFICIAL 2026-11-15 (rt-denoise-inputs, docs/next/RT-DENOISE-INPUTS.md) RRMirrorMotion (test only, off): the -mirror variant writes the
 	// virtual point's motion into FSRPrep's motion image at flat mirrors the path tracer marked (PSR's motion). Off, no specular image (no
 	// PTDenoiseSplit / PTDenoiseMirrorSurface), a reset frame, or the .spv missing: the plain pass, exactly as before.
@@ -1045,7 +1047,8 @@ bool TAAEffect::RayReconstruct(IDirect3DDevice9* Device, IDirect3DSurface9* Rend
 			Image(8, rrRoughness.Texture, true), Buffer(0, NVR_EXT_BIND_UNIFORM_BUFFER, mirrorBuffer), Sampler(0, point),
 			Image(9, albedoOn ? (IUnknown*)albedo : (IUnknown*)depth),
 			Image(10, ptAlbedo ? (IUnknown*)ptAlbedo : (IUnknown*)depth), Image(11, ptSpecRG ? (IUnknown*)ptSpecRG : (IUnknown*)depth),
-			Image(12, ptSpecB ? (IUnknown*)ptSpecB : (IUnknown*)depth), Image(13, fsrMotion.Texture, true), Image(14, ptSpec) };
+			Image(12, ptSpecB ? (IUnknown*)ptSpecB : (IUnknown*)depth), Image(13, fsrMotion.Texture, true), Image(14, ptSpec),
+			Image(15, matPayloadLive ? (IUnknown*)CapturedNormals::MaterialPayloadTexture : (IUnknown*)depth) };
 		static GpuTimer mirrorTimer("  RR guides (mirror motion)");
 		GpuProfileScope gpuMirror(mirrorTimer, Device);
 		if (!RRDispatch(rrGuidesMirror, b, _countof(b), plan.groupsX, plan.groupsY)) return fail("DlssRRGuides-mirror failed to dispatch");
@@ -1058,7 +1061,8 @@ bool TAAEffect::RayReconstruct(IDirect3DDevice9* Device, IDirect3DSurface9* Rend
 			Image(8, rrRoughness.Texture, true), Buffer(0, NVR_EXT_BIND_UNIFORM_BUFFER, guidesBuffer), Sampler(0, point),
 			Image(9, albedoOn ? (IUnknown*)albedo : (IUnknown*)depth),	// UNOFFICIAL 2026-10-31 AlbedoBuffer (a placeholder the shader never reads below RRAlbedo 2)
 			Image(10, ptAlbedo ? (IUnknown*)ptAlbedo : (IUnknown*)depth), Image(11, ptSpecRG ? (IUnknown*)ptSpecRG : (IUnknown*)depth),	// (2026-11-07 ptaaa-denoiser)
-			Image(12, ptSpecB ? (IUnknown*)ptSpecB : (IUnknown*)depth) };
+			Image(12, ptSpecB ? (IUnknown*)ptSpecB : (IUnknown*)depth),
+			Image(15, matPayloadLive ? (IUnknown*)CapturedNormals::MaterialPayloadTexture : (IUnknown*)depth) };
 		static GpuTimer guidesTimer("  RR guides");
 		GpuProfileScope gpuGuides(guidesTimer, Device);
 		if (!RRDispatch(rrGuides, b, _countof(b), plan.groupsX, plan.groupsY)) return fail("DlssRRGuides failed to dispatch");

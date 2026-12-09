@@ -127,7 +127,8 @@ $pyChecks = @(
     @('tools\check_shader_nans.py', @()),
     @('tools\check_vulkan_abi.py', @()),
     @('tools\check_sm3_headroom.py', @()),
-    @('tools\check_d3d9_hygiene.py', @())
+    @('tools\check_d3d9_hygiene.py', @()),
+    @('tools\check_material_payload.py', @())
 )
 Push-Location $repo
 try {

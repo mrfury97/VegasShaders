@@ -1170,6 +1170,10 @@ PS_OUTPUT main(PS_INPUT IN) {
     #endif
     pout.color.rgb = LinearSceneOut(pout.color.rgb);	// UNOFFICIAL 2026-10-28 LinearScene (includes/LinearLight.hlsl)
 #endif
+#if defined(NVR_LIGHT_DEFERRED) && defined(RMAOS) && !defined(NVR_SLOT_TIGHT) && !defined(DIFFUSE) && !defined(ONLY_SPECULAR) && !(defined(REFL_MATERIAL_ON) && REFL_MATERIAL_ON)
+    if (RMAOS_ACTIVE && pout.color.a >= 0.999f && pout.color.a <= 1.001f)
+        pout.color.a = 4.0f + saturate(RmaosAmbient());
+#endif
 
     return pout;
 }

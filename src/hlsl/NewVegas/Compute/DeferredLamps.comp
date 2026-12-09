@@ -24,6 +24,7 @@ layout(set = 1, binding = 10) uniform texture2D t_wetFilm;       // DeferredWetn
 layout(set = 1, binding = 11) uniform texture2D t_vmCoat;        // VmCoat::CoatTex (stand-in t_depth when inactive)
 layout(set = 1, binding = 12) uniform texture2D t_vmFlake;       // VmCoat::FlakeTex (stand-in t_depth when inactive)
 layout(set = 1, binding = 13) uniform texture2D t_lampSss;       // TESR_LampScreenShadows (stand-in t_depth when inactive)
+layout(set = 1, binding = 14) uniform texture2D t_matPayload;    // CapturedNormals::MaterialPayloadTexture (RGBA8)
 
 layout(push_constant) uniform Push {
     uint linearSampler;   // 0: LINEAR, CLAMP (shadow atlas)
@@ -110,6 +111,7 @@ const uint kFlagIsInterior       = 1u << 25u;   // !GameState.isExterior: allow 
 const uint kFlagWetFilm          = 1u << 26u;   // DeferredWetness::FilmTexture active for land lamp streaks
 const uint kFlagVmCoat           = 1u << 27u;   // VmCoat: per-pixel viewmodel clearcoat + micro-flake layer (t_vmCoat / t_vmFlake)
 const uint kFlagLampSSS          = 1u << 28u;   // Bend Studio lamp screen-space contact shadows (t_lampSss)
+const uint kFlagMatPayload       = 1u << 29u;   // Compact RGBA8 material payload (t_matPayload)
 
 shared uint s_tileHasLamps;
 
@@ -117,6 +119,7 @@ bool HasFlag(uint bit) { return (pc.flags & bit) != 0u; }
 
 #define DEFERRED_HAS_SUN_AND_FOLIAGE
 #include "DeferredCommon.glsl"
+#include "MaterialPayload.glsl"
 
 float SampleCavityRing(ivec2 px, int rad, vec3 P0, vec3 Nw, float camDist, float tol, ivec2 vpMin, ivec2 vpMax) {
     vec3 dNdx = vec3(0.0), dNdy = vec3(0.0);
@@ -1192,19 +1195,29 @@ void main() {
     }
     const vec3 V = -ray;
     const float rawRough = GBufferRoughness(mat4v.b);
-    const float rawMetal = DecodeGBufferMetal(mat4v.r);
+    float rawMetal = DecodeGBufferMetal(mat4v.r);
     const bool pbrV2 = HasFlag(kFlagPbrV2);
     const bool isLand = HasFlag(kFlagLandEnabled) && cb.dlLand.x > 0.5 && abs(floor(mat4v.r + 0.01) - 20.0) < 0.5;
     const bool objScale = !isDeferredSkin && !isLand;
     const float roughScale = objScale ? max(1.0 + cb.pbrMath.w, 0.05) : 1.0;
     const float metalScale = objScale ? max(1.0 + cb.pbrMath.z, 0.0) : 1.0;
     const float rough = (objScale && rawRough >= 0.0) ? clamp(rawRough * roughScale, 0.04, 1.0) : rawRough;
-    const float metal = clamp(rawMetal * metalScale, 0.0, 1.0);
+    float metal = clamp(rawMetal * metalScale, 0.0, 1.0);
     const bool isDiffuseOnly = !pbrV2 && v2 && !isDeferredSkin && !isLand && floor(mat4v.r + 0.01) < 15.5;
     const float diffKeep = (!pbrV2 && !isDeferredSkin && !isLand) ? DiffuseEnergyKeep(max(shades(N, V), 0.00001), rough) : 1.0;
     float dlSunVisDummy, dlSpecF0Decoded;
     FDSunVisDecode(norm4.a, dlSunVisDummy, dlSpecF0Decoded);
-    const float dlSpecF0 = v2 ? dlSpecF0Decoded : 0.04;
+    float dlSpecF0 = v2 ? dlSpecF0Decoded : 0.04;
+    float payloadRmaosAo = 1.0;
+    if (HasFlag(kFlagMatPayload) && !isDeferredSkin && !isLand) {
+        const vec4 mp = texelFetch(t_matPayload, px, 0);
+        if (HasMaterialPayload(mp)) {
+            float mpRough, mpF0;
+            DecodeMaterialPayload(mp, rawMetal, mpRough, payloadRmaosAo, mpF0);
+            metal = clamp(rawMetal * metalScale, 0.0, 1.0);
+            if (v2) dlSpecF0 = mpF0;
+        }
+    }
 
     // UNOFFICIAL DeferredWetness: land wet-film streaks inside the lamp loop (matches WetLampFilm + PuddleMurkTint in Wetness.hlsl)
     bool filmWetActive = false;
@@ -1671,8 +1684,10 @@ void main() {
             float sdMul; vec3 sdAdd;
             EvalIntShadowDetail(N, smoothN, V, norm4.b, isLand ? cb.dlLand.z : metal,
                 isLand ? albedo4.rgb : gradedAlbedo, v2 && abs(mat4v.g) <= 1.001, pixelCav, sdMul, sdAdd);
-            intIndirectMul *= sdMul;
+            intIndirectMul *= sdMul * mix(1.0, payloadRmaosAo, min(max(cb.pbrData.x, 0.0), 1.0) * 0.5);
             intIndirectAdd += sdAdd;
+        } else if (payloadRmaosAo < 0.999) {
+            intIndirectMul *= mix(1.0, payloadRmaosAo, min(max(cb.pbrData.x, 0.0), 1.0) * 0.5);
         }
         if (activeIntIbl) {
             float reflKeep = 1.0;
@@ -1693,7 +1708,7 @@ void main() {
             }
             const float localSurfLum = luma(baseLinForIbl + max(light, vec3(0.0)));
             float iMul; vec3 iAdd;
-            EvalIntIblAt(v2px, N, smoothN, V, iblRough, iblMetal, pixelCav, reflKeep, localSurfLum, luma(isLand ? albedo4.rgb : gradedAlbedo), iMul, iAdd);
+            EvalIntIblAt(v2px, N, smoothN, V, iblRough, iblMetal, pixelCav * payloadRmaosAo, reflKeep, localSurfLum, luma(isLand ? albedo4.rgb : gradedAlbedo), iMul, iAdd);
             intIndirectMul *= iMul;
             intIndirectAdd += iAdd;
         }

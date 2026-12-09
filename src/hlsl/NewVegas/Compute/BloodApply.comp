@@ -8,6 +8,7 @@
 #extension GL_GOOGLE_include_directive : enable
 #extension GL_EXT_samplerless_texture_functions : require
 #include "Common.glsl"
+#include "MaterialPayload.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -20,6 +21,7 @@ layout(set = 1, binding = 5, rgba16f) uniform image2D i_scene;    // Scene HDR R
 layout(set = 1, binding = 6, rgba16f) uniform image2D i_albedo;   // TESR_AlbedoBuffer
 layout(set = 1, binding = 7, rgba16f) uniform image2D i_material; // TESR_MaterialBuffer (GBufferV2)
 layout(set = 1, binding = 8) uniform texture2D t_spatterAtlas;    // Textures\Effects\BloodSpatterAtlas.dds (2x2 organic spatter atlas)
+layout(set = 1, binding = 9, rgba8) uniform image2D i_payload;     // Tier 3 MaterialPayload sidecar
 
 layout(push_constant) uniform Push {
     uint pointSampler;  // POINT, CLAMP
@@ -638,4 +640,13 @@ void main() {
     imageStore(i_scene, px, vec4(outScene, scene.a));
     imageStore(i_albedo, px, vec4(a, albedo.a));
     imageStore(i_material, px, vec4(model + outSpec + 0.49 * saturate(metal), e.x, saturate(rough), e.y));
+    if (pc.pad0 != 0u) {
+        const vec4 curP = imageLoad(i_payload, px);
+        if (HasMaterialPayload(curP)) {
+            float pm, pr, pao, pf0;
+            DecodeMaterialPayload(curP, pm, pr, pao, pf0);
+            const float wetF0 = mix(pf0, 0.025, saturate(max(filmMask, soakMask * 0.75)));
+            imageStore(i_payload, px, EncodeMaterialPayload(metal, rough, pao, wetF0));
+        }
+    }
 }

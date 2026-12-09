@@ -2438,12 +2438,13 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 			curDesc.Format == D3DFMT_A16B16G16R16F && curDesc.MultiSampleType == D3DMULTISAMPLE_NONE) {
 			if (!extCompCompositeTried) {
 				extCompCompositeTried = true;
-				NVR_EXT_BINDING_DESC cb[_countof(ReflBindings) + 4];
+				NVR_EXT_BINDING_DESC cb[_countof(ReflBindings) + 5];
 				memcpy(cb, ReflBindings, sizeof(ReflBindings));
 				cb[_countof(ReflBindings) + 0] = { 1, 33, NVR_EXT_BIND_SAMPLED_IMAGE,  32, NVR_EXT_VIEW_2D, FALSE, 0 };
 				cb[_countof(ReflBindings) + 1] = { 1, 34, NVR_EXT_BIND_SAMPLED_IMAGE,  33, NVR_EXT_VIEW_2D, FALSE, 0 };
 				cb[_countof(ReflBindings) + 2] = { 1, 35, NVR_EXT_BIND_STORAGE_IMAGE,  34, NVR_EXT_VIEW_2D, TRUE,  0 };	// the composite writes i_scene (imageStore)
 				cb[_countof(ReflBindings) + 3] = { 1, 36, NVR_EXT_BIND_STORAGE_BUFFER, 35, NVR_EXT_VIEW_2D, FALSE, 0 };	// PbrDfg LUT
+				cb[_countof(ReflBindings) + 4] = { 1, 37, NVR_EXT_BIND_SAMPLED_IMAGE,  36, NVR_EXT_VIEW_2D, FALSE, 0 };	// t_matPayload
 				extCompCompositePipe = DxvkCompute::CreatePipeline("ReflectionsCompositeCompute", cb, _countof(cb), sizeof(ReflPush), true);
 				if (extCompCompositePipe) {
 					extPbrDfgBuf = DxvkCompute::CreateBuffer((UINT)sizeof(kPbrDfgLut), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "Reflections PbrDfg LUT");
@@ -2469,9 +2470,14 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 				compRes[resourceCount + 1].Slot = 35;
 				compRes[resourceCount + 1].Type = NVR_EXT_BIND_STORAGE_BUFFER;
 				compRes[resourceCount + 1].pResource = extPbrDfgBuf;
-				const UINT compResCount = resourceCount + 2;
+				const bool matPayloadLive = CapturedNormals::PayloadDrawn && CapturedNormals::MaterialPayloadTexture != nullptr;
+				compRes[resourceCount + 2].Slot = 36;
+				compRes[resourceCount + 2].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
+				compRes[resourceCount + 2].pResource = matPayloadLive ? (IUnknown*)CapturedNormals::MaterialPayloadTexture : (IUnknown*)depth;
+				const UINT compResCount = resourceCount + 3;
 
 				ReflPush compPush = push;
+				if (matPayloadLive) compPush.pass |= 8u;
 				compPush.cube = D3DXVECTOR4((float)aw, (float)ah, (float)curDesc.Width, (float)curDesc.Height);
 				NVR_EXT_DISPATCH_DESC d = {};
 				d.pPipeline = extCompCompositePipe;

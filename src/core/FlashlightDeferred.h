@@ -300,6 +300,7 @@ namespace FlashlightDeferred {
 				{ 1, 4, NVR_EXT_BIND_SAMPLED_IMAGE,  4, NVR_EXT_VIEW_2D, FALSE, 0 }, // t_shadowMap
 				{ 1, 5, NVR_EXT_BIND_SAMPLED_IMAGE,  5, NVR_EXT_VIEW_2D, FALSE, 0 }, // t_cookie
 				{ 1, 6, NVR_EXT_BIND_STORAGE_IMAGE,  6, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_scene
+				{ 1, 7, NVR_EXT_BIND_SAMPLED_IMAGE,  7, NVR_EXT_VIEW_2D, FALSE, 0 }, // t_matPayload
 				{ 2, 0, NVR_EXT_BIND_UNIFORM_BUFFER, 0, NVR_EXT_VIEW_2D, FALSE, 0 }, // Constants
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        0, NVR_EXT_VIEW_2D, FALSE, 0 }, // linearSampler
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        1, NVR_EXT_VIEW_2D, FALSE, 4 }, // pointSampler
@@ -424,6 +425,8 @@ namespace FlashlightDeferred {
 		if (sceneIsLinear) flags |= 1u << 10u;
 		// UNOFFICIAL 2026-12-01 PBR v2 ([Shaders.PBR.Main] PbrV2, live): kFlagPbrV2 and the table PbrCore.glsl reads.
 		if (TheSettingManager->GetSettingI("Shaders.PBR.Main", "PbrV2") != 0) flags |= 1u << 11u;
+		const bool matPayloadLive = CapturedNormals::PayloadDrawn && CapturedNormals::MaterialPayloadTexture != nullptr;
+		if (matPayloadLive) flags |= 1u << 14u;
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, (UINT)offsetof(ComputeConstants, pbrDfg), &cb))) return false;
 
@@ -437,6 +440,7 @@ namespace FlashlightDeferred {
 			{ 4, NVR_EXT_BIND_SAMPLED_IMAGE,  shadowOrDummy,                    0, 0, 0, FALSE },
 			{ 5, NVR_EXT_BIND_SAMPLED_IMAGE,  cookieOrDummy,                    0, 0, 0, FALSE },
 			{ 6, NVR_EXT_BIND_STORAGE_IMAGE,  target,                           0, 0, 0, FALSE },
+			{ 7, NVR_EXT_BIND_SAMPLED_IMAGE,  matPayloadLive ? static_cast<IDirect3DBaseTexture9*>(CapturedNormals::MaterialPayloadTexture) : depthTex, 0, 0, 0, FALSE },
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                       0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        DxvkCompute::LinearClamp(),       0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        DxvkCompute::PointClamp(),        0, 0, 0, FALSE },
@@ -580,6 +584,7 @@ namespace FlashlightDeferred {
 			{ 4, NVR_EXT_BIND_SAMPLED_IMAGE,  shadowOrDummy,                   0, 0, 0, FALSE },
 			{ 5, NVR_EXT_BIND_SAMPLED_IMAGE,  cookieOrDummy,                   0, 0, 0, FALSE },
 			{ 6, NVR_EXT_BIND_STORAGE_IMAGE,  hdrTarget,                       0, 0, 0, FALSE },
+			{ 7, NVR_EXT_BIND_SAMPLED_IMAGE,  combinedDepthTex,                0, 0, 0, FALSE },
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                      0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        DxvkCompute::LinearClamp(),      0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        DxvkCompute::PointClamp(),       0, 0, 0, FALSE },

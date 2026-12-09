@@ -2855,6 +2855,7 @@ namespace BloodFluid {
 				{ 1, 6, NVR_EXT_BIND_STORAGE_IMAGE,  6, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_albedo
 				{ 1, 7, NVR_EXT_BIND_STORAGE_IMAGE,  7, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_material
 				{ 1, 8, NVR_EXT_BIND_SAMPLED_IMAGE,  8, NVR_EXT_VIEW_2D, FALSE, 0 }, // t_spatterAtlas
+				{ 1, 9, NVR_EXT_BIND_STORAGE_IMAGE,  9, NVR_EXT_VIEW_2D, TRUE,  0 }, // i_payload
 				{ 2, 0, NVR_EXT_BIND_UNIFORM_BUFFER, 0, NVR_EXT_VIEW_2D, FALSE, 0 }, // ApplyUBO
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        0, NVR_EXT_VIEW_2D, FALSE, 0 }, // pointSampler
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        1, NVR_EXT_VIEW_2D, FALSE, 4 }, // linearSampler
@@ -3524,6 +3525,11 @@ namespace BloodFluid {
 			if (!footprints.empty()) memcpy(appCb.footprints, footprints.data(), footprints.size() * sizeof(GpuFootprint));
 
 			if (SUCCEEDED(ext->UpdateBuffer(ApplyUbo, 0, sizeof(appCb), &appCb))) {
+				const bool hasPayload = CapturedNormals::PayloadCompiled && CapturedNormals::MaterialPayloadSurface != nullptr && CapturedNormals::PayloadDrawn;
+				if (!CapturedNormals::PayloadDummySurf && !hasPayload) {
+					d->CreateRenderTarget(1, 1, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &CapturedNormals::PayloadDummySurf, NULL);
+				}
+				IDirect3DSurface9* payloadBind = hasPayload ? CapturedNormals::MaterialPayloadSurface : CapturedNormals::PayloadDummySurf;
 				NVR_EXT_RESOURCE_BINDING bindings[] = {
 					{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  CapturedNormals::Texture,         0, 0, 0, FALSE },
 					{ 1, NVR_EXT_BIND_SAMPLED_IMAGE,  depthBind,                        0, 0, 0, FALSE },
@@ -3534,12 +3540,14 @@ namespace BloodFluid {
 					{ 6, NVR_EXT_BIND_STORAGE_IMAGE,  CapturedNormals::AlbedoSurface,   0, 0, 0, FALSE },
 					{ 7, NVR_EXT_BIND_STORAGE_IMAGE,  CapturedNormals::MaterialSurface, 0, 0, 0, FALSE },
 					{ 8, NVR_EXT_BIND_SAMPLED_IMAGE,  spatterAtlas ? spatterAtlas : static_cast<IDirect3DBaseTexture9*>(DummyRt0Tex), 0, 0, 0, FALSE },
+					{ 9, NVR_EXT_BIND_STORAGE_IMAGE,  payloadBind,                      0, 0, 0, FALSE },
 					{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ApplyUbo,                         0, 0, sizeof(appCb), FALSE },
 					{ 0, NVR_EXT_BIND_SAMPLER,        pointSamp,                        0, 0, 0, FALSE },
 					{ 1, NVR_EXT_BIND_SAMPLER,        linearSamp,                       0, 0, 0, FALSE },
 					{ 2, NVR_EXT_BIND_SAMPLER,        noiseSamp,                        0, 0, 0, FALSE },
 				};
 				ApplyPush push = {};
+				push.pad0 = hasPayload ? 1u : 0u;
 				NVR_EXT_DISPATCH_DESC disp = {};
 				disp.pPipeline = ApplyPipe;
 				disp.BindingCount = _countof(bindings);

@@ -581,6 +581,7 @@ namespace DeferredLamps {
 				{ 1, 11, NVR_EXT_BIND_SAMPLED_IMAGE, 11, NVR_EXT_VIEW_2D,  FALSE, 0 }, // t_vmCoat
 				{ 1, 12, NVR_EXT_BIND_SAMPLED_IMAGE, 12, NVR_EXT_VIEW_2D,  FALSE, 0 }, // t_vmFlake
 				{ 1, 13, NVR_EXT_BIND_SAMPLED_IMAGE, 13, NVR_EXT_VIEW_2D,  FALSE, 0 }, // t_lampSss
+				{ 1, 14, NVR_EXT_BIND_SAMPLED_IMAGE, 14, NVR_EXT_VIEW_2D,  FALSE, 0 }, // t_matPayload
 				{ 2, 0, NVR_EXT_BIND_UNIFORM_BUFFER, 0, NVR_EXT_VIEW_2D,   FALSE, 0 }, // Constants
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        0, NVR_EXT_VIEW_2D,   FALSE, 0 }, // linearSampler
 				{ 0, 0, NVR_EXT_BIND_SAMPLER,        1, NVR_EXT_VIEW_2D,   FALSE, 4 }, // pointSampler
@@ -865,6 +866,8 @@ namespace DeferredLamps {
 		if (wetFilmLive) flags |= 1u << 26u;	// kFlagWetFilm
 		const bool vmCoatLive = Vm.on ? VmCoat::HasVmData(t.Width, t.Height) : VmCoat::HasWorldData(t.Width, t.Height);
 		if (vmCoatLive) flags |= 1u << 27u;	// kFlagVmCoat
+		const bool matPayloadLive = CapturedNormals::PayloadDrawn && CapturedNormals::MaterialPayloadTexture != nullptr;
+		if (matPayloadLive) flags |= 1u << 29u;	// kFlagMatPayload
 		const bool lampSssLive = !Vm.on && DebugView == 0 && ScreenSpaceShadows::Lamps::MadeThisSpan() && ScreenSpaceShadows::Lamps::Texture != nullptr;
 		if (lampSssLive) {
 			flags |= 1u << 28u;	// kFlagLampSSS
@@ -944,6 +947,7 @@ namespace DeferredLamps {
 			{ 11, NVR_EXT_BIND_SAMPLED_IMAGE, vmCoatLive ? static_cast<IDirect3DBaseTexture9*>(VmCoat::CoatTex) : depthTex, 0, 0, 0, FALSE },
 			{ 12, NVR_EXT_BIND_SAMPLED_IMAGE, vmCoatLive ? static_cast<IDirect3DBaseTexture9*>(VmCoat::FlakeTex) : depthTex, 0, 0, 0, FALSE },
 			{ 13, NVR_EXT_BIND_SAMPLED_IMAGE, lampSssLive ? static_cast<IDirect3DBaseTexture9*>(ScreenSpaceShadows::Lamps::Texture) : depthTex, 0, 0, 0, FALSE },
+			{ 14, NVR_EXT_BIND_SAMPLED_IMAGE, matPayloadLive ? static_cast<IDirect3DBaseTexture9*>(CapturedNormals::MaterialPayloadTexture) : depthTex, 0, 0, 0, FALSE },
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                       0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        DxvkCompute::LinearClamp(),       0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        DxvkCompute::PointClamp(),        0, 0, 0, FALSE },
