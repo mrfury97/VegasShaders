@@ -13,6 +13,7 @@ layout(set = 0, binding = 1) uniform texture2D u_textures[];
 
 layout(set = 1, binding = 0, std430) readonly buffer FrameBuf     { GpuWorldFrame f; };
 layout(set = 1, binding = 1, std430) readonly buffer InstancesBuf { GpuWorldInstance instances[]; };
+layout(set = 1, binding = 4, std430) readonly buffer MaterialsBuf { GpuMaterialDesc materials[]; };
 
 layout(push_constant) uniform Push {
     uvec4 params; // x = passTag (1 = Pass1, 2 = Pass2)
@@ -585,20 +586,25 @@ void main() {
         }
     }
 
+    // Canonical GpuMaterialDesc lookup (non-terrain/non-water objects)
+    const uint matIdx = (!isTerrainSplat && !isOuterWater && inst.matParams2.y > 0.5) ? uint(inst.matParams2.y + 0.5) : 0u;
+    const GpuMaterialDesc mat = materials[matIdx];
+    const uint matFlags = mat.meta.w;
+    const uint rmaosSlot = mat.meta.x;
+    const uint envMaskSlot = mat.meta.y;
+
     // Ambient lighting (flat ambient + SH skylight in exteriors, scaled by _rmaos occlusion when present)
-    const bool hasRmaos = !isTerrainSplat && (inst.matParams2.y < -0.5);
+    const bool hasRmaos = !isTerrainSplat && (rmaosSlot != 0u);
     vec4 rmaos = vec4(1.0, 0.0, 1.0, 1.0);
     float rmaosAmb = 1.0;
-    if (hasRmaos && inst.tex.w != 0u) {
-        rmaos = sampleBindless(inst.tex.w, smpIdx, objUV, mipBias);
-        if (inst.matParams.y < -0.5) {
-            if (rmaos.g > 0.10 && rmaos.g < 0.62 && inst.matParams.x > 0.0)
-                rmaos.r = max(rmaos.r, inst.matParams.x * 0.85);
+    if (hasRmaos) {
+        rmaos = sampleBindless(rmaosSlot, smpIdx, objUV, mipBias);
+        if ((matFlags & GW_MAT_HAS_RULE) != 0u && mat.pbr0.z <= 0.0) {
+            if (rmaos.g > 0.10 && rmaos.g < 0.62 && mat.pbr0.x > 0.0)
+                rmaos.r = max(rmaos.r, mat.pbr0.x * 0.85);
             rmaos.g *= smoothstep(0.58, 0.75, rmaos.g);
         }
-        const float aoRaw = -inst.matParams2.y - 1.0;
-        const float aoStr = (aoRaw >= 7.5) ? (aoRaw - 8.0) : aoRaw;
-        rmaosAmb = mix(1.0, rmaos.b, clamp(aoStr, 0.0, 1.0));
+        rmaosAmb = mix(1.0, rmaos.b, clamp(mat.pbr1.y, 0.0, 1.0));
     }
     vec3 lighting;
     if (isTerrainSplat) {
@@ -663,9 +669,9 @@ void main() {
     float rough = isTerrainSplat
         ? clamp((1.0 - gloss) * f.terrainData.y, 0.0, 1.0)
         : clamp(max(0.043, 1.0 - gloss) * f.misc2.y, 0.02, 1.0);
-    const bool hasRoughRule = !isTerrainSplat && inst.matParams.x >= 0.0;
+    const bool hasRoughRule = !isTerrainSplat && (mat.pbr0.x >= 0.0);
     if (hasRoughRule) {
-        rough = clamp(mix(inst.matParams.x, inst.matParams2.w, clamp(1.0 - gloss, 0.0, 1.0)), 0.02, 1.0);
+        rough = clamp(mix(mat.pbr0.x, mat.pbr0.y, clamp(1.0 - gloss, 0.0, 1.0)), 0.02, 1.0);
     }
 
     float bridgeT = 0.0;
@@ -674,7 +680,7 @@ void main() {
     float bridgeF0 = 0.04;
     if (!isTerrainSplat && hasSpec && f.vanillaBridge.x > 0.0) {
         const float shine = clamp(abs(inst.matParams2.z), 2.0, 2048.0);
-        const bool replaceAuthored = inst.matParams2.z < 0.0;
+        const bool replaceAuthored = ((matFlags & GW_MAT_REPLACE_AUTHORED) != 0u) || (inst.matParams2.z < 0.0);
         const float a2 = 2.0 / (shine + 2.0);
         bridgeRough = clamp(max(sqrt(sqrt(a2)), 0.043) * f.misc2.y, 0.0, 1.0);
         bridgeF0 = min(4.0 * a2 * clamp(gloss, 0.0, 1.0), 1.0);
@@ -694,7 +700,7 @@ void main() {
     }
 
     const float deferredSheen = f.misc.w;
-    const bool ruleReflective = hasRoughRule && inst.matParams.x <= 0.50 && !noHighlight;
+    const bool ruleReflective = (matFlags & GW_MAT_RULE_REFLECTIVE) != 0u;
     bool outSpecBit = isTerrainSplat ? true : (hasSpec || hasRmaos || ruleReflective);
     if (!isTerrainSplat && !hasSpec && deferredSheen > 0.0) {
         outSpecBit = true;
@@ -703,28 +709,41 @@ void main() {
 
     float metal = 0.0;
     if (!isTerrainSplat) {
+        const bool matUseEnvMap = (matFlags & GW_MAT_USE_ENV_MAP) != 0u;
+        const int metalMode = int((matFlags >> 8u) & 0xFu);
         if (hasRmaos) {
             rough = max(rmaos.r, 0.02);
             if (bridgeTMap > 0.0) {
                 rough = clamp(mix(rough, bridgeRough, bridgeTMap), 0.02, 1.0);
             }
-            const bool metalFromMap = (-inst.matParams2.y - 1.0) >= 7.5;
+            const bool metalFromMap = (matFlags & GW_MAT_RMAOS_METAL_MAP) != 0u;
             if (metalFromMap) {
                 metal = clamp(rmaos.g, 0.0, 1.0);
-            } else if (isEnvMapped) {
-                const float envMaskVal = mix(gloss, 1.0, 0.0);
-                metal = clamp(inst.matParams.y * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
-            } else if (inst.matParams.y > 0.0) {
-                metal = clamp(inst.matParams.y, 0.0, 1.0) * f.pbrEnv.w;
+            } else if (matUseEnvMap) {
+                const float envMaskVal = (envMaskSlot != 0u)
+                    ? sampleBindless(envMaskSlot, smpIdx, objUV, mipBias).r
+                    : mix(gloss, 1.0, mat.pbr1.x);
+                metal = clamp(mat.pbr0.w * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
+            } else if (metalMode == 3) {
+                metal = clamp(mat.pbr0.z, 0.0, 1.0);
+            } else if (metalMode == 2 && envMaskSlot != 0u) {
+                metal = clamp(sampleBindless(envMaskSlot, smpIdx, objUV, mipBias).r * mat.pbr0.z, 0.0, 1.0);
+            } else if (metalMode == 1 || metalMode == 2 || metalMode == 4) {
+                const float peak = max(max(albedoStored.r, albedoStored.g), albedoStored.b);
+                const float chroma = (peak - min(min(albedoStored.r, albedoStored.g), albedoStored.b)) / max(peak, 0.001);
+                const float greyness = 1.0 - smoothstep(f.pbrMetal.z, max(f.pbrMetal.w, f.pbrMetal.z + 0.001), chroma);
+                const float maskMix = mix(f.pbrMetal.y, 1.0, smoothstep(0.05, 0.45, gloss));
+                const float strength = (metalMode == 4) ? f.pbrEnv.w : mat.pbr0.z;
+                metal = clamp(greyness * maskMix * strength, 0.0, 1.0);
             }
-        } else if (isEnvMapped) {
-            const float envMaskVal = (inst.tex.w != 0u)
-                ? sampleBindless(inst.tex.w, smpIdx, objUV, mipBias).r
-                : mix(gloss, 1.0, inst.matParams2.y);
-            metal = clamp(inst.matParams.y * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
+        } else if (matUseEnvMap) {
+            const float envMaskVal = (envMaskSlot != 0u)
+                ? sampleBindless(envMaskSlot, smpIdx, objUV, mipBias).r
+                : mix(gloss, 1.0, mat.pbr1.x);
+            metal = clamp(mat.pbr0.w * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
             if (metal > 0.001) {
-                float metalRough = clamp((inst.matParams.x >= 0.0)
-                    ? mix(inst.matParams2.w, inst.matParams.x, envMaskVal)
+                float metalRough = clamp((mat.pbr0.x >= 0.0)
+                    ? mix(mat.pbr0.y, mat.pbr0.x, envMaskVal)
                     : mix(f.pbrEnv.y, f.pbrEnv.z, envMaskVal), 0.02, 1.0);
                 if (bridgeT > 0.0) {
                     metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * envMaskVal);
@@ -732,25 +751,24 @@ void main() {
                 rough = mix(rough, metalRough, metal);
             }
         } else {
-            const int metalMode = (inst.matParams2.y >= 9.5) ? int(floor(inst.matParams2.y - 10.0 + 0.5)) : 0;
             float metalMaskW = gloss;
             if (metalMode == 3) {
-                metal = clamp(inst.matParams.y, 0.0, 1.0);
-            } else if (metalMode == 2 && inst.tex.w != 0u) {
-                const float maskR = sampleBindless(inst.tex.w, smpIdx, objUV, mipBias).r;
-                metal = clamp(maskR * inst.matParams.y, 0.0, 1.0);
+                metal = clamp(mat.pbr0.z, 0.0, 1.0);
+            } else if (metalMode == 2 && envMaskSlot != 0u) {
+                const float maskR = sampleBindless(envMaskSlot, smpIdx, objUV, mipBias).r;
+                metal = clamp(maskR * mat.pbr0.z, 0.0, 1.0);
                 metalMaskW = maskR;
             } else if (metalMode == 1 || metalMode == 2 || metalMode == 4) {
                 const float peak = max(max(albedoStored.r, albedoStored.g), albedoStored.b);
                 const float chroma = (peak - min(min(albedoStored.r, albedoStored.g), albedoStored.b)) / max(peak, 0.001);
                 const float greyness = 1.0 - smoothstep(f.pbrMetal.z, max(f.pbrMetal.w, f.pbrMetal.z + 0.001), chroma);
                 const float maskMix = mix(f.pbrMetal.y, 1.0, smoothstep(0.05, 0.45, gloss));
-                const float strength = (metalMode == 4) ? f.pbrEnv.w : inst.matParams.y;
+                const float strength = (metalMode == 4) ? f.pbrEnv.w : mat.pbr0.z;
                 metal = clamp(greyness * maskMix * strength, 0.0, 1.0);
             }
             if (metal > 0.001) {
-                float metalRough = clamp((inst.matParams.x >= 0.0)
-                    ? mix(inst.matParams2.w, inst.matParams.x, metalMaskW)
+                float metalRough = clamp((mat.pbr0.x >= 0.0)
+                    ? mix(mat.pbr0.y, mat.pbr0.x, metalMaskW)
                     : mix(f.pbrEnv.y, f.pbrEnv.z, metalMaskW), 0.02, 1.0);
                 if (bridgeT > 0.0) {
                     metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * metalMaskW);
@@ -781,9 +799,8 @@ void main() {
     }
     float sunVis = 1.0;
     if (!isTerrainSplat && hasRmaos && f.microShadow.x > 0.0 && f.microShadow.z < 1.5) {
-        const float aoRawMs = -inst.matParams2.y - 1.0;
-        const float aoStrMs = (aoRawMs >= 7.5) ? (aoRawMs - 8.0) : aoRawMs;
-        const float msAO = clamp(1.0 - (1.0 - rmaos.b) * f.microShadow.x * max(aoStrMs, 0.0), 0.0, 1.0);
+        const float aoStrMs = clamp(mat.pbr1.y, 0.0, 4.0);
+        const float msAO = clamp(1.0 - (1.0 - rmaos.b) * f.microShadow.x * aoStrMs, 0.0, 1.0);
         if (msAO < 1.0) {
             const vec3 Lsun = normalize(f.sunDir.xyz);
             const float msShade = clamp(abs(dot(shadeN, Lsun)) + 2.0 * msAO * msAO - 1.0, 0.0, 1.0);

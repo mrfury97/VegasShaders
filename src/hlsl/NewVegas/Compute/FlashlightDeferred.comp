@@ -297,6 +297,9 @@ void main() {
                                 const PbrV2Pixel p = PbrV2Setup(graded, metal, v2Rough, v2F0, N, -ray,
                                     matte ? 0.0 : clamp(cb.flModel.y, 0.0, 1.0), matte ? 0.0 : clamp(cb.flModel.z, 0.0, 1.0));
                                 lit = shaped * (PbrV2Lamp(p, N, -ray, toLight, max(dist, 1.0e-3), 2.0) * scaledRad);
+                                if (abs(model - 3.0) < 0.5) {
+                                    ApplyPbrV2ClothSheen(lit, graded, N, -ray, lightDir, v2Rough, metal, 0.42, scaledRad * shaped);
+                                }
                             } else if (v2 && cb.flModel.x > 0.5 && floor(m.r + 0.01) < 15.5) {
                                 lit = shaped * ((1.0 - metal) * graded * (shades(N, lightDir) * scaledRad));
                             } else {
@@ -319,11 +322,10 @@ void main() {
                                 lit = (diff + specOut) * (rawNdotL * scaledRad);
                                 if (clearcoat > 0.001 && metal > 0.05 && rawNdotL > 0.0) {
                                     float coatW = clearcoat * metal;
-                                    float omc = 1.0 - LdotH;
-                                    float omc2 = omc * omc;
-                                    float Fc = 0.04 + 0.96 * (omc2 * omc2 * omc);
-                                    float coatSpec = BRDFPi(0.06, vec3(Fc), NdotV, NdotL, NdotH).x * rawNdotL;
-                                    lit = lit * (1.0 - 0.25 * coatW * Fc) + scaledRad * (coatSpec * coatW);
+                                    float Fc = PbrCoatFresnel(0.04, LdotH);
+                                    vec3 NxH = cross(N, H);
+                                    float coatSpec = PbrCoatLobeH(0.04, 0.06, NdotV, rawNdotL, NdotH, dot(NxH, NxH), LdotH, 1.0);
+                                    lit = lit * (1.0 - coatW * Fc) + scaledRad * (coatSpec * coatW);
                                 }
                                 lit *= shaped;
                             }

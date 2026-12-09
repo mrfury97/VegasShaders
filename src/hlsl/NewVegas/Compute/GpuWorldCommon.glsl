@@ -87,6 +87,20 @@ struct GpuWorldFrame {
     vec4  pbrMetal;        // TESR_PBRMetal (x=worldStrength, y=worldGreyMetal, z=colourStart, w=colourEnd) (total 1152 bytes)
 };
 
+// Canonical GPU material descriptor (std430, 48 bytes = 3 x 16B, matching C++ MaterialResolver::GpuMaterialDesc)
+struct GpuMaterialDesc {
+    uvec4 meta; // x=rmaosSlot, y=envMaskSlot, z=coatSlot, w=flags | (metalMode << 8)
+    vec4  pbr0; // x=roughMin, y=roughMax, z=metalStrength, w=envScale
+    vec4  pbr1; // x=envNoMask, y=rmaosAoStr, z=reflMult, w=clearcoat
+};
+
+#define GW_MAT_HAS_RULE           0x0001u
+#define GW_MAT_USE_ENV_MAP        0x0002u
+#define GW_MAT_RMAOS_METAL_MAP    0x0004u
+#define GW_MAT_REPLACE_AUTHORED   0x0008u
+#define GW_MAT_RULE_REFLECTIVE    0x0010u
+#define GW_MAT_HAS_COAT           0x0020u
+
 // geom.w flags:
 // bit 0: twoSided
 // bit 1: alphaTest

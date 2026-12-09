@@ -321,26 +321,13 @@ vec3 PbrV2Light(PbrV2Pixel p, vec3 N, vec3 V, vec3 L, vec3 Lspec, float areaNorm
         const vec3 H = PbrNormalize(V + Lspec);
         const vec3 NxH = cross(N, H);
         const float VdotH = clamp(dot(V, H), 0.0, 1.0);
-        PbrSurf coat;
-        coat.diffuse = vec3(0.0);
-        coat.f0 = vec3(0.04);
-        coat.specScale = vec3(1.0);
-        coat.envSpec = vec3(0.0);
-        coat.alpha = PbrAlpha(0.06);
-        coat.a2 = coat.alpha * coat.alpha;
-        coat.NdotV = p.s.NdotV;
-        coat.visVBase = sqrt(coat.NdotV * coat.NdotV * (1.0 - coat.a2) + coat.a2);
-        coat.f90 = 1.0;
-        coat.chanFdV = 1.0;
-        coat.chanFdMix = 0.0;
-        coat.chanFbScale = 0.0;
-        coat.chanFbExp = -8.9;
+        const float coatAlpha = PbrAlpha(0.06);
         const float coatW = p.clearcoat * p.metal;
-        const float Fc = 0.04 + 0.96 * PbrPow5(1.0 - VdotH);
+        const float Fc = PbrCoatFresnel(0.04, VdotH);
         // The light's size against the coat's own (much narrower) lobe: sqrt(areaNorm) = alpha / alpha' gives the widening back.
         const float widen = areaNorm >= 1.0 ? 0.0 : p.s.alpha * (inversesqrt(max(areaNorm, 1.0e-8)) - 1.0);
-        const float coatRatio = coat.alpha / clamp(coat.alpha + widen, 1.0e-4, 1.0);
-        const float coatSpec = PbrSpecularLobe(coat, min(NdotLs, 1.0), clamp(dot(N, H), 0.0, 1.0), dot(NxH, NxH), VdotH, coatRatio * coatRatio).x * NdotLs;
+        const float coatRatio = coatAlpha / clamp(coatAlpha + widen, 1.0e-4, 1.0);
+        const float coatSpec = PbrCoatLobeH(0.04, 0.06, p.s.NdotV, NdotLs, clamp(dot(N, H), 0.0, 1.0), dot(NxH, NxH), VdotH, coatRatio * coatRatio);
         total = total * (1.0 - coatW * Fc) + vec3(coatSpec * coatW);
     }
     return total;
@@ -455,28 +442,30 @@ vec3 PbrV2LightDualCoat(PbrV2Pixel p, vec3 N, vec3 Ncoat, vec3 V, vec3 L, vec3 L
         const vec3 NxH = cross(Ncoat, H);
         const float VdotH = clamp(dot(V, H), 0.0, 1.0);
         const float coatNdotV = clamp(dot(Ncoat, V), 1.0e-4, 1.0);
-        PbrSurf coat;
-        coat.diffuse = vec3(0.0);
-        coat.f0 = vec3(0.055);
-        coat.specScale = vec3(1.0);
-        coat.envSpec = vec3(0.0);
-        coat.alpha = PbrAlpha(0.028);
-        coat.a2 = coat.alpha * coat.alpha;
-        coat.NdotV = coatNdotV;
-        coat.visVBase = sqrt(coat.NdotV * coat.NdotV * (1.0 - coat.a2) + coat.a2);
-        coat.f90 = 1.0;
-        coat.chanFdV = 1.0;
-        coat.chanFdMix = 0.0;
-        coat.chanFbScale = 0.0;
-        coat.chanFbExp = -8.9;
+        const float coatAlpha = PbrAlpha(0.028);
         const float coatW = allowNonMetalCoat ? p.clearcoat : (p.clearcoat * p.metal);
-        const float Fc = 0.055 + 0.945 * PbrPow5(1.0 - VdotH);
+        const float Fc = PbrCoatFresnel(0.055, VdotH);
         const float widen = areaNorm >= 1.0 ? 0.0 : p.s.alpha * (inversesqrt(max(areaNorm, 1.0e-8)) - 1.0);
-        const float coatRatio = coat.alpha / clamp(coat.alpha + widen, 1.0e-4, 1.0);
-        const float coatSpec = PbrSpecularLobe(coat, min(NdotLs, 1.0), clamp(dot(Ncoat, H), 0.0, 1.0), dot(NxH, NxH), VdotH, coatRatio * coatRatio).x * NdotLs;
+        const float coatRatio = coatAlpha / clamp(coatAlpha + widen, 1.0e-4, 1.0);
+        const float coatSpec = PbrCoatLobeH(0.055, 0.028, coatNdotV, NdotLs, clamp(dot(Ncoat, H), 0.0, 1.0), dot(NxH, NxH), VdotH, coatRatio * coatRatio);
         total = total * (1.0 - coatW * Fc) + vec3(coatSpec * coatW * 1.85);
     }
     return total;
+}
+
+void ApplyPbrV2ClothSheen(inout vec3 total, vec3 albedo, vec3 N, vec3 V, vec3 L, float rough, float metal, float sheenStrength, vec3 rad) {
+    if (metal > 0.35 || sheenStrength <= 1.0e-4) return;
+    const float NdotL = dot(N, L);
+    if (!(NdotL > 0.0)) return;
+    const float NdotV = clamp(dot(N, V), 1.0e-4, 1.0);
+    const float clothW = clamp((1.0 - metal) * smoothstep(0.20, 0.55, rough) * sheenStrength, 0.0, 0.85);
+    if (clothW <= 1.0e-4) return;
+    const float albLuma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+    const vec3 sheenTint = mix(albedo, vec3(albLuma), 0.35);
+    const vec3 sheenCol = clamp(sheenTint * clothW, vec3(0.0), vec3(0.85));
+    const float sheenRough = clamp(max(rough, 0.45), 0.25, 1.0);
+    const float atten = PbrClothSheenAtten(sheenCol, sheenRough, NdotV, min(NdotL, 1.0));
+    total = total * atten + PbrClothSheenLobe(sheenCol, sheenRough, N, V, L) * rad;
 }
 
 const float kFdFoliageLeafBase = 16.0;

@@ -15,6 +15,7 @@
 
 #include "AssetBank.h"
 #include "MaterialRules.h"
+#include "MaterialResolver.h"
 #include "../NewVegas/nvse/Game.h"
 #include "../NewVegas/nvse/GameNi.h"
 #include "../NewVegas/Managers.h"
@@ -37,6 +38,8 @@ struct OuterMatResolved {
 	bool    rmaosMetalFromMap = true;
 	float   rmaosAoStrength = 0.8f;
 	bool    replaceAuthored = false;
+	MaterialResolver::GlobalSettings   globals  = {};
+	MaterialResolver::ResolvedMaterial resolved = {};
 };
 using MaterialResolveFn = void(*)(const char* diffPath, uint32_t flags, float envMapScale, bool hasEnvMask, float specPower, bool isEmissive, OuterMatResolved& out);
 
@@ -1784,7 +1787,7 @@ namespace detail {
 	}
 
 	namespace detail {
-		template <typename InstT>
+		template <typename InstT, typename MatAllocFn>
 		inline bool PackOuterInstance(
 			const CellInst& src,
 			const double anchor[3],
@@ -1794,7 +1797,8 @@ namespace detail {
 			bool isOuterGrass,
 			bool isOuterWater,
 			bool isTerrainSplat,
-			InstT& inst)
+			InstT& inst,
+			MatAllocFn&& allocMat)
 		{
 			if (isOuterWater) return false;
 			auto resolveSlot = [](int32_t tid) -> UINT {
@@ -1900,51 +1904,49 @@ namespace detail {
 				const bool isEnvMapped = (fl & 0x4000u) != 0u;
 				const bool useEnvMap   = !isOuterGrass && isEnvMapped && mr.envLive && (rmaosSlot == 0u || !mr.rmaosMetalFromMap);
 				if (!useEnvMap) fl &= ~0x4000u;
-				if (mr.noHighlightGlobal && !isSpecular && !useEnvMap) fl |= 0x0080u;
+				if (mr.noHighlightGlobal && !isSpecular && !useEnvMap && rmaosSlot == 0u && !mr.resolved.ruleReflective) fl |= 0x0080u;
 				inst.geom[3] = fl;
 
-				const uint8_t effMetalMode = (!useEnvMap && rmaosSlot == 0u && mr.metalMode == 2u && envMaskSlot == 0u) ? 1u : mr.metalMode;
 				inst.tex[0] = diffSlot;
 				inst.tex[1] = normSlot;
 				inst.tex[2] = glowSlot;
-				inst.tex[3] = (rmaosSlot != 0u) ? rmaosSlot : ((useEnvMap || effMetalMode == 2u) ? envMaskSlot : 0u);
+				inst.tex[3] = (rmaosSlot != 0u) ? rmaosSlot : (envMaskSlot);
 
 				const float baseShine = std::clamp(src.specPower, 2.0f, 2048.0f);
 				const float packedShine = mr.replaceAuthored ? -baseShine : baseShine;
-				if (rmaosSlot != 0u) {
-					inst.matParams[0]  = mr.roughMin;
-					if (mr.rmaosMetalFromMap)
-						inst.matParams[1] = (mr.hasRule && mr.metal <= 0.0f) ? -1.0f : 0.0f;
-					else
-						inst.matParams[1] = useEnvMap ? (std::clamp(src.envMapScale, 0.0f, 4.0f) * mr.envAmount) : mr.metal;
-					inst.matParams[2]  = src.emit[0];
-					inst.matParams[3]  = src.emit[1];
-					inst.matParams2[0] = src.emit[2];
-					inst.matParams2[1] = -(1.0f + std::clamp(mr.rmaosAoStrength, 0.0f, 4.0f) + (mr.rmaosMetalFromMap ? 8.0f : 0.0f));
-					inst.matParams2[2] = packedShine;
-					inst.matParams2[3] = mr.roughMax;
+				inst.matParams[0]  = mr.roughMin;
+				inst.matParams[1]  = useEnvMap ? (std::clamp(src.envMapScale, 0.0f, 4.0f) * mr.envAmount) : mr.metal;
+				inst.matParams[2]  = src.emit[0];
+				inst.matParams[3]  = src.emit[1];
+				inst.matParams2[0] = src.emit[2];
+				if (!isOuterGrass) {
+					MaterialResolver::GlobalSettings gs = mr.globals;
+					gs.rmaosEnabled = mr.rmaosOn;
+					gs.rmaosAoStrength = mr.rmaosAoStrength;
+					gs.rmaosMetalFromMap = mr.rmaosMetalFromMap;
+					gs.envLive = mr.envLive;
+					gs.envAmount = mr.envAmount;
+					gs.envNoMask = mr.envNoMask;
+					const auto desc = MaterialResolver::BuildGpuDesc(mr.resolved, gs, rmaosSlot, envMaskSlot, 0u);
+					inst.matParams2[1] = (float)allocMat(desc);
 				} else {
-					inst.matParams[0]  = mr.roughMin;
-					inst.matParams[1]  = useEnvMap ? (std::clamp(src.envMapScale, 0.0f, 4.0f) * mr.envAmount) : mr.metal;
-					inst.matParams[2]  = src.emit[0];
-					inst.matParams[3]  = src.emit[1];
-					inst.matParams2[0] = src.emit[2];
-					inst.matParams2[1] = useEnvMap ? mr.envNoMask : (10.0f + (float)effMetalMode);
-					inst.matParams2[2] = packedShine;
-					inst.matParams2[3] = mr.roughMax;
+					inst.matParams2[1] = 0.0f;
 				}
+				inst.matParams2[2] = packedShine;
+				inst.matParams2[3] = mr.roughMax;
 			}
 			return true;
 		}
 	} // namespace detail
 
-	template <typename InstT, typename UploadFn>
+	template <typename InstT, typename UploadFn, typename MatAllocFn>
 	inline bool SyncPersistentInstances(
 		const double camOrigin[3],
 		uint32_t maxInstances,
 		double outAnchor[3],
 		uint32_t& outTotalCount,
-		UploadFn&& uploadSpan)
+		UploadFn&& uploadSpan,
+		MatAllocFn&& allocMat)
 	{
 		outTotalCount = 0u;
 		if (!HasRenderableData() || maxInstances <= 4096u) {
@@ -2043,7 +2045,7 @@ namespace detail {
 						const bool isOuterWater   = (src.flags & 0x00080000u) != 0u;
 
 						InstT inst;
-						if (!detail::PackOuterInstance(src, detail::OuterAnchor, 1.0f, cellCheb, isBush, isOuterGrass, isOuterWater, isTerrainSplat, inst))
+						if (!detail::PackOuterInstance(src, detail::OuterAnchor, 1.0f, cellCheb, isBush, isOuterGrass, isOuterWater, isTerrainSplat, inst, allocMat))
 							continue;
 						if (isBush) bushEmitted++;
 						if (isOuterWater) waterEmitted++;
@@ -2112,7 +2114,7 @@ namespace detail {
 						const bool isTerrainSplat = (((src.flags >> 8u) & 0xFu) == 4u);
 						const bool isOuterWater   = (src.flags & 0x00080000u) != 0u;
 						InstT inst;
-						if (detail::PackOuterInstance(src, detail::OuterAnchor, cellFade, cellCheb, false, false, isOuterWater, isTerrainSplat, inst))
+						if (detail::PackOuterInstance(src, detail::OuterAnchor, cellFade, cellCheb, false, false, isOuterWater, isTerrainSplat, inst, allocMat))
 							sTailScratch.push_back(inst);
 					}
 				}
@@ -2175,7 +2177,7 @@ namespace detail {
 						const bool isOuterGrass   = (src.flags & 0x00020000u) != 0u;
 						const bool isOuterWater   = (src.flags & 0x00080000u) != 0u;
 						InstT inst;
-						if (detail::PackOuterInstance(src, detail::OuterAnchor, -1.0f, cellCheb, isBush, isOuterGrass, isOuterWater, isTerrainSplat, inst))
+						if (detail::PackOuterInstance(src, detail::OuterAnchor, -1.0f, cellCheb, isBush, isOuterGrass, isOuterWater, isTerrainSplat, inst, allocMat))
 							sTailScratch.push_back(inst);
 					}
 				}
@@ -2194,7 +2196,7 @@ namespace detail {
 						if (src.disabledCached) continue;
 						const bool isOuterGrass = (src.flags & 0x00020000u) != 0u;
 						InstT inst;
-						if (detail::PackOuterInstance(src, detail::OuterAnchor, gFade, cellCheb, false, isOuterGrass, false, false, inst))
+						if (detail::PackOuterInstance(src, detail::OuterAnchor, gFade, cellCheb, false, isOuterGrass, false, false, inst, allocMat))
 							sTailScratch.push_back(inst);
 					}
 				}

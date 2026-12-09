@@ -12,6 +12,7 @@
 #include <d3d9.h>
 #include <unordered_set>
 #include "RenderPass.h"
+#include "MaterialResolver.h"
 
 class GameSetting;
 
@@ -157,11 +158,14 @@ namespace GpuDrivenWorld {
 		float              envAmount = 0.5f;         // RmaosDraw::EnvData::Amount
 		float              envNoMask = 0.0f;         // RmaosDraw::EnvData::NoMask
 		IDirect3DTexture9* rmaosTex = nullptr;       // _rmaos sidecar texture (when ready & no coat)
+		IDirect3DTexture9* coatTex = nullptr;        // _coat sidecar texture (when present)
 		float              rmaosAoStrength = 0.0f;   // _rmaos AO strength
 		bool               rmaosMetalFromMap = false;// _rmaos MetalFromMap switch
 		bool               replaceAuthored = false;  // MaterialRule authored=replace
 		bool               plantWind = false;        // static PlantWind animation in vertex shader
 		bool               ruleReflective = false;   // MaterialRule RoughMin<=0.50 & Reflections>=0.50 (bypasses outer diffuse-only skip)
+		MaterialResolver::GlobalSettings globals = {};
+		MaterialResolver::ResolvedMaterial resolved = {};
 	};
 
 	// Optional callbacks populated by Render.cpp for Render-module helpers (ClothWind/PlantPass/MaterialRules/EnvData/SpecFade/ObjectMotion).

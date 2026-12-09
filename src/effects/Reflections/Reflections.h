@@ -243,6 +243,7 @@ private:
 	bool				extBlurCompTried = false, extBlurCompFailed = false;
 	ID3D9NvrExtPipeline* extCompCompositePipe = nullptr;
 	bool				extCompCompositeTried = false, extCompCompositeFailed = false;
+	ID3D9NvrExtBuffer*	extPbrDfgBuf = nullptr;
 	IDirect3DTexture9*	extDummyTex = nullptr;
 	IDirect3DSurface9*	extDummySurf = nullptr;
 	bool				EnsureExtDummy(IDirect3DDevice9* Device);

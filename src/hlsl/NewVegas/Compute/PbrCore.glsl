@@ -200,4 +200,77 @@ PbrLobes PbrSunLobes(PbrSurf s, vec3 N, vec3 V, vec3 L, float sunRadius) {
     return PbrDirectLobes(s, N, V, L, PbrSphereSpecDir(N, V, L, sunRadius), PbrAreaNorm(s.alpha, sunRadius));
 }
 
+// Charlie cloth sheen (Estevez & Kulla 2017, times pi) + Neubelt visibility.
+float PbrCharlieD(float alpha, float NdotH) {
+    float invA = 1.0 / max(alpha, 0.02);
+    float cos2h = NdotH * NdotH;
+    float sin2h = max(1.0 - cos2h, 0.0078125);
+    return (2.0 + invA) * pow(sin2h, invA * 0.5) * 0.5;
+}
+
+float PbrSheenNeubeltV(float NdotV, float NdotL) {
+    return 1.0 / max(4.0 * (NdotL + NdotV - NdotL * NdotV), 1.0e-5);
+}
+
+float PbrSheenDirAlbedo(float cosTheta, float alpha) {
+    float x = 1.0 - clamp(cosTheta, 0.0, 1.0);
+    float x2 = x * x;
+    float t = clamp(alpha, 0.02, 1.0);
+    float e0 = mix(0.05, 0.24, t);
+    return clamp(e0 + (0.65 - e0) * (x2 * x), 0.0, 0.85);
+}
+
+float PbrClothSheenAtten(vec3 sheenCol, float sheenRough, float NdotV, float NdotL) {
+    float alpha = clamp(sheenRough * sheenRough, 0.04, 1.0);
+    float maxC = max(sheenCol.x, max(sheenCol.y, sheenCol.z));
+    float eMax = max(PbrSheenDirAlbedo(NdotV, alpha), PbrSheenDirAlbedo(NdotL, alpha));
+    return clamp(1.0 - maxC * eMax, 0.0, 1.0);
+}
+
+vec3 PbrClothSheenLobe(vec3 sheenCol, float sheenRough, vec3 N, vec3 V, vec3 L) {
+    float NdotL = dot(N, L);
+    if (!(NdotL > 0.0)) return vec3(0.0);
+    float NdotV = clamp(dot(N, V), 1.0e-4, 1.0);
+    vec3 H = PbrNormalize(V + L);
+    float NdotH = clamp(dot(N, H), 0.0, 1.0);
+    float alpha = clamp(sheenRough * sheenRough, 0.04, 1.0);
+    float dPi = PbrCharlieD(alpha, NdotH);
+    float vis = PbrSheenNeubeltV(NdotV, min(NdotL, 1.0));
+    return sheenCol * (dPi * vis * NdotL);
+}
+
+// Unified dielectric coat (GGX + height-correlated Smith + Schlick Fresnel, times pi).
+float PbrCoatFresnel(float coatF0, float VdotH) {
+    return coatF0 + (1.0 - coatF0) * PbrPow5(1.0 - clamp(VdotH, 0.0, 1.0));
+}
+
+float PbrCoatViewTransmittance(float coatF0, float coatWeight, float NdotV) {
+    return clamp(1.0 - clamp(coatWeight, 0.0, 1.0) * PbrCoatFresnel(coatF0, clamp(NdotV, 0.0, 1.0)), 0.0, 1.0);
+}
+
+float PbrCoatLobeH(float coatF0, float coatRough, float NdotVraw, float NdotLraw, float NdotH, float sinNH2, float VdotH, float areaNorm) {
+    if (!(NdotLraw > 0.0)) return 0.0;
+    float NdotV = clamp(NdotVraw, 1.0e-4, 1.0);
+    float NdotL = min(NdotLraw, 1.0);
+    float alpha = PbrAlpha(coatRough);
+    float a2 = alpha * alpha;
+    float d = sinNH2 + a2 * NdotH * NdotH;
+    float dPi = a2 / max(d * d, 1.0e-13);
+    float visV = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
+    float visL = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
+    float vis = 0.5 / max(visV + visL, 1.0e-7);
+    float Fc = PbrCoatFresnel(coatF0, VdotH);
+    return Fc * dPi * vis * areaNorm * NdotLraw;
+}
+
+float PbrCoatLobe(float coatF0, float coatRough, float NdotVraw, vec3 Nc, vec3 V, vec3 Lspec, float areaNorm) {
+    float NdotL = dot(Nc, Lspec);
+    if (!(NdotL > 0.0)) return 0.0;
+    vec3 H = PbrNormalize(V + Lspec);
+    float NdotH = clamp(dot(Nc, H), 0.0, 1.0);
+    float VdotH = clamp(dot(V, H), 0.0, 1.0);
+    vec3 NxH = cross(Nc, H);
+    return PbrCoatLobeH(coatF0, coatRough, NdotVraw, NdotL, NdotH, dot(NxH, NxH), VdotH, areaNorm);
+}
+
 #endif

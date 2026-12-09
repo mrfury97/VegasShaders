@@ -7,6 +7,7 @@
 #include "GpuProfiler.h"
 #include "DeferredRenderer.h"
 #include "CapturedNormals.h"
+#include "VmCoat.h"
 #include "LinearScene.h"
 #include "Occlusion.h"
 #include "DeferredFog.h"
@@ -62,6 +63,8 @@ namespace {
 	constexpr UInt32 kMaxIndices          = 16777216u; // 64 MiB index mega-buffer
 	constexpr UInt32 kMaxInstances        = 65536u;
 	constexpr UInt32 kMaxOuterInstances   = 131072u;   // 18 MiB persistent outer instance buffer
+	constexpr UInt32 kMaxOuterMaterials   = 8192u;     // 0 = default, 1..8191 = persistent outer materials
+	constexpr UInt32 kMaxTotalMaterials   = 16384u;    // 8192..16383 = per-frame inner materials
 	constexpr UInt32 kMaxBones            = 16384u;   // 768 KiB bone matrix buffer (3x4 camera-relative per bone)
 	constexpr UInt32 kMaxShadowInstances  = 98304u;   // 6 MiB shadow instance buffer across cube faces + sun cascades + outer ring per frame
 	constexpr UInt32 kMaxShadowBones      = 65536u;   // 3 MiB shadow bone matrix buffer across cube faces + sun cascades per frame
@@ -398,6 +401,8 @@ namespace {
 	ID3D9NvrExtBindlessPipeline* sDrawOpaquePipe      = nullptr;
 	ID3D9NvrExtBindlessPipeline* sOuterDrawPipe       = nullptr;
 	ID3D9NvrExtBindlessPipeline* sOuterDrawOpaquePipe = nullptr;
+	ID3D9NvrExtBindlessPipeline* sCoatPipe            = nullptr;
+	ID3D9NvrExtBindlessPipeline* sOuterCoatPipe       = nullptr;
 	ID3D9NvrExtBindlessPipeline* sShadowOpaquePipe    = nullptr;
 	ID3D9NvrExtBindlessPipeline* sShadowAlphaPipe     = nullptr;
 	ID3D9NvrExtBindlessPipeline* sOuterShadowOpaquePipe = nullptr;
@@ -422,6 +427,7 @@ namespace {
 	ID3D9NvrExtBuffer*           sIndexBuf         = nullptr;
 	ID3D9NvrExtBuffer*           sInstanceBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sOuterInstBuf     = nullptr;
+	ID3D9NvrExtBuffer*           sMaterialBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sBoneBuf          = nullptr;
 	ID3D9NvrExtBuffer*           sFrameBuf         = nullptr;
 	ID3D9NvrExtBuffer*           sIndirectBuf      = nullptr;
@@ -446,6 +452,61 @@ namespace {
 	bool                         sReflCubeReady    = false;
 	bool                         sGrassRbQueued    = false;
 	bool                         sGrassRbLogged    = false;
+
+	bool                         sHasCoatedInsts      = false;
+	bool                         sOuterHasCoatedInsts = false;
+	bool                         sOuterMatDirty       = false;
+	std::vector<MaterialResolver::GpuMaterialDesc>     sOuterMatDescs;
+	std::unordered_map<UInt64, std::vector<UInt32>>    sOuterMatMap;
+	std::vector<MaterialResolver::GpuMaterialDesc>     sInnerMatDescs;
+	std::unordered_map<UInt64, std::vector<UInt32>>    sInnerMatMap;
+
+	void InitMatDefault(std::vector<MaterialResolver::GpuMaterialDesc>& descs, std::unordered_map<UInt64, std::vector<UInt32>>& map) {
+		descs.clear();
+		map.clear();
+		MaterialResolver::GpuMaterialDesc def = {};
+		def.roughMin = -1.0f;
+		def.roughMax = -1.0f;
+		def.reflMult = 1.0f;
+		descs.push_back(def);
+	}
+
+	UInt32 AllocOuterMaterial(const MaterialResolver::GpuMaterialDesc& desc) {
+		if (sOuterMatDescs.empty()) InitMatDefault(sOuterMatDescs, sOuterMatMap);
+		if (desc.coatSlot != 0u) sOuterHasCoatedInsts = true;
+		const UInt64 h = MaterialResolver::HashGpuDesc(desc);
+		auto it = sOuterMatMap.find(h);
+		if (it != sOuterMatMap.end()) {
+			for (UInt32 idx : it->second) {
+				if (idx < sOuterMatDescs.size() && std::memcmp(&sOuterMatDescs[idx], &desc, sizeof(desc)) == 0)
+					return idx;
+			}
+		}
+		if (sOuterMatDescs.size() >= kMaxOuterMaterials) return 0u;
+		const UInt32 idx = (UInt32)sOuterMatDescs.size();
+		sOuterMatDescs.push_back(desc);
+		sOuterMatMap[h].push_back(idx);
+		sOuterMatDirty = true;
+		return idx;
+	}
+
+	UInt32 AllocInnerMaterial(const MaterialResolver::GpuMaterialDesc& desc) {
+		if (desc.coatSlot != 0u) sHasCoatedInsts = true;
+		const UInt64 h = MaterialResolver::HashGpuDesc(desc);
+		auto it = sInnerMatMap.find(h);
+		if (it != sInnerMatMap.end()) {
+			for (UInt32 relIdx : it->second) {
+				if (relIdx < sInnerMatDescs.size() && std::memcmp(&sInnerMatDescs[relIdx], &desc, sizeof(desc)) == 0)
+					return kMaxOuterMaterials + relIdx;
+			}
+		}
+		const UInt32 cap = kMaxTotalMaterials - kMaxOuterMaterials;
+		if (sInnerMatDescs.size() >= cap) return 0u;
+		const UInt32 relIdx = (UInt32)sInnerMatDescs.size();
+		sInnerMatDescs.push_back(desc);
+		sInnerMatMap[h].push_back(relIdx);
+		return kMaxOuterMaterials + relIdx;
+	}
 
 	UINT                         sMidHizElems  = 0;
 	bool                         sRbPending[4] = {};
@@ -952,6 +1013,7 @@ namespace {
 		ok = ok && createBuf(kMaxIndices * sizeof(UInt32), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDEX | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld IndexBuf", &sIndexBuf);
 		ok = ok && createBuf(kMaxInstances * sizeof(GpuWorldInstance), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld InstanceBuf", &sInstanceBuf);
 		ok = ok && createBuf(kMaxOuterInstances * sizeof(GpuWorldInstance), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld OuterInstBuf", &sOuterInstBuf);
+		ok = ok && createBuf(kMaxTotalMaterials * sizeof(MaterialResolver::GpuMaterialDesc), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld MaterialBuf", &sMaterialBuf);
 		ok = ok && createBuf(kMaxBones * 12u * sizeof(float), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld BoneBuf", &sBoneBuf);
 		ok = ok && createBuf(sizeof(GpuWorldFrame), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld FrameBuf", &sFrameBuf);
 		ok = ok && createBuf(8u * kMaxInstances * sizeof(DrawIndexedIndirectCmd), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld IndirectBuf", &sIndirectBuf);
@@ -966,6 +1028,12 @@ namespace {
 		if (ok && sBoneBuf)       ext->ClearBuffer(sBoneBuf, 0, kMaxBones * 12u * sizeof(float), 0);
 		if (ok && sShadowIndBuf)  ext->ClearBuffer(sShadowIndBuf, 0, kMaxShadowInstances * sizeof(DrawIndexedIndirectCmd), 0);
 		if (ok && sShadowBoneBuf) ext->ClearBuffer(sShadowBoneBuf, 0, kMaxShadowBones * 12u * sizeof(float), 0);
+		InitMatDefault(sOuterMatDescs, sOuterMatMap);
+		sOuterMatDirty = true;
+		sOuterHasCoatedInsts = false;
+		sInnerMatDescs.clear();
+		sInnerMatMap.clear();
+		sHasCoatedInsts = false;
 
 		if (ok && sReadback) {
 			for (int i = 0; i < 4; i++) {
@@ -1003,20 +1071,21 @@ namespace {
 			ok = ok && CreateSpirvComputePipeline("GpuWorldCullPass2", cullB, _countof(cullB), 0, &sCull2Pipe);
 		}
 
-		// Bindless graphics pipelines (main GBuffer world + compact outer + sun shadow opaque/alpha)
+		// Bindless graphics pipelines (main GBuffer world + compact outer + coat + sun shadow opaque/alpha)
 		if (ok) {
-			std::vector<char> vsWords, ovsWords, fsWords, fsOpaqueWords;
+			std::vector<char> vsWords, ovsWords, fsWords, fsOpaqueWords, fsCoatWords;
 			ok = DxvkCompute::LoadSpirv("GpuWorld.vert", vsWords)
 				&& DxvkCompute::LoadSpirv("GpuWorldOuter.vert", ovsWords)
 				&& DxvkCompute::LoadSpirv("GpuWorld.frag", fsWords)
-				&& DxvkCompute::LoadSpirv("GpuWorldOpaque.frag", fsOpaqueWords);
+				&& DxvkCompute::LoadSpirv("GpuWorldOpaque.frag", fsOpaqueWords)
+				&& DxvkCompute::LoadSpirv("GpuWorldCoat.frag", fsCoatWords);
 			if (ok) {
 				NVR_EXT_BINDLESS_PIPELINE_DESC pdesc = {};
 				pdesc.pVertexSpirv       = vsWords.data();
 				pdesc.VertexSpirvSize    = (UINT)vsWords.size();
 				pdesc.pFragmentSpirv     = fsWords.data();
 				pdesc.FragmentSpirvSize  = (UINT)fsWords.size();
-				pdesc.StorageBufferCount = 4u;
+				pdesc.StorageBufferCount = 5u;
 				pdesc.PushConstantSize   = 16u;
 				pdesc.ColorTargetCount   = 4u;
 				pdesc.Blend              = NVR_EXT_BLEND_NONE;
@@ -1029,7 +1098,7 @@ namespace {
 				pdesc.VertexSpirvSize    = (UINT)vsWords.size();
 				pdesc.pFragmentSpirv     = fsOpaqueWords.data();
 				pdesc.FragmentSpirvSize  = (UINT)fsOpaqueWords.size();
-				pdesc.StorageBufferCount = 4u;
+				pdesc.StorageBufferCount = 5u;
 				pdesc.PushConstantSize   = 16u;
 				pdesc.ColorTargetCount   = 4u;
 				pdesc.Blend              = NVR_EXT_BLEND_NONE;
@@ -1042,7 +1111,7 @@ namespace {
 				pdesc.VertexSpirvSize    = (UINT)ovsWords.size();
 				pdesc.pFragmentSpirv     = fsWords.data();
 				pdesc.FragmentSpirvSize  = (UINT)fsWords.size();
-				pdesc.StorageBufferCount = 4u;
+				pdesc.StorageBufferCount = 5u;
 				pdesc.PushConstantSize   = 16u;
 				pdesc.ColorTargetCount   = 4u;
 				pdesc.Blend              = NVR_EXT_BLEND_NONE;
@@ -1055,12 +1124,38 @@ namespace {
 				pdesc.VertexSpirvSize    = (UINT)ovsWords.size();
 				pdesc.pFragmentSpirv     = fsOpaqueWords.data();
 				pdesc.FragmentSpirvSize  = (UINT)fsOpaqueWords.size();
-				pdesc.StorageBufferCount = 4u;
+				pdesc.StorageBufferCount = 5u;
 				pdesc.PushConstantSize   = 16u;
 				pdesc.ColorTargetCount   = 4u;
 				pdesc.Blend              = NVR_EXT_BLEND_NONE;
 				pdesc.pDebugName         = "GpuWorld Outer Opaque Pipeline";
 				ok = SUCCEEDED(sBindless->CreateBindlessPipeline(&pdesc, &sOuterDrawOpaquePipe)) && sOuterDrawOpaquePipe;
+			}
+			if (ok) {
+				NVR_EXT_BINDLESS_PIPELINE_DESC pdesc = {};
+				pdesc.pVertexSpirv       = vsWords.data();
+				pdesc.VertexSpirvSize    = (UINT)vsWords.size();
+				pdesc.pFragmentSpirv     = fsCoatWords.data();
+				pdesc.FragmentSpirvSize  = (UINT)fsCoatWords.size();
+				pdesc.StorageBufferCount = 5u;
+				pdesc.PushConstantSize   = 16u;
+				pdesc.ColorTargetCount   = 2u;
+				pdesc.Blend              = NVR_EXT_BLEND_NONE;
+				pdesc.pDebugName         = "GpuWorld Coat Pipeline";
+				ok = SUCCEEDED(sBindless->CreateBindlessPipeline(&pdesc, &sCoatPipe)) && sCoatPipe;
+			}
+			if (ok) {
+				NVR_EXT_BINDLESS_PIPELINE_DESC pdesc = {};
+				pdesc.pVertexSpirv       = ovsWords.data();
+				pdesc.VertexSpirvSize    = (UINT)ovsWords.size();
+				pdesc.pFragmentSpirv     = fsCoatWords.data();
+				pdesc.FragmentSpirvSize  = (UINT)fsCoatWords.size();
+				pdesc.StorageBufferCount = 5u;
+				pdesc.PushConstantSize   = 16u;
+				pdesc.ColorTargetCount   = 2u;
+				pdesc.Blend              = NVR_EXT_BLEND_NONE;
+				pdesc.pDebugName         = "GpuWorld Outer Coat Pipeline";
+				ok = SUCCEEDED(sBindless->CreateBindlessPipeline(&pdesc, &sOuterCoatPipe)) && sOuterCoatPipe;
 			}
 		}
 		if (ok) {
@@ -2411,14 +2506,22 @@ namespace {
 		}
 
 		const bool hasRmaos = (matInfo.rmaosTex != nullptr);
+		const bool hasCoat  = (matInfo.coatTex != nullptr);
 		const bool useEnvMap = isEnvMapped && matInfo.envLive && (!hasRmaos || !matInfo.rmaosMetalFromMap);
 		const bool isParallax = wantParallax && !isSkinned && !isStaticDecal && !hasRmaos && !useEnvMap && (tex[3] && *tex[3]);
 		if (wantParallax && !isParallax) return FailPass(FbParallax);
-		UINT envMaskSlot = 0;
+		UINT rmaosSlot = 0u;
+		UINT envMaskSlot = 0u;
+		UINT parallaxSlot = 0u;
+		UINT coatSlot = 0u;
 		if (hasRmaos) {
-			if (!RegisterRawTexture(matInfo.rmaosTex, envMaskSlot)) return FailPass(FbTexReg);
-		} else if (isParallax) {
-			if (!RegisterSourceTexture(*tex[3], envMaskSlot)) return FailPass(FbTexReg);
+			if (!RegisterRawTexture(matInfo.rmaosTex, rmaosSlot)) return FailPass(FbTexReg);
+		}
+		if (hasCoat) {
+			if (!RegisterRawTexture(matInfo.coatTex, coatSlot)) return FailPass(FbTexReg);
+		}
+		if (isParallax) {
+			if (!RegisterSourceTexture(*tex[3], parallaxSlot)) return FailPass(FbTexReg);
 		} else if ((useEnvMap || matInfo.metalMode == 2u) && tex[5] && *tex[5]) {
 			RegisterSourceTexture(*tex[5], envMaskSlot);
 		}
@@ -2495,25 +2598,12 @@ namespace {
 		inst.tex[0] = diffSlot;
 		inst.tex[1] = normSlot;
 		inst.tex[2] = glowSlot;
-		inst.tex[3] = envMaskSlot;
+		inst.tex[3] = isParallax ? parallaxSlot : (hasRmaos ? rmaosSlot : envMaskSlot);
 
 		inst.matParams[0] = matInfo.roughMin;
-		float rmaosPacked = 0.0f;
-		if (hasRmaos) {
-			if (matInfo.rmaosMetalFromMap) {
-				inst.matParams[1] = (matInfo.hasRule && matInfo.metal <= 0.0f) ? -1.0f : 0.0f;
-			} else {
-				inst.matParams[1] = useEnvMap ? (std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount) : matInfo.metal;
-			}
-			rmaosPacked = -(1.0f + std::clamp(matInfo.rmaosAoStrength, 0.0f, 4.0f) + (matInfo.rmaosMetalFromMap ? 8.0f : 0.0f));
-		} else if (useEnvMap) {
-			inst.matParams[1] = std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount;
-			rmaosPacked = matInfo.envNoMask;
-		} else {
-			const UInt8 effMetalMode = (matInfo.metalMode == 2u && envMaskSlot == 0u) ? 1u : matInfo.metalMode;
-			inst.matParams[1] = matInfo.metal;
-			rmaosPacked = 10.0f + (float)effMetalMode;
-		}
+		inst.matParams[1] = useEnvMap ? (std::clamp(pp->fEnvMapScale, 0.0f, 4.0f) * matInfo.envAmount) : matInfo.metal;
+		const auto matDesc = MaterialResolver::BuildGpuDesc(matInfo.resolved, matInfo.globals, rmaosSlot, envMaskSlot, coatSlot);
+		const float packedMatIdx = (float)AllocInnerMaterial(matDesc);
 
 		const NiMaterialProperty* mat = (const NiMaterialProperty*)g->propertyState.m_spMaterialProperty;
 		const float baseShine = std::clamp(mat ? mat->fShine : 10.0f, 2.0f, 2048.0f);
@@ -2525,10 +2615,10 @@ namespace {
 			inst.matParams[2]  = baseEmit.r * emitScale;
 			inst.matParams[3]  = baseEmit.g * emitScale;
 			inst.matParams2[0] = baseEmit.b * emitScale;
-			inst.matParams2[1] = rmaosPacked;
+			inst.matParams2[1] = packedMatIdx;
 			inst.matParams2[2] = packedShine;
 		} else {
-			inst.matParams2[1] = rmaosPacked;
+			inst.matParams2[1] = packedMatIdx;
 			inst.matParams2[2] = packedShine;
 		}
 		inst.matParams2[3] = matInfo.roughMax;
@@ -2896,6 +2986,9 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	Active = false;
 	sInstances.clear();
 	if (sInstances.capacity() < 2048u) sInstances.reserve(2048u);
+	sInnerMatDescs.clear();
+	sInnerMatMap.clear();
+	sHasCoatedInsts = false;
 	sBones.clear();
 	sClaimedPasses.Clear();
 	sClaimedAdGeom.Clear();
@@ -3590,11 +3683,12 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	drawDesc.ViewportWidth      = activeW;
 	drawDesc.ViewportHeight     = activeH;
 	drawDesc.Multisample        = (d0.MultiSampleType != D3DMULTISAMPLE_NONE) ? TRUE : FALSE;
-	drawDesc.StorageBufferCount = 4u;
+	drawDesc.StorageBufferCount = 5u;
 	drawDesc.pStorageBuffers[0] = sFrameBuf;
 	drawDesc.pStorageBuffers[1] = sInstanceBuf;
 	drawDesc.pStorageBuffers[2] = sVertexBuf;
 	drawDesc.pStorageBuffers[3] = sBoneBuf;
+	drawDesc.pStorageBuffers[4] = sMaterialBuf;
 	drawDesc.pIndexBuffer       = sIndexBuf;
 	drawDesc.pIndirectArgs      = sIndirectBuf;
 	drawDesc.IndirectStride     = sizeof(DrawIndexedIndirectCmd);
@@ -3627,6 +3721,15 @@ void RenderWorld(IDirect3DDevice9* dev) {
 			logDrawErr(sBindless->DrawBindlessIndirectCount(&drawDesc));
 		}
 	};
+
+	if (sOuterMatDirty && !sOuterMatDescs.empty() && sMaterialBuf) {
+		if (UploadBufferChunked(ext, sMaterialBuf, 0, sOuterMatDescs.data(), (UINT)(sOuterMatDescs.size() * sizeof(MaterialResolver::GpuMaterialDesc))))
+			sOuterMatDirty = false;
+	}
+	if (!sInnerMatDescs.empty() && sMaterialBuf) {
+		UploadBufferChunked(ext, sMaterialBuf, kMaxOuterMaterials * (UINT)sizeof(MaterialResolver::GpuMaterialDesc),
+			sInnerMatDescs.data(), (UINT)(sInnerMatDescs.size() * sizeof(MaterialResolver::GpuMaterialDesc)));
+	}
 
 	if (hasNear) {
 		if (!UploadBufferChunked(ext, sFrameBuf, 0, &frame, sizeof(frame)) ||
@@ -3729,6 +3832,43 @@ void RenderWorld(IDirect3DDevice9* dev) {
 			emitPassDraws(sDrawPipe,       6u, 10u, alBackCount, 7u, 11u, alTwoCount);
 		}
 
+		// Batched ZFUNC=EQUAL _coat.dds pass for near coated meshes before sIndirectBuf/sCountBuf are reused
+		if (sHasCoatedInsts && sCoatPipe && d0.MultiSampleType == D3DMULTISAMPLE_NONE &&
+			VmCoat::Ensure(TheRenderManager->device, d0.Width, d0.Height)) {
+			if (!VmCoat::ClearedThisFrame) {
+				TheRenderManager->device->ColorFill(VmCoat::CoatSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+				TheRenderManager->device->ColorFill(VmCoat::FlakeSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+				VmCoat::ClearedThisFrame = true;
+			}
+			const NVR_EXT_COMPARE origCmp = dsDesc.DepthCompare;
+			dsDesc.DepthWrite   = FALSE;
+			dsDesc.DepthCompare = NVR_EXT_COMPARE_EQUAL;
+			drawDesc.TargetCount = 2u;
+			drawDesc.Targets[0]  = { VmCoat::CoatSurf,  0, 0, FALSE };
+			drawDesc.Targets[1]  = { VmCoat::FlakeSurf, 0, 0, FALSE };
+			drawDesc.Targets[2]  = {};
+			drawDesc.Targets[3]  = {};
+			drawDesc.pPushData   = push1;
+			drawDesc.PushDataSize = sizeof(push1);
+			emitPassDraws(sCoatPipe, 0u, 0u, opBackCount, 1u, 1u, opTwoCount);
+			emitPassDraws(sCoatPipe, 4u, 8u, alBackCount, 5u, 9u, alTwoCount);
+			if (runTwoPass) {
+				const UInt32 push2[4] = { 2u, 0u, 0u, 0u };
+				drawDesc.pPushData    = push2;
+				drawDesc.PushDataSize = sizeof(push2);
+				emitPassDraws(sCoatPipe, 2u, 3u,  opBackCount, 3u, 4u,  opTwoCount);
+				emitPassDraws(sCoatPipe, 6u, 10u, alBackCount, 7u, 11u, alTwoCount);
+			}
+			VmCoat::WorldDrawn   = true;
+			dsDesc.DepthWrite    = TRUE;
+			dsDesc.DepthCompare  = origCmp;
+			drawDesc.TargetCount = 4u;
+			drawDesc.Targets[0]  = { rt0.ptr, 0, 0, FALSE };
+			drawDesc.Targets[1]  = { rt1,     0, 0, FALSE };
+			drawDesc.Targets[2]  = { rt2,     0, 0, FALSE };
+			drawDesc.Targets[3]  = { rt3,     0, 0, FALSE };
+		}
+
 		// Queue non-blocking async readback of GPU cull counters before outer ring reuses sCountBuf
 		if (sReadback) {
 			PollReadback();
@@ -3752,7 +3892,11 @@ void RenderWorld(IDirect3DDevice9* dev) {
 				return UploadBufferChunked(ext, sOuterInstBuf,
 					firstInst * (UINT)sizeof(GpuWorldInstance), src, cnt * (UINT)sizeof(GpuWorldInstance));
 			};
-			if (OuterRingLod::SyncPersistentInstances<GpuWorldInstance>(sCamOrigin, kMaxOuterInstances, outerAnchor, outerTotal, uploadOuterSpan) && outerTotal > 0u) {
+			if (OuterRingLod::SyncPersistentInstances<GpuWorldInstance>(sCamOrigin, kMaxOuterInstances, outerAnchor, outerTotal, uploadOuterSpan, AllocOuterMaterial) && outerTotal > 0u) {
+				if (sOuterMatDirty && !sOuterMatDescs.empty() && sMaterialBuf) {
+					if (UploadBufferChunked(ext, sMaterialBuf, 0, sOuterMatDescs.data(), (UINT)(sOuterMatDescs.size() * sizeof(MaterialResolver::GpuMaterialDesc))))
+						sOuterMatDirty = false;
+				}
 				frame.hizOrigin[3]   = 0.0f;
 				frame.misc2[2]       = 0.0f;
 				frame.camWorldPos[3] = 1.0f;
@@ -5544,6 +5688,7 @@ void ReleaseResources() {
 	DxvkCompute::Drop(sIndexBuf);
 	DxvkCompute::Drop(sInstanceBuf);
 	DxvkCompute::Drop(sOuterInstBuf);
+	DxvkCompute::Drop(sMaterialBuf);
 	DxvkCompute::Drop(sBoneBuf);
 	DxvkCompute::Drop(sFrameBuf);
 	DxvkCompute::Drop(sIndirectBuf);
@@ -5566,6 +5711,8 @@ void ReleaseResources() {
 	DxvkCompute::Drop(sDrawPipe);
 	DxvkCompute::Drop(sOuterDrawOpaquePipe);
 	DxvkCompute::Drop(sOuterDrawPipe);
+	DxvkCompute::Drop(sCoatPipe);
+	DxvkCompute::Drop(sOuterCoatPipe);
 	DxvkCompute::Drop(sShadowOpaquePipe);
 	DxvkCompute::Drop(sShadowAlphaPipe);
 	DxvkCompute::Drop(sOuterShadowOpaquePipe);
@@ -5597,6 +5744,13 @@ void ReleaseResources() {
 	sReflCubeReady    = false;
 	sInitAttempted    = false;
 	sInitedResources  = false;
+	sOuterMatDescs.clear();
+	sOuterMatMap.clear();
+	sInnerMatDescs.clear();
+	sInnerMatMap.clear();
+	sHasCoatedInsts      = false;
+	sOuterHasCoatedInsts = false;
+	sOuterMatDirty       = false;
 	Stats.available   = false;
 	Stats.active      = false;
 }

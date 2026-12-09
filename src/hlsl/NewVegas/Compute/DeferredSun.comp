@@ -329,19 +329,11 @@ vec3 LandSun(vec3 L, vec3 sunLin, vec3 V, vec3 N, vec3 albedo, float r) {
 
 // UNOFFICIAL (DS_WET_FILM): Includes/Wetness.hlsl WetSpecular, the water film's highlight from one light (GGX, F0 0.02), N.L included.
 vec3 WetSpecular(vec3 N, vec3 V, vec3 L, vec3 light, float roughness) {
-    const vec3 H = safeNormalize(L + V, N);
-    const float NdotL = saturate(dot(N, L));
-    const float NdotV = saturate(dot(N, V)) + 1e-4;
-    const float NdotH = saturate(dot(N, H));
-    const float VdotH = saturate(dot(V, H));
-    const float a = roughness * roughness;
-    const float a2 = a * a;
-    const float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    const float D = a2 / (3.14159265 * d * d);
-    const float k = a * 0.5;
-    const float vis = 0.25 / ((NdotL * (1.0 - k) + k) * (NdotV * (1.0 - k) + k));
-    const float F = 0.02 + 0.98 * pow(1.0 - VdotH, 5.0);
-    return light * (D * vis * F * NdotL);
+    const vec3 nrm = normalize(N);
+    const vec3 viewV = normalize(V);
+    const vec3 lDir = normalize(L);
+    const float NdotV = max(dot(nrm, viewV), 1.0e-4);
+    return light * PbrCoatLobe(0.02, clamp(roughness, 0.04, 1.0), NdotV, nrm, viewV, lDir, 1.0);
 }
 
 // ---- Skin (SkinDeferred.hlsl + Skin.hlsl) ----
@@ -1399,7 +1391,10 @@ void main() {
                     const vec3 Lflake = PbrSphereSpecDir(vmFlakeN, vDir, lDir, kSunRadius * 1.8);
                     light += EvalVmFlakeDirect(vmFlakeF0, vmFlakeRough, vmFlakeN, vDir, Lflake, PbrAreaNorm(PbrAlpha(vmFlakeRough), kSunRadius * 1.8), vmCoat.g) * scaledSun;
                 }
-                if (cb.dsSheen.x > 0.0001) {
+                if (pbrV2On && abs(model - 3.0) < 0.5) {
+                    const float clothSheenW = max(cb.dsSheen.x, mSssActive ? 1.0 : 0.0) * 0.42 * filmSheenKeep;
+                    ApplyPbrV2ClothSheen(light, albedo.rgb, normalize(N), normalize(V), normalize(L), r, metal, clothSheenW, sunLin * LinScale(cb.pbrData.z));
+                } else if (cb.dsSheen.x > 0.0001) {
                     ApplySunSheen(light, N, V, L, albedo.rgb, sunLin * LinScale(cb.pbrData.z), r, metal, model, cb.dsSheen.x, cb.dsSheen.y, filmSheenKeep, !HasFlag(kFlagPbrV2));
                 }
             }
@@ -1420,7 +1415,7 @@ void main() {
                     const float bs = dot(effSun, vec3(0.2126, 0.7152, 0.0722)) * 0.36 * gW * (1.0 - metal);
                     light += albedo.rgb * vec3(0.36, 0.25, 0.14) * (bs * 0.70);
                 }
-                if (abs(model - 3.0) < 0.5 && sssSheenKeep > 0.001) {
+                if (!pbrV2On && abs(model - 3.0) < 0.5 && sssSheenKeep > 0.001) {
                     light += mix(vec3(1.0), albedo.rgb, 0.55) * sunLin * (0.12 * sssSheenKeep * pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 1.0e-5), 3.2) * clamp(dot(Nw, L) * 0.65 + 0.35, 0.0, 1.0));
                 }
                 const bool isPlant = abs(model - 5.0) < 0.5;

@@ -36,6 +36,7 @@
 #include "../../core/PlantWind.h"	// UNOFFICIAL 2026-10-20 plant wind ([Shaders.Plants.Wind])
 #include "../../core/EffectSelfTest.h"
 #include "../../core/MaterialRules.h"
+#include "../../core/MaterialResolver.h"
 #include "../../core/MaterialEditor.h"
 #include "../../core/PbrPop.h"	// UNOFFICIAL 2026-10-18 PBR pop-in: SpecularFade, SpecularLODPasses (+ test diagnostic)
 #include "../../core/CasterView.h"	// UNOFFICIAL 2026-10-28, diagnostic: which objects cast into the sun cascade that covers them
@@ -3019,9 +3020,10 @@ namespace RmaosDraw {
 		return !map->Missing || !map->CoatMissing;
 	}
 
-	// Query _rmaos texture for GpuDrivenWorld bindless static batching (returns true only when ready & no coat/fade/overMaps).
-	static bool QueryForGpuWorld(const NiSourceTexture* diffuse, IDirect3DTexture9*& outTex, float& outAoStrength, bool& outMetalFromMap) {
+	// Query _rmaos and optional _coat sidecar textures for GpuDrivenWorld bindless static batching.
+	static bool QueryForGpuWorld(const NiSourceTexture* diffuse, IDirect3DTexture9*& outTex, IDirect3DTexture9*& outCoatTex, float& outAoStrength, bool& outMetalFromMap) {
 		outTex = nullptr;
+		outCoatTex = nullptr;
 		outAoStrength = 0.0f;
 		outMetalFromMap = false;
 		EnsureChecked();
@@ -3040,24 +3042,25 @@ namespace RmaosDraw {
 		}
 		if (!map) return false;
 		map->LastSeenMs = FrameNowMs;
-		if (!map->CoatMissing) {
-			if (!map->CoatTexture && !map->CoatQueued)
+		if (!map->CoatMissing && !map->CoatTexture) {
+			if (!map->CoatQueued)
 				QueueFile(map, true);
-			return false; // Coat textures stay on D3D9 until CoatMissing is confirmed
+			return false; // Coat textures wait until uploaded before entering GDW
 		}
-		if (map->Missing) return false;
-		if (!map->Texture) {
+		if (!map->Missing && !map->Texture) {
 			if (!map->Queued)
 				QueueFile(map, false);
 			return false; // Streaming in; wait until uploaded
 		}
 		if (FadeSeconds > 0.0f && (FrameNowMs - map->ArrivedMs) < 1000.0 * (double)FadeSeconds) return false;
+		if (map->Missing && map->CoatMissing) return false;
 		map->LastDrawMs = BudgetClockMs;
 		BudgetDraws++;
 		outTex = map->Texture;
+		outCoatTex = map->CoatTexture;
 		outAoStrength = pbr->RmaosSettings.OcclusionNow;
 		outMetalFromMap = pbr->RmaosSettings.MetalFromMap;
-		return true;
+		return (outTex != nullptr || outCoatTex != nullptr);
 	}
 
 	int LoadedCount() { return Loaded; }
@@ -3250,6 +3253,26 @@ namespace RmaosDraw {
 	}
 }
 
+static MaterialResolver::GlobalSettings CurrentMaterialGlobals() {
+	MaterialResolver::GlobalSettings g = {};
+	RmaosDraw::EnsureChecked();
+	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
+	PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
+	if (pbr) {
+		g.rulesEnabled      = pbr->MaterialRulesSettings.Enabled;
+		g.metalOn           = pbr->MaterialRulesSettings.MetalOn;
+		g.debugView         = pbr->MaterialRulesSettings.DebugView;
+		g.rmaosEnabled      = pbr->RmaosSettings.On && RmaosDraw::Compiled;
+		g.rmaosAoStrength   = pbr->RmaosSettings.OcclusionNow;
+		g.rmaosMetalFromMap = pbr->RmaosSettings.MetalFromMap;
+	}
+	g.envLive           = RmaosDraw::EnvData::Compiled && RmaosDraw::EnvData::Live;
+	g.envAmount         = RmaosDraw::EnvData::Amount;
+	g.envNoMask         = RmaosDraw::EnvData::NoMask;
+	g.noHighlightGlobal = CapturedNormals::NoHighlightFlag && CapturedNormals::PtCodesCompiled;
+	return g;
+}
+
 namespace MaterialEditorBridge {
 	bool QueryRule(const std::string& normPath, const char* meshName, MaterialRules::Rule& outRule, bool& outIsFileRule, bool& outHasLiveOverride, const MaterialRules::MeshSignals* signals) {
 		outIsFileRule = false;
@@ -3259,20 +3282,18 @@ namespace MaterialEditorBridge {
 			outRule = MaterialRules::Rule();
 			return false;
 		}
-		const MaterialRules::MatchResult base = MaterialRulesDraw::Table.MatchDetailed(normPath);
-		outIsFileRule = (base.Kind == MaterialRules::MatchKind::Exact);
-		auto ovIt = MaterialRulesDraw::LiveOverrides.find(normPath);
-		if (ovIt != MaterialRulesDraw::LiveOverrides.end()) {
-			outHasLiveOverride = true;
-			outRule = ovIt->second;
-			return true;
-		}
-		MaterialRules::MeshSignals sig = signals ? *signals : MaterialRules::MeshSignals{};
-		sig.MeshName = meshName ? meshName : "";
-		if (!signals) sig.HasSpecular = true;
-		const int idx = MaterialRulesDraw::Table.RefineWithMesh(base, sig, nullptr, -1, false);
-		outRule = MaterialRulesDraw::Table.Get(idx);
-		return idx > 0;
+		MaterialResolver::SurfaceInput in = {};
+		in.table = &MaterialRulesDraw::Table;
+		in.liveOverrides = &MaterialRulesDraw::LiveOverrides;
+		in.normDiffuse = normPath;
+		in.signals = signals ? *signals : MaterialRules::MeshSignals{};
+		in.signals.MeshName = meshName ? meshName : "";
+		if (!signals) in.signals.HasSpecular = true;
+		const MaterialResolver::ResolvedMaterial res = MaterialResolver::ResolveSurface(CurrentMaterialGlobals(), in);
+		outIsFileRule = res.isExactFileRule;
+		outHasLiveOverride = res.hasLiveOverride;
+		outRule = res.rule;
+		return res.hasLiveOverride || res.ruleIndex > 0;
 	}
 
 	void SetLiveRuleOverride(const std::string& normPath, const MaterialRules::Rule& rule) {
@@ -5850,7 +5871,7 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 	const bool plantBlock = ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows;
 	if (diffuse) {
 		if (RmaosDraw::HasSidecarMap(diffuse)) {
-			if (!RmaosDraw::QueryForGpuWorld(diffuse, out.rmaosTex, out.rmaosAoStrength, out.rmaosMetalFromMap)) {
+			if (!RmaosDraw::QueryForGpuWorld(diffuse, out.rmaosTex, out.coatTex, out.rmaosAoStrength, out.rmaosMetalFromMap)) {
 				out.skip = true; out.skipSub = 1u; return;
 			}
 		}
@@ -5872,41 +5893,55 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 		out.plantWind = true;
 	if (geometry && geometry->skinInstance && PipboyFit::S.On && PipboyFit::S.ThirdPerson && !PipboyFit::InPowerArmor && PipboyFit::OnPlayer(geometry)) { out.skip = true; out.skipSub = 5u; return; }
 
-	PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
-	if (pbr && pbr->MaterialRulesSettings.DebugView) { out.skip = true; out.skipSub = 6u; return; }
+	out.globals = CurrentMaterialGlobals();
+	if (out.globals.debugView) { out.skip = true; out.skipSub = 6u; return; }
 
-	RmaosDraw::EnsureChecked();
-	out.envLive = RmaosDraw::EnvData::Compiled && RmaosDraw::EnvData::Live;
-	out.envAmount = RmaosDraw::EnvData::Amount;
-	out.envNoMask = RmaosDraw::EnvData::NoMask;
-
-	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
-	const MaterialRules::Rule* live = MaterialRulesDraw::LiveOverrideOf(geometry);
-	const int ruleIdx = live ? 0 : MaterialRulesDraw::RuleFor(geometry, false);
-	if (live || ruleIdx > 0) {
-		const MaterialRules::Rule& rule = live ? *live : MaterialRulesDraw::Table.Get(ruleIdx);
-		const int sssModel = MaterialRules::SssModelId(rule.Sss);
-		if (!lockedClass && sssModel > 0 && sssModel <= 15) out.matClass = (UInt8)sssModel;
-		if (pbr && pbr->MaterialRulesSettings.Enabled) {
-			out.hasRule = true;
-			if (pbr->MaterialRulesSettings.MetalOn && rule.Metal != MaterialRules::MetalOff) {
-				out.metal = rule.Strength;
-				out.metalMode = (rule.Metal == MaterialRules::MetalFull) ? 3u
-				              : (rule.Metal == MaterialRules::MetalMask) ? 2u : 1u;
-			} else {
-				out.metalMode = 0u;
-			}
-			if (rule.RoughMin >= 0.0f) {
-				out.roughMin = rule.RoughMin;
-				out.roughMax = rule.RoughMax;
-			}
-			out.replaceAuthored = rule.ReplaceAuthored;
-			out.ruleReflective = (rule.RoughMin >= 0.0f && rule.RoughMin <= 0.50f && rule.Reflections >= 0.50f);
+	MaterialResolver::SurfaceInput in = {};
+	in.table = &MaterialRulesDraw::Table;
+	in.liveOverrides = &MaterialRulesDraw::LiveOverrides;
+	in.normDiffuse = (diffuse && diffuse->ddsPath1 && diffuse->ddsPath1[0]) ? MaterialRules::Normalize(diffuse->ddsPath1) : std::string();
+	in.rmaosReady = (out.rmaosTex != nullptr);
+	in.hasCoatTex = (out.coatTex != nullptr);
+	in.lockedClass = lockedClass;
+	in.baseClass = out.matClass;
+	if (geometry) {
+		BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
+		if (property && property->IsLightingProperty()) {
+			const BSShaderPPLightingProperty* lighting = (const BSShaderPPLightingProperty*)property;
+			const UInt32 flags = property->ulFlags[0];
+			in.signals.IsFaceGen = (flags & (1u << BSSP_FACEGEN)) != 0;
+			in.signals.IsHair = (flags & (1u << BSSP_HAIR)) != 0;
+			in.signals.IsEyeEnv = (flags & (1u << BSSP_EYE_ENVIRONMENT_MAPPING)) != 0;
+			in.signals.IsWindowEnv = (flags & (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING)) != 0;
+			in.signals.IsRefraction = (flags & (1u << BSSP_REFRACTION)) != 0;
+			in.signals.IsDecal = (flags & ((1u << BSSP_DECAL) | (1u << BSSP_DYNAMIC_DECAL))) != 0;
+			in.signals.HasEnvMap = (flags & (1u << BSSP_ENVIRONMENT_MAPPING)) != 0 && !in.signals.IsFaceGen && !in.signals.IsHair && !in.signals.IsEyeEnv && !in.signals.IsWindowEnv;
+			in.signals.HasEnvMask = in.signals.HasEnvMap && lighting->ppTextures[5] && lighting->ppTextures[5][0] != nullptr;
+			in.signals.EnvMapScale = in.signals.HasEnvMap ? std::clamp(property->fEnvMapScale, 0.0f, 4.0f) : 0.0f;
+			in.signals.HasSpecular = (flags & BSShaderProperty::Specular) != 0;
 		}
+		if (const NiMaterialProperty* mat = (const NiMaterialProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Material)) {
+			in.signals.HasMaterial = true;
+			in.signals.Glossiness = mat->fShine;
+			in.signals.SpecularLuma = 0.2126f * mat->spec.r + 0.7152f * mat->spec.g + 0.0722f * mat->spec.b;
+			const float emitLuma = (0.2126f * mat->emit.r + 0.7152f * mat->emit.g + 0.0722f * mat->emit.b) * mat->fEmitMult;
+			in.signals.IsEmissive = emitLuma > 0.25f;
+		}
+		in.signals.MeshName = geometry->m_pcName;
 	}
-	if (!out.hasRule) {
-		out.metalMode = (!out.envLive && pbr && pbr->MaterialRulesSettings.MetalOn) ? 4u : 0u;
-	}
+
+	out.resolved = MaterialResolver::ResolveSurface(out.globals, in);
+	out.matClass        = out.resolved.matClass;
+	out.envLive         = out.globals.envLive;
+	out.envAmount       = out.globals.envAmount;
+	out.envNoMask       = out.globals.envNoMask;
+	out.hasRule         = out.resolved.hasRule;
+	out.metal           = out.resolved.metalStrength;
+	out.metalMode       = static_cast<UInt8>(out.resolved.metalMode);
+	out.roughMin        = out.resolved.roughMin;
+	out.roughMax        = out.resolved.roughMax;
+	out.replaceAuthored = out.resolved.replaceAuthored;
+	out.ruleReflective  = out.resolved.ruleReflective;
 }
 static bool MaterialWForToday(const void* Pass, float& w, bool inSpan) {
 	if (!inSpan || !CapturedNormals::MaterialCompiled || !CapturedNormals::MaterialTexture) return false;
@@ -6118,63 +6153,36 @@ static float OuterLodDitherOffset() {
 
 static void OuterRingResolveMaterial(const char* diffPath, uint32_t flags, float envMapScale, bool hasEnvMask, float specPower, bool isEmissive, OuterRingLod::OuterMatResolved& out) {
 	out = {};
-	out.noHighlightGlobal = CapturedNormals::NoHighlightFlag && CapturedNormals::PtCodesCompiled;
-	RmaosDraw::EnsureChecked();
-	out.envLive   = RmaosDraw::EnvData::Compiled && RmaosDraw::EnvData::Live;
-	out.envAmount = RmaosDraw::EnvData::Amount;
-	out.envNoMask = RmaosDraw::EnvData::NoMask;
+	out.globals = CurrentMaterialGlobals();
+	out.noHighlightGlobal = out.globals.noHighlightGlobal;
+	out.envLive           = out.globals.envLive;
+	out.envAmount         = out.globals.envAmount;
+	out.envNoMask         = out.globals.envNoMask;
+	out.rmaosOn           = out.globals.rmaosEnabled;
+	out.rmaosAoStrength   = out.globals.rmaosAoStrength;
+	out.rmaosMetalFromMap = out.globals.rmaosMetalFromMap;
 
-	if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
-	PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
-	if (pbr) {
-		out.rmaosOn           = pbr->RmaosSettings.On && RmaosDraw::Compiled;
-		out.rmaosAoStrength   = pbr->RmaosSettings.OcclusionNow;
-		out.rmaosMetalFromMap = pbr->RmaosSettings.MetalFromMap;
-	}
-	if (!diffPath || !diffPath[0]) return;
+	MaterialResolver::SurfaceInput in = {};
+	in.table = &MaterialRulesDraw::Table;
+	in.liveOverrides = &MaterialRulesDraw::LiveOverrides;
+	in.normDiffuse = (diffPath && diffPath[0]) ? MaterialRules::Normalize(diffPath) : std::string();
+	in.signals.HasEnvMap    = (flags & 0x4000u) != 0u;
+	in.signals.HasEnvMask   = hasEnvMask;
+	in.signals.EnvMapScale  = in.signals.HasEnvMap ? std::clamp(envMapScale, 0.0f, 4.0f) : 0.0f;
+	in.signals.HasSpecular  = (flags & 0x0004u) != 0u;
+	in.signals.HasMaterial  = true;
+	in.signals.Glossiness   = specPower;
+	in.signals.SpecularLuma = in.signals.HasSpecular ? 0.5f : 0.0f;
+	in.signals.IsEmissive   = isEmissive;
 
-	const std::string normPath = MaterialRules::Normalize(diffPath);
-	const MaterialRules::Rule* live = (!MaterialRulesDraw::LiveOverrides.empty())
-		? ([&]() -> const MaterialRules::Rule* {
-			auto it = MaterialRulesDraw::LiveOverrides.find(normPath);
-			return it != MaterialRulesDraw::LiveOverrides.end() ? &it->second : nullptr;
-		}())
-		: nullptr;
-	const MaterialRules::MatchResult base = live ? MaterialRules::MatchResult{} : MaterialRulesDraw::Table.MatchDetailed(normPath);
-	MaterialRules::MeshSignals sig = {};
-	sig.HasEnvMap   = (flags & 0x4000u) != 0u;
-	sig.HasEnvMask  = hasEnvMask;
-	sig.EnvMapScale = sig.HasEnvMap ? std::clamp(envMapScale, 0.0f, 4.0f) : 0.0f;
-	sig.HasSpecular = (flags & 0x0004u) != 0u;
-	sig.HasMaterial = true;
-	sig.Glossiness  = specPower;
-	sig.SpecularLuma = sig.HasSpecular ? 0.5f : 0.0f;
-	sig.IsEmissive  = isEmissive;
-
-	const int ruleIdx = live ? 0 : MaterialRulesDraw::Table.RefineWithMesh(base, sig, nullptr, 0, false);
-	if (live || ruleIdx > 0) {
-		const MaterialRules::Rule& rule = live ? *live : MaterialRulesDraw::Table.Get(ruleIdx);
-		const int sssModel = MaterialRules::SssModelId(rule.Sss);
-		if (sssModel > 0 && sssModel <= 15) out.matClass = (uint8_t)sssModel;
-		if (pbr && pbr->MaterialRulesSettings.Enabled) {
-			out.hasRule = true;
-			if (pbr->MaterialRulesSettings.MetalOn && rule.Metal != MaterialRules::MetalOff) {
-				out.metal = rule.Strength;
-				out.metalMode = (rule.Metal == MaterialRules::MetalFull) ? 3u
-				              : (rule.Metal == MaterialRules::MetalMask) ? 2u : 1u;
-			} else {
-				out.metalMode = 0u;
-			}
-			if (rule.RoughMin >= 0.0f) {
-				out.roughMin = rule.RoughMin;
-				out.roughMax = rule.RoughMax;
-			}
-			out.replaceAuthored = rule.ReplaceAuthored;
-		}
-	}
-	if (!out.hasRule) {
-		out.metalMode = (!out.envLive && pbr && pbr->MaterialRulesSettings.MetalOn) ? 4u : 0u;
-	}
+	out.resolved = MaterialResolver::ResolveSurface(out.globals, in);
+	out.matClass        = out.resolved.matClass;
+	out.hasRule         = out.resolved.hasRule;
+	out.metal           = out.resolved.metalStrength;
+	out.metalMode       = static_cast<uint8_t>(out.resolved.metalMode);
+	out.roughMin        = out.resolved.roughMin;
+	out.roughMax        = out.resolved.roughMax;
+	out.replaceAuthored = out.resolved.replaceAuthored;
 }
 
 static bool sOuterLodClipSet = false;

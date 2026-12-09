@@ -409,7 +409,7 @@ vec3 EvalLampMaterialSSS(float model, float rough, float metal, vec3 albedo, vec
     float backScale = 0.0;
     float power = 3.0;
     if (isCloth) {
-        scatterTint = vec3(0.90, 0.85, 0.78); wrap = 0.25; sheenStr = 0.24; backScale = 0.16; power = 3.0;
+        scatterTint = vec3(0.90, 0.85, 0.78); wrap = 0.25; sheenStr = HasFlag(kFlagPbrV2) ? 0.0 : 0.24; backScale = 0.16; power = 3.0;
     } else if (isPlant || isGrass) {
         scatterTint = isPlant ? vec3(0.75, 1.00, 0.30) : vec3(0.85, 0.95, 0.35);
         wrap = 0.30; sheenStr = isPlant ? 0.08 : 0.0; backScale = 0.28; power = 3.5;
@@ -1430,25 +1430,29 @@ void main() {
                 vec3 Hfilm = safeNormalize(L + V, filmN);
                 float VdotHfilm = saturate(dot(V, Hfilm));
                 Hfilm = safeNormalize(Hfilm - along * (dot(Hfilm, along) * (1.0 - filmStretch)), filmN);
-                float r2film = max(filmRough * filmRough, 0.002);
-                float powerFilm = 2.0 / (r2film * r2film) - 2.0;
-                float specFilm = pow(saturate(dot(filmN, Hfilm)), powerFilm) * ((powerFilm + 8.0) * 0.0397887);
-                float fFilm = 1.0 - VdotHfilm;
-                float f2Film = fFilm * fFilm;
-                lit += (rad * filmTint) * (specFilm * (0.02 + 0.98 * f2Film * f2Film * fFilm) * saturate(dot(filmN, L)));
+                vec3 fnxh = cross(filmN, Hfilm);
+                float specFilm = PbrCoatLobeH(0.02, max(filmRough, 0.04), max(dot(filmN, V), 1.0e-4), dot(filmN, L), saturate(dot(filmN, Hfilm)), dot(fnxh, fnxh), VdotHfilm, 1.0);
+                lit += (rad * filmTint) * specFilm;
             }
             light += lit * (sh * geomHorizon);
         } else if (isDiffuseOnly) {
             const float fAtt = EvalLampAtt(att, fp.shaped, fp.expObj);
             const vec3 rad = color * (linScaleLight * fAtt);
-            light += (pbrV2 ? PbrDiffuseOnly(gradedAlbedo, metal, rough, N, V, L) * rad : PBRDiffuse(metal, gradedAlbedo, N, L, rad)) * (sh * geomHorizon * lampMicro);
+            vec3 dTerm = pbrV2 ? PbrDiffuseOnly(gradedAlbedo, metal, rough, N, V, L) * rad : PBRDiffuse(metal, gradedAlbedo, N, L, rad);
+            if (pbrV2 && abs(objModel - 3.0) < 0.5) {
+                ApplyPbrV2ClothSheen(dTerm, gradedAlbedo, N, V, L, v2Rough, metal, 0.42, rad);
+            }
+            light += dTerm * (sh * geomHorizon * lampMicro);
         } else {
             const float fAtt = EvalLampAtt(att, fp.shaped, fp.expObj);
             const vec3 rad = color * (linScaleLight * fAtt);
-            const vec3 pbrTerm = pbrV2
+            vec3 pbrTerm = pbrV2
                 ? (inIntScene ? EvalPbrV2IntLamp(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, toLamp, toLampLen, bulbRadius, rad)
                               : (PbrV2Lamp(v2px, N, V, toLamp, toLampLen, bulbRadius) * rad))
                 : PBRFull(metal, rough, gradedAlbedo, N, V, L, rad, diffKeep, true, 0.0, 0.0, dlSpecF0, 1.0);
+            if (pbrV2 && abs(objModel - 3.0) < 0.5) {
+                ApplyPbrV2ClothSheen(pbrTerm, gradedAlbedo, N, V, L, v2Rough, metal, 0.42, rad);
+            }
             light += pbrTerm * (sh * geomHorizon * lampMicro);
         }
 #else
@@ -1482,12 +1486,9 @@ void main() {
                 vec3 Hfilm = safeNormalize(L + V, filmN);
                 float VdotHfilm = saturate(dot(V, Hfilm));
                 Hfilm = safeNormalize(Hfilm - along * (dot(Hfilm, along) * (1.0 - filmStretch)), filmN);
-                float r2film = max(filmRough * filmRough, 0.002);
-                float powerFilm = 2.0 / (r2film * r2film) - 2.0;
-                float specFilm = pow(saturate(dot(filmN, Hfilm)), powerFilm) * ((powerFilm + 8.0) * 0.0397887);
-                float fFilm = 1.0 - VdotHfilm;
-                float f2Film = fFilm * fFilm;
-                lit += (rad * filmTint) * (specFilm * (0.02 + 0.98 * f2Film * f2Film * fFilm) * saturate(dot(filmN, L)));
+                vec3 fnxh = cross(filmN, Hfilm);
+                float specFilm = PbrCoatLobeH(0.02, max(filmRough, 0.04), max(dot(filmN, V), 1.0e-4), dot(filmN, L), saturate(dot(filmN, Hfilm)), dot(fnxh, fnxh), VdotHfilm, 1.0);
+                lit += (rad * filmTint) * specFilm;
             }
             light += lit * (sh * geomHorizon);
         } else if (isDiffuseOnly) {
@@ -1496,7 +1497,11 @@ void main() {
             const vec3 sssTerm = (k < 2)
                 ? EvalLampMaterialSSS(objModel, rough, metal, gradedAlbedo, N, V, L, rad)
                 : vec3(0.0);
-            light += ((pbrV2 ? PbrDiffuseOnly(gradedAlbedo, metal, rough, N, V, L) * rad : PBRDiffuse(metal, gradedAlbedo, N, L, rad)) + sssTerm) * (sh * geomHorizon * lampMicro);
+            vec3 dTerm = pbrV2 ? PbrDiffuseOnly(gradedAlbedo, metal, rough, N, V, L) * rad : PBRDiffuse(metal, gradedAlbedo, N, L, rad);
+            if (pbrV2 && abs(objModel - 3.0) < 0.5) {
+                ApplyPbrV2ClothSheen(dTerm, gradedAlbedo, N, V, L, v2Rough, metal, 0.42, rad);
+            }
+            light += (dTerm + sssTerm) * (sh * geomHorizon * lampMicro);
         } else {
             const float fAtt = EvalLampAtt(att, fp.shaped, fp.expObj);
             const vec3 rad = color * (linScaleLight * fAtt);
@@ -1508,6 +1513,9 @@ void main() {
                     ? (inIntScene ? EvalPbrV2IntLamp(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, toLamp, toLampLen, bulbRadius, rad)
                                   : (PbrV2Lamp(v2px, N, V, toLamp, toLampLen, bulbRadius) * rad))
                     : PBRFull(metal, rough, gradedAlbedo, N, V, L, rad, diffKeep, true, clamp(cb.spare.x, 0.0, 1.0), clamp(cb.spare.y, 0.0, 1.0), dlSpecF0, 1.0);
+            }
+            if (pbrV2 && abs(objModel - 3.0) < 0.5) {
+                ApplyPbrV2ClothSheen(pbrTerm, gradedAlbedo, N, V, L, v2Rough, metal, 0.42, rad);
             }
             if (hasVmFlake && dot(vmFlakeN, L) > 0.0) {
                 const float fRad = bulbRadius * 1.4;
@@ -1558,8 +1566,12 @@ void main() {
                 ? EvalLampMicroShadow(pixelCav, clamp(dot(N, Lsun), 0.0, 1.0), max(dot(smoothFacingN, Lsun), 0.0))
                 : 1.0;
             const vec3 intRad = sunLin * LinScale(cb.pbrData.z);
-            light += (pbrV2 ? EvalPbrV2IntDir(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, Lsun, intRad)
-                            : PBRDiffuse(metal, albedo4.rgb, N, Lsun, intRad)) * (sunVis * dirMicro);
+            vec3 dirTerm = pbrV2 ? EvalPbrV2IntDir(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, Lsun, intRad)
+                                 : PBRDiffuse(metal, albedo4.rgb, N, Lsun, intRad);
+            if (pbrV2 && abs(model - 3.0) < 0.5) {
+                ApplyPbrV2ClothSheen(dirTerm, gradedAlbedo, N, V, Lsun, v2Rough, metal, 0.42, intRad);
+            }
+            light += dirTerm * (sunVis * dirMicro);
         }
     }
     if (isDeferredSkin && HasFlag(kFlagSkinSpecActive) && dot(skinSpecSum, vec3(1.0)) > 0.0) {
@@ -1603,8 +1615,11 @@ void main() {
                 ? EvalLampMicroShadow(pixelCav, clamp(dot(N, Lsun), 0.0, 1.0), max(dot(smoothFacingN, Lsun), 0.0))
                 : 1.0;
             const vec3 intRad = sunLin * LinScale(cb.pbrData.z);
-            light += (EvalPbrV2IntDir(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, Lsun, intRad) +
-                      EvalLampMaterialSSS(model, v2Rough, metal, albedo4.rgb, N, V, Lsun, intRad)) * (sunVis * dirMicro);
+            vec3 dirTerm = EvalPbrV2IntDir(v2px, hasSpecBit, v2Rough, metal, gradedAlbedo, pixelCav, N, V, Lsun, intRad);
+            if (abs(model - 3.0) < 0.5) {
+                ApplyPbrV2ClothSheen(dirTerm, gradedAlbedo, N, V, Lsun, v2Rough, metal, 0.42, intRad);
+            }
+            light += (dirTerm + EvalLampMaterialSSS(model, v2Rough, metal, albedo4.rgb, N, V, Lsun, intRad)) * (sunVis * dirMicro);
         } else {
             const float dirMicro = wantIntSd
                 ? EvalLampMicroShadow(pixelCav, clamp(dot(N, Lsun), 0.0, 1.0), max(dot(smoothFacingN, Lsun), 0.0))
