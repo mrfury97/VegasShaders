@@ -1984,6 +1984,7 @@ namespace MaterialRulesDraw {
 		sig.IsWindowEnv = (flags & (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING)) != 0;
 		sig.IsRefraction = (flags & (1u << BSSP_REFRACTION)) != 0;
 		sig.IsDecal = (flags & ((1u << BSSP_DECAL) | (1u << BSSP_DYNAMIC_DECAL))) != 0;
+		sig.IsSkinned = (flags & 0x2u) != 0 || geometry->skinInstance != nullptr;
 		sig.HasEnvMap = (flags & (1u << BSSP_ENVIRONMENT_MAPPING)) != 0 && !sig.IsFaceGen && !sig.IsHair && !sig.IsEyeEnv && !sig.IsWindowEnv;
 		sig.HasEnvMask = sig.HasEnvMap && lighting->ppTextures[5] && lighting->ppTextures[5][0] != nullptr;
 		sig.EnvMapScale = sig.HasEnvMap ? std::clamp(property->fEnvMapScale, 0.0f, 4.0f) : 0.0f;
@@ -5917,6 +5918,7 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 			in.signals.IsWindowEnv = (flags & (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING)) != 0;
 			in.signals.IsRefraction = (flags & (1u << BSSP_REFRACTION)) != 0;
 			in.signals.IsDecal = (flags & ((1u << BSSP_DECAL) | (1u << BSSP_DYNAMIC_DECAL))) != 0;
+			in.signals.IsSkinned = (flags & 0x2u) != 0 || geometry->skinInstance != nullptr;
 			in.signals.HasEnvMap = (flags & (1u << BSSP_ENVIRONMENT_MAPPING)) != 0 && !in.signals.IsFaceGen && !in.signals.IsHair && !in.signals.IsEyeEnv && !in.signals.IsWindowEnv;
 			in.signals.HasEnvMask = in.signals.HasEnvMap && lighting->ppTextures[5] && lighting->ppTextures[5][0] != nullptr;
 			in.signals.EnvMapScale = in.signals.HasEnvMap ? std::clamp(property->fEnvMapScale, 0.0f, 4.0f) : 0.0f;

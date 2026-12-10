@@ -100,9 +100,10 @@ int main(int argc, char** argv) {
 
 	// Live mesh/shader metadata fusion tests.
 	{
+		// BSSP_WINDOW_ENVIRONMENT_MAPPING is stamped on merged building facades with _m masks; never force glass from it.
 		MaterialRules::MeshSignals sig;
 		sig.IsWindowEnv = true;
-		ExpectResolved(table, "textures\\architecture\\strip\\curtain_or_pane.dds", sig, "glass", "window-env");
+		ExpectResolved(table, "textures\\architecture\\generic\\ApartmentPre01gla.dds", sig, "building", "window-env-kept");
 	}
 	{
 		MaterialRules::MeshSignals sig;
@@ -122,7 +123,10 @@ int main(int argc, char** argv) {
 		MaterialRules::MeshSignals sig;
 		sig.HasEnvMap = true;
 		sig.EnvMapScale = 0.45f;
-		ExpectResolved(table, "textures\\somemod\\locker_panel.dds", sig, "paintedmetal", "env-moderate");
+		ExpectResolved(table, "textures\\somemod\\locker_panel.dds", sig, "paintedmetal", "keyword-locker");
+		ExpectResolved(table, "textures\\clutter\\whatever\\box01.dds", sig, "paintedmetal", "env-moderate-clutter");
+		sig.EnvMapScale = 0.8f;
+		ExpectResolved(table, "textures\\somemod\\custom_panel.dds", sig, "default", "unruled-mod-kept");
 	}
 	{
 		MaterialRules::MeshSignals sig;
@@ -164,14 +168,12 @@ int main(int argc, char** argv) {
 		ExpectResolved(table, "textures\\somemod\\lacquer_case.dds", sig, "glossy", "high-gloss");
 	}
 	{
+		// Modular room/interior NiTriShapes inherit NIF filenames (*Window*, *INT*); MeshName must not override textures.
 		MaterialRules::MeshSignals sig;
-		sig.MeshName = "ChromeBumper:0";
-		ExpectResolved(table, "textures\\vehicles\\trim01.dds", sig, "chrome", "mesh-chrome");
-	}
-	{
-		MaterialRules::MeshSignals sig;
-		sig.MeshName = "WoodDoor:0";
-		ExpectResolved(table, "textures\\architecture\\door01.dds", sig, "wood", "mesh-wood");
+		sig.MeshName = "NVGS_GS_RmCorInWindowL01:2";
+		ExpectResolved(table, "textures\\dungeons\\nv_goodsprings\\NVStore_ceiling.dds", sig, "interior", "mesh-kit-window-ignored");
+		sig.MeshName = "QuonsetHutINT01:0";
+		ExpectResolved(table, "textures\\dungeons\\generic\\wall01.dds", sig, "interior", "mesh-kit-int-ignored");
 	}
 	{
 		// Explicit path keyword must NOT be overridden by env-map/gloss metadata.
@@ -194,6 +196,23 @@ int main(int argc, char** argv) {
 		ExpectResolved(table, "textures\\Sneeze\\architecture\\goodsprings\\soffit01_d.dds", sig, "building", "autostrip-soffit");
 		ExpectResolved(table, "textures\\Bale\\clutter\\woodcrate\\crate01.dds", sig, "wood", "autostrip-crate");
 		ExpectResolved(table, "textures\\Bale\\nvdlcpre3\\weapons\\2handrifle\\caravan.dds", sig, "gun", "autostrip-2level");
+	}
+	{
+		MaterialRules::MeshSignals sig;
+		ExpectResolved(table, "textures\\vehicles\\MobileHome02NV.dds", sig, "wood", "porch-planks-override");
+		ExpectResolved(table, "textures\\drestupido\\clutter\\farm\\windmill01_d.dds", sig, "clutter", "windmill-wood-tower");
+		ExpectResolved(table, "textures\\furniture\\dinerbooth01.dds", sig, "furniture", "booth-not-boot");
+		ExpectResolved(table, "textures\\creatures\\securitron\\voicemask.dds", sig, "robot", "voicemask-not-ice");
+		ExpectResolved(table, "textures\\trees\\leaves\\pineleaves01.dds", sig, "plant", "pineleaves-plant");
+		ExpectResolved(table, "textures\\architecture\\urban\\bldgcorner01window.dds", sig, "building", "bldgcorner-not-glass");
+		ExpectResolved(table, "textures\\clutter\\chest\\vbabyroomchestinside01.dds", sig, "clutter", "chestinside-not-tin");
+
+		sig.HasEnvMap = true;
+		sig.HasEnvMask = true;
+		sig.EnvMapScale = 1.0f;
+		ExpectResolved(table, "textures\\drestupido\\clutter\\farm\\windmill02_d.dds", sig, "envmetal", "windmill-metal-blades");
+		sig.IsSkinned = true;
+		ExpectResolved(table, "textures\\bale\\radscorps\\base\\base.dds", sig, "creature", "radscorpion-skinned-creature");
 	}
 
 	if (argc >= 3) {

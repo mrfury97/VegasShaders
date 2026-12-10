@@ -63,6 +63,7 @@ namespace MaterialRules {
 		bool IsWindowEnv = false;
 		bool IsRefraction = false;
 		bool IsDecal = false;
+		bool IsSkinned = false;
 		bool HasEnvMap = false;
 		bool HasEnvMask = false;
 		float EnvMapScale = 0.0f;
@@ -240,19 +241,21 @@ namespace MaterialRules {
 			};
 			if (base.Kind == MatchKind::Final || sig.IsFaceGen || sig.IsHair || sig.IsEyeEnv || sig.IsDecal)
 				return ret(base.Rule, nullptr);
-			if ((sig.IsWindowEnv || sig.IsRefraction) && ClassGlass > 0 && base.Rule != ClassGlass)
-				return ret(ClassGlass, "window/refraction");
+			// Only BSSP_REFRACTION identifies dedicated glass by flag alone; FNV stamps BSSP_WINDOW_ENVIRONMENT_MAPPING
+			// across entire merged building and corridor facades whose panes are masked by _m/alpha (glass textures match by name).
+			if (sig.IsRefraction && ClassGlass > 0 && base.Rule != ClassGlass)
+				return ret(ClassGlass, "refraction");
 			if (!base.IsBroad())
 				return ret(base.Rule, nullptr);
 
-			const int byMesh = precomputedMeshRule >= 0 ? precomputedMeshRule : MatchKeywordText(sig.MeshName);
-			if (byMesh > 0)
-				return ret(byMesh, "mesh-name");
+			// FNV modular NiTriShape names mirror the NIF kit filename (e.g. NVGS_GS_RmCorInWindowL01:2,
+			// QuonsetHutINT01:0) rather than surface material tags, so never let MeshName override texture rules.
+			(void)precomputedMeshRule;
 
-			// Modded NIFs (e.g. Physically Based *) often stamp BSSP_ENVIRONMENT_MAPPING across whole
-			// buildings, outfits, and ground meshes; never let HasEnvMap promote an explicit MetalOff class.
-			const bool nonMetalBucket = (base.Rule > 0 && Get(base.Rule).Metal == MetalOff);
-			if (!nonMetalBucket && sig.HasEnvMap && sig.EnvMapScale >= 0.40f) {
+			// Only refine broad metal-capable buckets (e.g. clutter, vehicle) on non-skinned meshes.
+			// Never promote MetalOff classes, skinned actors/creatures, or unrecognised custom mod paths (base.Rule == 0).
+			const bool metalCapableBucket = (base.Rule > 0 && Get(base.Rule).Metal != MetalOff);
+			if (metalCapableBucket && !sig.IsSkinned && sig.HasEnvMap && sig.EnvMapScale >= 0.40f) {
 				const bool strongEnv = (sig.HasEnvMask && sig.EnvMapScale >= 0.60f) || sig.EnvMapScale >= 0.90f || (sig.HasMaterial && sig.Glossiness >= 60.0f);
 				if (strongEnv && ClassEnvMetal > 0) return ret(ClassEnvMetal, "env-metal");
 				if (ClassPaintedMetal > 0) return ret(ClassPaintedMetal, "env-painted");
