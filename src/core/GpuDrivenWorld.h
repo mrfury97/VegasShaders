@@ -85,6 +85,7 @@ namespace GpuDrivenWorld {
 	};
 	inline LiveStats Stats = {};
 
+	void OnFrameStart();
 	void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 last, SInt32 group, bool world);
 	void EndList();
 	bool ShouldSkipPass(const void* pass);

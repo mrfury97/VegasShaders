@@ -1778,6 +1778,8 @@ namespace Occlusion {
 	}
 	inline void SafeSnapFadeAlphaIfOuter(void* node) {
 		if (!node || At<float>(node, Game::Fade_Alpha) >= 1.0f) return;
+		const UInt32 fid = SafeReadFadeRefFid(node);
+		if (fid == 0u || !GpuDrivenWorld::IsOuterRefCovered(fid)) return;
 		__try {
 			const UInt32 mult = At<UInt32>(node, Game::Fade_MultType);
 			if (mult == Game::kLodActors || mult == Game::kLodBodyPart || mult == Game::kLodMenu || mult == Game::kLodInvisible)

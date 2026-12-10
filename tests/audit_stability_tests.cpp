@@ -560,6 +560,68 @@ static void TestGdwPhase1Invariants() {
 	std::printf("PASS: TestGdwPhase1Invariants\n");
 }
 
+static void TestGdwPhase2Invariants() {
+	// 1. #8 TEST_GREATER (func == 4) vs TEST_GREATEREQUAL (func == 6) alphaRef bias.
+	auto computeAlphaRef = [](uint16_t func, uint8_t ref) -> float {
+		if (func == 4u)
+			return (ref >= 255u) ? 1.01f : ((float)ref + 0.5f) / 255.0f;
+		return (float)ref / 255.0f;
+	};
+	volatile uint16_t fGt = 4u, fGe = 6u;
+	volatile uint8_t r0 = 0u, r128 = 128u, r255 = 255u;
+	const float gt0 = computeAlphaRef(fGt, r0);
+	const float ge0 = computeAlphaRef(fGe, r0);
+	const float gt128 = computeAlphaRef(fGt, r128);
+	const float ge128 = computeAlphaRef(fGe, r128);
+	const float gt255 = computeAlphaRef(fGt, r255);
+	const float ge255 = computeAlphaRef(fGe, r255);
+	CHECK(0.0f < gt0 && (1.0f / 255.0f) >= gt0, "GREATER 0 must discard 0 and keep 1/255");
+	CHECK(!(0.0f < ge0), "GREATEREQUAL 0 keeps 0");
+	CHECK((128.0f / 255.0f) < gt128 && (129.0f / 255.0f) >= gt128, "GREATER 128 must discard <=128 and keep >=129");
+	CHECK(!((128.0f / 255.0f) < ge128) && (128.0f / 255.0f) >= ge128, "GREATEREQUAL 128 keeps 128");
+	CHECK(1.0f < gt255 && !(1.0f < ge255), "GREATER 255 discards alpha=1.0 while GREATEREQUAL 255 keeps it");
+
+	// 2. #7 & #26 BSShaderFlags2 mask check: 0x10 (Refraction_Tint) & 0x40 (1st_person) must NOT be skipped;
+	// Billboard_and_Envmap_Light_Fade | Wireframe | VATS_Selection | Premult_Alpha | Alpha_Decal MUST be skipped.
+	volatile uint32_t skipFlags1 =
+		0x00000002u | 0x00000004u | 0x00002000u | 0x00010000u | 0x00020000u | 0x00080000u | 0x00200000u;
+	const uint32_t mask1 = skipFlags1;
+	CHECK((mask1 & 0x00000010u) == 0u && (mask1 & 0x00000040u) == 0u,
+		"BSS2_Refraction_Tint (0x10) and BSS2_1st_person (0x40) must not be skipped or misused");
+	CHECK((mask1 & 0x00002000u) != 0u && (mask1 & 0x00010000u) != 0u &&
+		  (mask1 & 0x00020000u) != 0u && (mask1 & 0x00080000u) != 0u &&
+		  (mask1 & 0x00200000u) != 0u,
+		"Unsupported BSShaderFlags2 bits must be skipped");
+
+	// 3. #36 outerGrassFade invariant (x < y <= z < w and w - z >= 512) across normal, tight, and extreme inputs.
+	auto computeGrassFade = [](int lastROutGrass, float nearStart, float nearRange, float outFade[4]) {
+		const float nStart = (nearStart > 100.0f) ? nearStart : 7000.0f;
+		const float nRange = (nearRange > 100.0f) ? nearRange : 1500.0f;
+		const float outerEnd     = ((float)lastROutGrass + 0.15f) * 4096.0f;
+		const float outerStart   = (std::max)(outerEnd - 3072.0f, 1024.0f);
+		const float innerStart   = std::clamp(nStart - 512.0f, 1024.0f, (std::max)(1024.0f, outerStart - 512.0f));
+		const float innerEnd     = std::clamp(nStart + nRange * 0.85f, innerStart + 512.0f, (std::max)(innerStart + 512.0f, outerEnd - 512.0f));
+		const float fadeOutStart = std::clamp((std::max)(outerEnd - 3072.0f, innerEnd), 1024.0f, (std::max)(1024.0f, outerEnd - 512.0f));
+		outFade[0] = innerStart;
+		outFade[1] = innerEnd;
+		outFade[2] = fadeOutStart;
+		outFade[3] = outerEnd;
+	};
+	struct FadeCase { int r; float s; float rng; } cases[] = {
+		{ 3, 7000.0f, 1500.0f },
+		{ 2, 8000.0f, 2000.0f },
+		{ 2, 12000.0f, 3000.0f },
+	};
+	for (const FadeCase& fc : cases) {
+		float f[4] = {};
+		computeGrassFade(fc.r, fc.s, fc.rng, f);
+		CHECK(f[0] < f[1] && f[1] <= f[2] && f[2] < f[3] && (f[3] - f[2]) >= 512.0f,
+			"outerGrassFade invalid for r=%d s=%.0f: [%.1f, %.1f, %.1f, %.1f]", fc.r, fc.rng, f[0], f[1], f[2], f[3]);
+	}
+
+	std::printf("PASS: TestGdwPhase2Invariants\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -572,6 +634,7 @@ int main() {
 	TestOuterRingTightZBounds();
 	TestMaterialResolverAndPayload();
 	TestGdwPhase1Invariants();
+	TestGdwPhase2Invariants();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

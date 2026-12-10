@@ -1144,6 +1144,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 		if (!GpuDrivenWorld::QueryDynamicStateKeyOf) GpuDrivenWorld::QueryDynamicStateKeyOf = &GpuWorldDynamicStateKey;
 		if (!GpuDrivenWorld::NoteRigidMotionOf) GpuDrivenWorld::NoteRigidMotionOf = [](NiGeometry* g) { ObjectMotion::NoteRigid(g); };
 		if (!GpuDrivenWorld::NoteSkinnedMotionOf) GpuDrivenWorld::NoteSkinnedMotionOf = [](NiGeometry* g, const float* m, UInt32 n) { ObjectMotion::NoteSkinnedMatrices(g, m, n); };
+		GpuDrivenWorld::OnFrameStart();
 	}
 	ObjectMotion::BeginFrame();	// UNOFFICIAL 2026-10-29 ObjectMotion
 	ViewModelMotion::BeginFrame();	// UNOFFICIAL 2026-11-21 ViewModelMotion

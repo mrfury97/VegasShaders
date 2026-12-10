@@ -196,6 +196,7 @@ namespace detail {
 	inline bool    LoggedFirstWater  = false;
 	inline bool    LoggedVramTexCap  = false;
 	inline uint64_t BindlessRetryHoldUntilMs = 0ull;
+	inline bool     NeedBindlessRebind       = false;
 	inline uint32_t OuterGridMoveGeneration  = 0u;
 	inline uint32_t OuterCasterGeneration    = 0u;
 	inline int32_t LoggedObjRingMax  = 0;
@@ -378,6 +379,7 @@ namespace detail {
 		OuterGridMoveGeneration++;
 		OuterCasterGeneration++;
 		BindlessRetryHoldUntilMs = 0ull;
+		NeedBindlessRebind       = false;
 		WorldScanned     = false;
 		ScanReqId        = 0;
 		ScanSubmitMs     = 0;
@@ -765,9 +767,49 @@ namespace detail {
 		}
 	}
 
+	namespace detail {
+		inline void RebindBindlessTextures() {
+			NeedBindlessRebind = false;
+			if (!AssetExt) return;
+			for (size_t id = 0; id < Textures.size(); id++) {
+				TexEntry& te = Textures[id];
+				te.bindlessRetries = 0u;
+				if (te.ready && te.image) {
+					UINT newSlot = 0;
+					const HRESULT hr = AssetExt->RegisterSharedImage(te.image, FALSE, &newSlot);
+					if (SUCCEEDED(hr) && newSlot != 0u) {
+						te.slot = newSlot;
+					} else {
+						te.slot      = 0u;
+						te.ready     = false;
+						te.requested = false;
+						te.reqId     = 0;
+						te.submitMs  = 0;
+						te.image->Release();
+						te.image = nullptr;
+						if (te.remoteId) {
+							AssetBank::ReleaseRemoteResource(te.remoteId);
+							te.remoteId = 0;
+						}
+						LiveTexVramBytes = (LiveTexVramBytes >= te.vramBytes) ? (LiveTexVramBytes - te.vramBytes) : 0ull;
+						te.vramBytes = 0;
+						if (hr == D3DERR_OUTOFVIDEOMEMORY) {
+							RetryTexIds.push_back((int32_t)id);
+						} else {
+							te.failed = true;
+						}
+					}
+				} else {
+					te.slot = 0u;
+				}
+			}
+		}
+	} // namespace detail
+
 	// Called right after GpuDrivenWorld::ResetPools() clears DXVK's bindless texture table
 	// (e.g. entering/leaving an interior cell) so existing 64-bit shared images get fresh slots.
-	inline void OnBindlessReset() {
+	// When deferRebind is true (indoors), skip immediate exterior slot registration until exterior Tick resumes.
+	inline void OnBindlessReset(bool deferRebind = false) {
 		if (!detail::AssetExt) return;
 		detail::StaticInstsDirty = true;
 		detail::OuterCellGeneration++;
@@ -776,38 +818,15 @@ namespace detail {
 		for (auto& kv : detail::Cells) kv.second.baseReadyCached = false;
 		for (auto& kv : detail::TerrainCells) kv.second.baseReadyCached = false;
 		for (auto& kv : detail::PendingCells) kv.second.data.baseReadyCached = false;
-		for (size_t id = 0; id < detail::Textures.size(); id++) {
-			detail::TexEntry& te = detail::Textures[id];
-			te.bindlessRetries = 0u;
-			if (te.ready && te.image) {
-				UINT newSlot = 0;
-				const HRESULT hr = detail::AssetExt->RegisterSharedImage(te.image, FALSE, &newSlot);
-				if (SUCCEEDED(hr) && newSlot != 0u) {
-					te.slot = newSlot;
-				} else {
-					te.slot      = 0u;
-					te.ready     = false;
-					te.requested = false;
-					te.reqId     = 0;
-					te.submitMs  = 0;
-					te.image->Release();
-					te.image = nullptr;
-					if (te.remoteId) {
-						AssetBank::ReleaseRemoteResource(te.remoteId);
-						te.remoteId = 0;
-					}
-					detail::LiveTexVramBytes = (detail::LiveTexVramBytes >= te.vramBytes) ? (detail::LiveTexVramBytes - te.vramBytes) : 0ull;
-					te.vramBytes = 0;
-					if (hr == D3DERR_OUTOFVIDEOMEMORY) {
-						detail::RetryTexIds.push_back((int32_t)id);
-					} else {
-						te.failed = true;
-					}
-				}
-			} else {
+		if (deferRebind) {
+			detail::NeedBindlessRebind = true;
+			for (detail::TexEntry& te : detail::Textures) {
+				te.bindlessRetries = 0u;
 				te.slot = 0u;
 			}
+			return;
 		}
+		detail::RebindBindlessTextures();
 	}
 
 	inline ID3D9NvrExtBuffer* GetVertexBuffer() { return detail::OuterVertBuf; }
@@ -825,7 +844,8 @@ namespace detail {
 		return (detail::ReadOuterGridSetting() >= 7 || detail::ReadOuterTerrainGridSetting() >= 9 ||
 		        detail::ReadOuterTreeGridSetting() >= 7 || detail::ReadOuterGrassGridSetting() >= 5)
 			&& detail::OuterVertBuf && detail::OuterIdxBuf
-			&& detail::WorldScanned && (!detail::Cells.empty() || !detail::TerrainCells.empty() || !detail::GrassCells.empty());
+			&& detail::WorldScanned && !detail::NeedBindlessRebind
+			&& (!detail::Cells.empty() || !detail::TerrainCells.empty() || !detail::GrassCells.empty());
 	}
 
 	inline void Tick(IDirect3DDevice9* dev, ID3D9NvrExtAsset* asset, bool* outBindlessFull = nullptr) {
@@ -858,6 +878,9 @@ namespace detail {
 		if (world != detail::CurrentWorld) {
 			detail::ClearWorldResources(true);
 			detail::CurrentWorld = world;
+		}
+		if (detail::NeedBindlessRebind) {
+			detail::RebindBindlessTextures();
 		}
 		if (!detail::WorldScanned && !detail::ScanReqId) {
 			const uint64_t nowMs = GetTickCount64();
@@ -1777,12 +1800,14 @@ namespace detail {
 		}
 		const float nStart = (nearStart > 100.0f) ? nearStart : 7000.0f;
 		const float nRange = (nearRange > 100.0f) ? nearRange : 1500.0f;
-		const float innerStart = std::clamp(nStart - 512.0f, 1024.0f, 12000.0f);
-		const float innerEnd   = (std::max)(innerStart + 512.0f, nStart + nRange * 0.85f);
-		const float outerEnd   = ((float)detail::LastROutGrass + 0.15f) * 4096.0f;
+		const float outerEnd     = ((float)detail::LastROutGrass + 0.15f) * 4096.0f;
+		const float outerStart   = (std::max)(outerEnd - 3072.0f, 1024.0f);
+		const float innerStart   = std::clamp(nStart - 512.0f, 1024.0f, (std::max)(1024.0f, outerStart - 512.0f));
+		const float innerEnd     = std::clamp(nStart + nRange * 0.85f, innerStart + 512.0f, (std::max)(innerStart + 512.0f, outerEnd - 512.0f));
+		const float fadeOutStart = std::clamp((std::max)(outerEnd - 3072.0f, innerEnd), 1024.0f, (std::max)(1024.0f, outerEnd - 512.0f));
 		outFade[0] = innerStart;
 		outFade[1] = innerEnd;
-		outFade[2] = (std::max)(outerEnd - 3072.0f, innerEnd + 512.0f);
+		outFade[2] = fadeOutStart;
 		outFade[3] = outerEnd;
 	}
 
