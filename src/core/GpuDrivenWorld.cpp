@@ -856,9 +856,13 @@ namespace {
 		IDirect3DTexture9*          normalTex  = nullptr;
 		CachedMesh*                 templateMesh = nullptr;
 		UInt32                      templateMeshEpoch = 0u;
+		UInt32                      vertsPerTuft = 0u;
+		UInt32                      rawAlphaRef = 128u;
+		bool                        hasCpuTufts = false;
 	};
 	FlatPtrSet                   sClaimedGrassPasses;
 	std::unordered_map<const NiGeometry*, CachedGrassPatch> sGrassPatchCache;
+	std::vector<NiPoint4>        sGrassTuftCpu;
 	std::unordered_map<const IDirect3DBaseTexture9*, UINT>  sGrassNormalTexSlots;
 	std::unordered_map<IDirect3DBaseTexture9*, UINT>        sSourceTexSlots;
 	std::vector<GpuGrassBatch>   sGrassBatches;
@@ -931,6 +935,8 @@ namespace {
 		Logger::Log("UNOFFICIAL GpuDrivenWorld: ResetGrassTuftPool (tufts=%u/%u patches=%u)",
 			sGrassTuftCursor, kMaxGrassTufts, (unsigned)sGrassPatchCache.size());
 		sGrassPatchCache.clear();
+		sGrassTuftCpu.clear();
+		sGrassTuftCpu.shrink_to_fit();
 		sGrassTuftCursor = 0u;
 		UInt32 retiredGrass = 0u;
 		for (auto it = sMeshCache.begin(); it != sMeshCache.end(); ) {
@@ -1045,6 +1051,8 @@ namespace {
 		sFramePlantClassCache.Clear();
 		sPendingShadowSkins.clear();
 		sGrassPatchCache.clear();
+		sGrassTuftCpu.clear();
+		sGrassTuftCpu.shrink_to_fit();
 		sGrassNormalTexSlots.clear();
 		sSourceTexSlots.clear();
 		sSteadyTexSlots.clear();
@@ -3480,12 +3488,13 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	UInt32 budgetBytes  = 0;
 
 	const GrassShaders* grass = TheShaderManager->Shaders.Grass;
-	const TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
-	const bool terrainBlendingOn = terrain && terrain->BlendingSettings.Enabled;
-	const bool flashlightGrassShadows = GrassShadows::Enabled && (FlashlightDeferred::ShadowMap() != nullptr);
 	const bool wantGrass = isExterior && sGrassReady && sGrassFadeStart > 0.0f && grass && grass->Enabled &&
-		!sGpuGrassWanted && !NewGrass::S.Enabled && !RtPathTrace::Replacing() &&
-		!RtCore::GrassWanted() && !terrainBlendingOn && !flashlightGrassShadows;
+		!sGpuGrassWanted && !NewGrass::S.Enabled && !RtPathTrace::Replacing();
+	const bool wantRtGrass = wantGrass && RtCore::GrassWanted();
+	if (!wantRtGrass && !sGrassTuftCpu.empty()) {
+		sGrassTuftCpu.clear();
+		sGrassTuftCpu.shrink_to_fit();
+	}
 	const float pixelsPerUnit = wantGrass ? (0.5f * (float)TheRenderManager->height * TheRenderManager->projMatrix._22) : 0.0f;
 	if (wantGrass && sGrassBatches.capacity() < 512u) sGrassBatches.reserve(512u);
 
@@ -3523,7 +3532,8 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 					const CachedGrassPatch& patch = it->second;
 					if (patch.geomData != gd || patch.buffData != bd ||
 						patch.vertCount != gd->m_usVertices || patch.diffuseTex != diffTex ||
-						patch.templateMeshEpoch != sMeshPoolEpoch) {
+						patch.templateMeshEpoch != sMeshPoolEpoch ||
+						(wantRtGrass && (!patch.hasCpuTufts || patch.tuftOffset + patch.tuftCount > sGrassTuftCpu.size()))) {
 						static bool sLoggedGrassInv = false;
 						if (!sLoggedGrassInv) {
 							sLoggedGrassInv = true;
@@ -3579,6 +3589,17 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 					sGrassClaimed++;
 					sGrassTufts += patch.tuftCount;
 					sGrassMaxBatchTufts = (std::max)(sGrassMaxBatchTufts, patch.tuftCount);
+					if (wantRtGrass && p->id <= 0x283u && patch.hasCpuTufts && patch.vertsPerTuft > 0u &&
+						patch.tuftCount > 0u && patch.tuftOffset + patch.tuftCount <= sGrassTuftCpu.size()) {
+						NiDX9TextureData* rd = diffTex ? diffTex->GetDX9RendererData() : nullptr;
+						IDirect3DBaseTexture9* dTex = rd ? rd->dTexture : nullptr;
+						if (dTex) {
+							RtCore::NoteGrass(g, dTex,
+								(const float*)(sGrassTuftCpu.data() + patch.tuftOffset),
+								(std::min)((UINT)patch.tuftCount, (UINT)NewGrass::kTufts),
+								patch.vertsPerTuft, patch.scaleMask, patch.rawAlphaRef);
+						}
+					}
 				}
 			}
 		}
@@ -5607,16 +5628,14 @@ bool WantCacheGrass(const NiGeometry* g) {
 		return false;
 	if (!TheShaderManager || !TheShaderManager->GameState.isExterior || !TheShaderManager->Shaders.Grass || !TheShaderManager->Shaders.Grass->Enabled)
 		return false;
-	const TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
-	const bool terrainBlendingOn = terrain && terrain->BlendingSettings.Enabled;
-	const bool flashlightGrassShadows = GrassShadows::Enabled && (FlashlightDeferred::ShadowMap() != nullptr);
-	if (sGpuGrassWanted || NewGrass::S.Enabled || RtPathTrace::Replacing() ||
-		RtCore::GrassWanted() || terrainBlendingOn || flashlightGrassShadows)
+	if (sGpuGrassWanted || NewGrass::S.Enabled || RtPathTrace::Replacing())
 		return false;
 	auto it = sGrassPatchCache.find(g);
 	if (it == sGrassPatchCache.end())
 		return true;
 	const CachedGrassPatch& p = it->second;
+	if (RtCore::GrassWanted() && (!p.hasCpuTufts || p.tuftOffset + p.tuftCount > sGrassTuftCpu.size()))
+		return true;
 	return p.geomData != g->geomData || p.buffData != g->geomData->m_pkBuffData || p.vertCount != g->geomData->m_usVertices;
 }
 
@@ -5716,6 +5735,16 @@ void NotifyGrassSetup(IDirect3DDevice9* dev, NiGeometry* g, const NiSourceTextur
 	patch.normalTex         = normalTex;
 	patch.templateMesh      = const_cast<CachedMesh*>(tm);
 	patch.templateMeshEpoch = sMeshPoolEpoch;
+	patch.vertsPerTuft      = NewGrass::GetModel(g).VertsPerModel;
+	patch.rawAlphaRef       = alphaTest ? (UInt32)alpha->alphaTestRef : 128u;
+	if (RtCore::GrassWanted()) {
+		const size_t need = (size_t)dstTuftOffset + (size_t)tuftCount;
+		if (sGrassTuftCpu.size() < need) sGrassTuftCpu.resize(need);
+		std::memcpy(sGrassTuftCpu.data() + dstTuftOffset, tgs->pInstanceData, (size_t)tuftCount * sizeof(NiPoint4));
+		patch.hasCpuTufts = true;
+	} else {
+		patch.hasCpuTufts = false;
+	}
 
 	sGrassPatchCache[g] = patch;
 	if (!reuseSlot) sGrassTuftCursor += tuftCount;
@@ -6237,6 +6266,8 @@ void ReleaseResources() {
 	sInnerMatDescs.clear();
 	sInnerMatTable.clear();
 	sInnerMatGen = 1u;
+	sGrassTuftCpu.clear();
+	sGrassTuftCpu.shrink_to_fit();
 	sHasCoatedInsts      = false;
 	sOuterMatDirty       = false;
 	Stats.available   = false;

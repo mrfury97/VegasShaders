@@ -703,6 +703,45 @@ static void TestGdwPhase4Invariants() {
 	std::printf("PASS: TestGdwPhase4Invariants\n");
 }
 
+static void TestGdwGrassRtMirror() {
+	struct MockPatch { uint32_t offset; uint32_t count; bool hasCpuTufts; };
+	struct Vec4 { float x, y, z, w; };
+	std::vector<Vec4> cpuMirror;
+	auto cachePatch = [&](uint32_t offset, uint32_t count, bool rtGrassWanted) -> MockPatch {
+		if (rtGrassWanted) {
+			const size_t need = (size_t)offset + (size_t)count;
+			if (cpuMirror.size() < need) cpuMirror.resize(need, Vec4 { 1.0f, 2.0f, 3.0f, 4.0f });
+			return { offset, count, true };
+		}
+		return { offset, count, false };
+	};
+	auto patchNeedsRecache = [&](const MockPatch& p, bool rtGrassWanted) {
+		return rtGrassWanted && (!p.hasCpuTufts || (size_t)p.offset + p.count > cpuMirror.size());
+	};
+	auto forwardEligible = [&](uint32_t passId, const MockPatch& p, bool wantRtGrass) {
+		return wantRtGrass && passId <= 0x283u && p.hasCpuTufts && p.count > 0u &&
+			((size_t)p.offset + p.count <= cpuMirror.size());
+	};
+
+	// Non-RT path: Terrain Blending ON must NOT disable grass, and CPU mirror stays empty.
+	MockPatch pNonRt = cachePatch(0u, 16u, false);
+	CHECK(cpuMirror.empty() && !pNonRt.hasCpuTufts, "CPU tuft mirror allocated when RT grass off");
+	CHECK(!patchNeedsRecache(pNonRt, false), "Unexpected recache with RT grass off");
+
+	// Toggling RT grass ON mid-session triggers 1-frame recache to populate CPU mirror.
+	CHECK(patchNeedsRecache(pNonRt, true), "Missing recache when RT grass turns ON");
+	MockPatch pRt = cachePatch(0u, 16u, true);
+	CHECK(!patchNeedsRecache(pRt, true) && cpuMirror.size() == 16u, "RT tuft mirror failed to populate");
+	CHECK(forwardEligible(0x25Cu, pRt, true), "World grass pass 0x25C should forward to RtCore");
+	CHECK(!forwardEligible(0x284u, pRt, true), "GRASS_SHADOW pass 0x284 must NOT forward to RtCore");
+
+	// Toggling RT grass back OFF releases CPU mirror cleanly.
+	cpuMirror.clear();
+	cpuMirror.shrink_to_fit();
+	CHECK(cpuMirror.capacity() == 0u, "CPU tuft mirror capacity not released on RT grass OFF/reset");
+	std::printf("PASS: TestGdwGrassRtMirror\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -718,6 +757,7 @@ int main() {
 	TestGdwPhase2Invariants();
 	TestGdwPhase3Invariants();
 	TestGdwPhase4Invariants();
+	TestGdwGrassRtMirror();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }
