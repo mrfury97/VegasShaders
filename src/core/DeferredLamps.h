@@ -20,6 +20,7 @@
 #include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 MaterialSSS point-lamp & interior-dir SSS
 #include "VmCoat.h"
 #include "ScreenSpaceShadows.h"	// UNOFFICIAL 2026-11-27 the lamps' screen-space shadow mask (core/LampScreenShadows.h)
+#include "MaterialRules.h"
 
 namespace DeferredLamps {
 	inline const char* kSection = "Shaders.ShadowsInteriors.Deferred";
@@ -1075,7 +1076,7 @@ namespace DeferredLamps {
 		const bool intFullScreenApply = !exteriorCell && !Vm.on && DebugView == 0 && CapturedNormals::V2CompiledIn() && ComputePossible() &&
 			((TheSettingManager && TheSettingManager->GetSettingI("Shaders.PBR.Main", "PbrV2") != 0) || ReadIntShadowDetail(applySdBumped, applySdCavity));
 		if (!binds && !intDir.active && !(intFullScreenApply && CapturedNormals::Drawn)) return;
-		const bool skipDraw = DebugView == 6;	// the records' tangent-frame view ([Shaders.ShadowsInteriors.Forward] DebugView 6): no lamps over it
+		const bool skipDraw = DebugView == 6 || MaterialRules::gDebugViewActive.load(std::memory_order_relaxed);	// the records' tangent-frame view ([Shaders.ShadowsInteriors.Forward] DebugView 6), or MaterialRules DebugView: no lamps over it
 		// any deferred handle still bound goes back to its forward one (draws after the list must light their lamps)
 		IDirect3DPixelShader9* bound = nullptr;
 		d->GetPixelShader(&bound);

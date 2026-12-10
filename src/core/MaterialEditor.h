@@ -44,6 +44,7 @@ namespace MaterialEditorBridge {
 namespace MaterialEditor {
 	void DrawPanel();
 	void DrawOverlayAndFloating();
+	void DrawDebugLegend();
 	bool IsPicking();
 	bool IsDetached();
 	void OnDeviceLost();

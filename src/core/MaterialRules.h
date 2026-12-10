@@ -29,6 +29,7 @@
 namespace MaterialRules {
 
 	inline std::atomic<uint32_t> gMaterialRevision{ 1u };
+	inline std::atomic<bool>     gDebugViewActive{ false };
 	inline uint32_t MaterialRevision() { return gMaterialRevision.load(std::memory_order_relaxed); }
 	inline void BumpMaterialRevision() { gMaterialRevision.fetch_add(1u, std::memory_order_relaxed); }
 
@@ -164,13 +165,54 @@ namespace MaterialRules {
 			return ok;
 		}
 
+		static bool IsCanonicalRoot(const char* seg, size_t len) {
+			static const char* const kRoots[] = {
+				"architecture", "armor", "characters", "clothes", "clothing",
+				"clutter", "creatures", "decals", "dungeons", "effects",
+				"fonts", "furniture", "gore", "interface", "landscape",
+				"outfits", "plants", "projectiles", "sky", "terminals",
+				"trees", "vehicles", "weapons"
+			};
+			for (const char* r : kRoots) {
+				if (std::strlen(r) == len && std::memcmp(seg, r, len) == 0) return true;
+			}
+			return false;
+		}
+
+		MatchResult MatchAfterStrips(const std::string& path) const {
+			if (path.size() > 9 && path.compare(0, 9, "textures\\") == 0) {
+				const size_t slash1 = path.find('\\', 9);
+				if (slash1 != std::string::npos && !IsCanonicalRoot(path.data() + 9, slash1 - 9)) {
+					size_t segStart = slash1 + 1;
+					while (segStart < path.size()) {
+						const size_t segEnd = path.find('\\', segStart);
+						if (segEnd == std::string::npos) break;
+						if (IsCanonicalRoot(path.data() + segStart, segEnd - segStart)) {
+							const std::string trimmed = "textures\\" + path.substr(segStart);
+							auto exactTrimmed = Files.find(trimmed);
+							if (exactTrimmed != Files.end()) return { exactTrimmed->second, MatchKind::Exact };
+							return MatchStrippedDetailed(trimmed);
+						}
+						segStart = segEnd + 1;
+					}
+				}
+			}
+			return MatchStrippedDetailed(path);
+		}
+
 		// Detailed match with rule index and specificity kind for a normalised path (Normalize).
 		MatchResult MatchDetailed(const std::string& path) const {
 			auto exact = Files.find(path);
 			if (exact != Files.end()) return { exact->second, MatchKind::Exact };
-			for (const std::string& s : Strips)
-				if (path.size() > s.size() && path.compare(0, s.size(), s) == 0) return MatchStrippedDetailed("textures\\" + path.substr(s.size()));
-			return MatchStrippedDetailed(path);
+			for (const std::string& s : Strips) {
+				if (path.size() > s.size() && path.compare(0, s.size(), s) == 0) {
+					const std::string stripped = "textures\\" + path.substr(s.size());
+					auto exactStripped = Files.find(stripped);
+					if (exactStripped != Files.end()) return { exactStripped->second, MatchKind::Exact };
+					return MatchAfterStrips(stripped);
+				}
+			}
+			return MatchAfterStrips(path);
 		}
 
 		// The rule for a normalised path (Normalize).
@@ -207,8 +249,11 @@ namespace MaterialRules {
 			if (byMesh > 0)
 				return ret(byMesh, "mesh-name");
 
-			if (sig.HasEnvMap && sig.EnvMapScale >= 0.20f) {
-				const bool strongEnv = sig.HasEnvMask || sig.EnvMapScale >= 0.85f || (sig.HasMaterial && sig.Glossiness >= 55.0f);
+			// Modded NIFs (e.g. Physically Based *) often stamp BSSP_ENVIRONMENT_MAPPING across whole
+			// buildings, outfits, and ground meshes; never let HasEnvMap promote an explicit MetalOff class.
+			const bool nonMetalBucket = (base.Rule > 0 && Get(base.Rule).Metal == MetalOff);
+			if (!nonMetalBucket && sig.HasEnvMap && sig.EnvMapScale >= 0.40f) {
+				const bool strongEnv = (sig.HasEnvMask && sig.EnvMapScale >= 0.60f) || sig.EnvMapScale >= 0.90f || (sig.HasMaterial && sig.Glossiness >= 60.0f);
 				if (strongEnv && ClassEnvMetal > 0) return ret(ClassEnvMetal, "env-metal");
 				if (ClassPaintedMetal > 0) return ret(ClassPaintedMetal, "env-painted");
 			}

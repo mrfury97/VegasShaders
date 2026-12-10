@@ -226,7 +226,9 @@ void PBRShaders::UpdateSettings() {
 	MaterialRulesSettings.DebugView = TheSettingManager->GetSettingI("Shaders.PBR.MaterialRules", "DebugView") != 0;
 	MaterialRulesSettings.LogMatches = TheSettingManager->GetSettingI("Shaders.PBR.MaterialRules", "LogMatches") != 0;
 	MaterialRulesSettings.MetalOn = metalOn;
-	MaterialRough.z = MaterialRulesSettings.Enabled && MaterialRulesSettings.DebugView ? 1.0f : 0.0f;
+	const bool materialDebugView = MaterialRulesSettings.Enabled && MaterialRulesSettings.DebugView;
+	MaterialRough.z = materialDebugView ? 1.0f : 0.0f;
+	MaterialRules::gDebugViewActive.store(materialDebugView, std::memory_order_relaxed);
 
 	// UNOFFICIAL _rmaos maps (Render.cpp RmaosDraw), live; Enabled itself is read at startup (ShaderRecord compiles it in).
 	RmaosSettings.On = TheSettingManager->GetSettingI("Shaders.PBR.Rmaos", "On") != 0;

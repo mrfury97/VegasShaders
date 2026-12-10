@@ -114,7 +114,9 @@ int main(int argc, char** argv) {
 		sig.HasEnvMap = true;
 		sig.HasEnvMask = true;
 		sig.EnvMapScale = 0.6f;
-		ExpectResolved(table, "textures\\architecture\\whatever\\panel01.dds", sig, "envmetal", "env-mask");
+		// MetalOff classes (building) must NOT be hijacked into envmetal by modded NIF HasEnvMap flags.
+		ExpectResolved(table, "textures\\architecture\\whatever\\panel01.dds", sig, "building", "non-metal-kept");
+		ExpectResolved(table, "textures\\clutter\\whatever\\panel01.dds", sig, "envmetal", "env-mask");
 	}
 	{
 		MaterialRules::MeshSignals sig;
@@ -181,6 +183,17 @@ int main(int argc, char** argv) {
 		sig.Glossiness = 90.0f;
 		sig.SpecularLuma = 0.8f;
 		ExpectResolved(table, "textures\\architecture\\barn\\barnwood01.dds", sig, "wood", "keyword-kept");
+	}
+	{
+		MaterialRules::MeshSignals sig;
+		sig.HasEnvMap = true;
+		sig.HasEnvMask = true;
+		sig.EnvMapScale = 0.9f;
+		ExpectResolved(table, "textures\\armor\\vaultsuit01\\sleeve.dds", sig, "clothing", "clothing-non-metal");
+		ExpectResolved(table, "textures\\nvdlcpre3\\weapons\\2handrifle\\1stpersoncaravanshotgun.dds", sig, "gun", "nvdlcpre3-strip");
+		ExpectResolved(table, "textures\\Sneeze\\architecture\\goodsprings\\soffit01_d.dds", sig, "building", "autostrip-soffit");
+		ExpectResolved(table, "textures\\Bale\\clutter\\woodcrate\\crate01.dds", sig, "wood", "autostrip-crate");
+		ExpectResolved(table, "textures\\Bale\\nvdlcpre3\\weapons\\2handrifle\\caravan.dds", sig, "gun", "autostrip-2level");
 	}
 
 	if (argc >= 3) {

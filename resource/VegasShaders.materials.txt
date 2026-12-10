@@ -69,6 +69,11 @@ strip textures\nvdlc02\
 strip textures\nvdlc03\
 strip textures\nvdlc04\
 strip textures\nvdlc05\
+strip textures\nvdlcpre1\
+strip textures\nvdlcpre2\
+strip textures\nvdlcpre3\
+strip textures\nvdlcpre4\
+strip textures\nvdlcpcp\
 strip textures\dlc01\
 strip textures\dlc02\
 strip textures\dlc03\
@@ -216,6 +221,8 @@ keyword generator  metal
 keyword safe       metal         not=safety
 keyword canister   metal
 keyword propane    paintedmetal
+keyword acunit     paintedmetal
+keyword windmill   paintedmetal
 keyword barrel     metal         not=woodbarrel,oakbarrel
 keyword glass      glass         not=fxglass,hourglass
 keyword window     glass
@@ -253,6 +260,12 @@ keyword cedar      wood
 keyword bamboo     wood
 keyword maple      wood
 keyword bark       wood
+keyword shingle    wood
+keyword siding     wood          not=corrugated
+keyword lumber     wood
+keyword crate      wood          not=crater
+keyword shack      wood
+keyword soffit     building
 keyword fence      wood          not=chainlink,metalfence,ironfence,wirefence
 keyword concrete   masonry
 keyword cement     masonry

@@ -1175,6 +1175,7 @@ static void DrawMenuFrame() {
 	RenderProfilerIndicator();
 	RenderOcclusionDebug();
 	RenderGpuWorldDebug();
+	if (!MenuTools::ScreenshotMode) MaterialEditor::DrawDebugLegend();
 	RenderTwinDllWarning(false);
 	RenderInstallNotice(false);
 	bool reopenProbe = false;

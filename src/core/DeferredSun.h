@@ -1034,6 +1034,7 @@ namespace DeferredSun {
 		// UNOFFICIAL 2026-11-19 DeferredWetness: on every return below, the land's COLOR2.r code put back if its pass did not run
 		struct WetGuard { IDirect3DDevice9* d; bool on; ~WetGuard() { if (on) DeferredWetness::EnsureRestored(d); } } wetGuard{ d, !Vm.on && binds != 0 };
 		if (!Live || !binds) return;
+		if (MaterialRules::gDebugViewActive.load(std::memory_order_relaxed)) { StatSkipped++; return; }
 		// 2026-11-14 fd-fixes: no mixed-span refusal any more. A span with both a "sun kept" record (LAMPS_DEFERRED 1 / 3) and a lighting-free
 		// one is lit: the pixels are told apart on both layouts (Includes/DeferredPixel.hlsl). Under GBufferV2 the sun-kept records write
 		// FD_LAMPS_V2_BASE + keep (5..6) and FDSunDeferredPixel takes only a in (1, 2]; without it they write keep (<= 1, the old mark in COLOR2.a)
