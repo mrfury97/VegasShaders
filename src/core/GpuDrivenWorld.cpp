@@ -1126,7 +1126,7 @@ namespace {
 				{ 0, 0, NVR_EXT_BIND_SAMPLED_IMAGE,  0, NVR_EXT_VIEW_2D, FALSE, 0 },
 				{ 0, 1, NVR_EXT_BIND_STORAGE_BUFFER, 0, NVR_EXT_VIEW_2D, TRUE,  0 },
 			};
-			ok = CreateSpirvComputePipeline("GpuWorldHizBase", hizBaseB, _countof(hizBaseB), 16, &sHizBasePipe);
+			ok = CreateSpirvComputePipeline("GpuWorldHizBase", hizBaseB, _countof(hizBaseB), 32, &sHizBasePipe);
 		}
 		if (ok) {
 			const NVR_EXT_BINDING_DESC hizMipB[] = {
@@ -3714,7 +3714,9 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	if (prevHiz.active) {
 		const auto& pv = prevHiz.prevView;
 		const float w0 = (float)prevHiz.lvl[0].w, h0 = (float)prevHiz.lvl[0].h;
-		const float fu = w0 / (pv.r - pv.l), fv = h0 / (pv.t - pv.b);
+		const float effW = (prevHiz.rectW > 0u) ? ((float)prevHiz.rectW * 0.125f) : w0;
+		const float effH = (prevHiz.rectH > 0u) ? ((float)prevHiz.rectH * 0.125f) : h0;
+		const float fu = effW / (pv.r - pv.l), fv = effH / (pv.t - pv.b);
 		frame.hizOrigin[0] = prevHiz.camDelta[0]; frame.hizOrigin[1] = prevHiz.camDelta[1]; frame.hizOrigin[2] = prevHiz.camDelta[2]; frame.hizOrigin[3] = 1.0f;
 		frame.hizSide[0]   = pv.side[0] * fu; frame.hizSide[1] = pv.side[1] * fu; frame.hizSide[2] = pv.side[2] * fu; frame.hizSide[3] = -pv.l * fu;
 		frame.hizUp[0]     = pv.up[0] * (-fv); frame.hizUp[1] = pv.up[1] * (-fv); frame.hizUp[2] = pv.up[2] * (-fv); frame.hizUp[3] = pv.t * fv;
@@ -3749,9 +3751,17 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	const float invGamma = 1.0f / gamma;
 
 	if (pbr) {
-		frame.ambientColor[0] = PBRShaders::IblAmbient.x;
-		frame.ambientColor[1] = PBRShaders::IblAmbient.y;
-		frame.ambientColor[2] = PBRShaders::IblAmbient.z;
+		// PBRShaders::IblAmbient is pre-linearized with 2.2 even when LinearLighting is off; decode when shader skips linearization.
+		if (gamma > 1.001f) {
+			frame.ambientColor[0] = PBRShaders::IblAmbient.x;
+			frame.ambientColor[1] = PBRShaders::IblAmbient.y;
+			frame.ambientColor[2] = PBRShaders::IblAmbient.z;
+		} else {
+			constexpr float kInv22 = 1.0f / 2.2f;
+			frame.ambientColor[0] = powf((std::max)(PBRShaders::IblAmbient.x, 0.0f), kInv22);
+			frame.ambientColor[1] = powf((std::max)(PBRShaders::IblAmbient.y, 0.0f), kInv22);
+			frame.ambientColor[2] = powf((std::max)(PBRShaders::IblAmbient.z, 0.0f), kInv22);
+		}
 	} else {
 		const D3DXVECTOR4& sunAmb = TheShaderManager->ShaderConst.sunAmbient;
 		frame.ambientColor[0] = (gamma > 1.0f) ? powf((std::max)(sunAmb.x, 0.0f), gamma) : sunAmb.x;
@@ -4044,7 +4054,12 @@ void RenderWorld(IDirect3DDevice9* dev) {
 			IDirect3DTexture9* depthTex = TheTextureManager->DepthTexture;
 			TheRenderManager->ResolveDepthBuffer(depthTex);
 
-			const UInt32 hizBasePush[4] = { activeW, activeH, curLvl[0].w, curLvl[0].h };
+			struct HizBasePush { UInt32 size[4]; UInt32 origin[4]; };
+			static_assert(sizeof(HizBasePush) == 32, "GpuWorldHizBuild.comp HizBasePush");
+			const HizBasePush hizBasePush = {
+				{ activeW, activeH, curLvl[0].w, curLvl[0].h },
+				{ activeX, activeY, 0u, 0u }
+			};
 			const NVR_EXT_RESOURCE_BINDING hb[] = {
 				{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  depthTex,   0, 0, 0, FALSE },
 				{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sMidHizBuf, 0, 0, 0, FALSE },
@@ -4053,7 +4068,7 @@ void RenderWorld(IDirect3DDevice9* dev) {
 			dBase.pPipeline    = sHizBasePipe;
 			dBase.BindingCount = _countof(hb);
 			dBase.pBindings    = hb;
-			dBase.pPushData    = hizBasePush;
+			dBase.pPushData    = &hizBasePush;
 			dBase.PushDataSize = sizeof(hizBasePush);
 			dBase.GroupsX      = curLvl[0].w;
 			dBase.GroupsY      = curLvl[0].h;

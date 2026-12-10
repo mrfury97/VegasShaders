@@ -150,6 +150,7 @@ namespace Occlusion {
 		UInt32 frame = 0;
 		View view = {};
 		void* place = nullptr;
+		UINT rectW = 0, rectH = 0;
 		MipLayout lvl[kLevels] = {};
 	} GpuHizSnap[2] = {};
 	inline int GpuHizLatest = -1;
@@ -416,6 +417,7 @@ namespace Occlusion {
 		ID3D9NvrExtBuffer* buf;
 		View prevView;
 		float camDelta[3];	// curCam - prevCam (rel_prev = rel_cur + camDelta)
+		UINT rectW, rectH;
 		MipLayout lvl[kLevels];
 	};
 	inline bool GetPrevGpuHiz(const double curEye[3], GpuHizInfo& out) {
@@ -431,6 +433,7 @@ namespace Occlusion {
 		out.buf = GpuHizBuf[snap.bufIdx];
 		out.prevView = snap.view;
 		out.camDelta[0] = dx; out.camDelta[1] = dy; out.camDelta[2] = dz;
+		out.rectW = snap.rectW; out.rectH = snap.rectH;
 		memcpy(out.lvl, snap.lvl, sizeof(out.lvl));
 		return true;
 	}
@@ -518,6 +521,7 @@ namespace Occlusion {
 
 			GpuHizSnapshot& snap = GpuHizSnap[cur];
 			snap.valid = true; snap.bufIdx = cur; snap.frame = f; snap.view = Now; snap.place = CurrentPlace();
+			snap.rectW = rectW; snap.rectH = rectH;
 			memcpy(snap.lvl, lvl, sizeof(lvl));
 			GpuHizLatest = cur;
 			LastFullHizFrame = f;

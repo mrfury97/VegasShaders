@@ -40,7 +40,8 @@ layout(set = 0, binding = 0) uniform texture2D t_depth;
 layout(set = 0, binding = 1, std430) writeonly buffer HizBuf { float hiz[]; };
 
 layout(push_constant) uniform Push {
-    uvec4 size; // x = rectW, y = rectH, z = gridW, w = gridH
+    uvec4 size;   // x = rectW, y = rectH, z = gridW, w = gridH
+    uvec4 origin; // x = activeX, y = activeY, z = 0, w = 0
 } pc;
 
 shared float s_minZ[64];
@@ -59,7 +60,7 @@ void main() {
 
     float z = 1.0;
     if (px < pc.size.x && py < pc.size.y) {
-        z = texelFetch(t_depth, ivec2(int(px), int(py)), 0).r;
+        z = texelFetch(t_depth, ivec2(int(pc.origin.x + px), int(pc.origin.y + py)), 0).r;
     }
     s_minZ[lid] = z;
     barrier();

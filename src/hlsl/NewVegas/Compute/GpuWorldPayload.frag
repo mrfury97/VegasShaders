@@ -32,32 +32,19 @@ layout(location = 2) out vec4 o_payload;
 layout(location = 0) out vec4 o_payload;
 #endif
 
-vec4 sampleBindless(uint texSlot, uint smpIdx, vec2 uv, float bias) {
-    if (smpIdx == 0u) return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[0]), uv, bias);
-    if (smpIdx == 1u) return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[1]), uv, bias);
-    if (smpIdx == 2u) return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[2]), uv, bias);
-    return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[3]), uv, bias);
-}
-
-vec4 sampleBindlessGrad(uint texSlot, uint smpIdx, vec2 uv, vec2 gx, vec2 gy) {
-    if (smpIdx == 0u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[0]), uv, gx, gy);
-    if (smpIdx == 1u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[1]), uv, gx, gy);
-    if (smpIdx == 2u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[2]), uv, gx, gy);
-    return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[3]), uv, gx, gy);
-}
-
-float ignNoise(vec2 vpos, float frameOff) {
-    const vec2 p = vpos + vec2(frameOff);
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
-vec2 coatHash22(vec2 p) {
-    vec3 p3 = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.xx + p3.yz) * p3.zy);
-}
+#include "GpuWorldBindless.glsl"
 
 void main() {
+    // Hoist all implicit screen-space derivatives before any conditional discard.
+    const vec3 dp1 = dFdx(v_worldPos);
+    const vec3 dp2 = dFdy(v_worldPos);
+    const vec2 duv1 = dFdx(v_uv);
+    const vec2 duv2 = dFdy(v_uv);
+    const float mipBias = f.texParams.x;
+    const float objGradScale = exp2(mipBias);
+    const vec2 objGx = duv1 * objGradScale;
+    const vec2 objGy = duv2 * objGradScale;
+
     const GpuWorldInstance inst = instances[v_instIdx];
     const uint flags = inst.geom.w;
     const uint matCls = (flags >> 8u) & 0xFu;
@@ -67,47 +54,11 @@ void main() {
     const bool isOuterWater   = (f.camWorldPos.w > 0.5) && ((flags & GW_FLAG_SKINNED) == 0u) && ((flags & GW_FLAG_OUTER_WATER) != 0u);
     const uint smpIdx = ((flags & GW_FLAG_CLAMP_U) != 0u ? 1u : 0u)
                       | ((flags & GW_FLAG_CLAMP_V) != 0u ? 2u : 0u);
-    const float mipBias = f.texParams.x;
 
-    // Match GpuWorld.frag fade-alpha and outer-ring horizon dither.
     const vec2 vpos = gl_FragCoord.xy - vec2(0.5);
-    const float fadeA = abs(inst.bmax.w);
-    if (fadeA < 0.999) {
-        const float ign = ignNoise(vpos, f.outerObjClip.z);
-        const float n = (inst.bmax.w < 0.0) ? (1.0 - ign) : ign;
-        if (fadeA <= 0.001 || n >= fadeA) discard;
-    }
-    if (f.camWorldPos.w > 0.5) {
-        const float rDist = length(v_worldPos.xy);
-        if (isTerrainSplat || isOuterWater) {
-            if (f.outerTerClip.x > 0.0) {
-                const float dOuter = (f.outerTerClip.x - rDist) * f.outerTerClip.y;
-                if (dOuter <= 0.0) discard;
-                if (dOuter < 1.0 && ignNoise(vpos, f.outerTerClip.z) >= dOuter) discard;
-            }
-        } else if (isOuterGrass) {
-            if (f.outerGrassFade.w <= 0.0) discard;
-            if (f.outerGrassFade.y > f.outerGrassFade.x) {
-                const float gIn  = clamp((rDist - f.outerGrassFade.x) / max(f.outerGrassFade.y - f.outerGrassFade.x, 1.0), 0.0, 1.0);
-                const float gOut = (f.outerGrassFade.w > f.outerGrassFade.z)
-                    ? clamp((f.outerGrassFade.w - rDist) / max(f.outerGrassFade.w - f.outerGrassFade.z, 1.0), 0.0, 1.0)
-                    : 1.0;
-                const float gCov = min(gIn, gOut);
-                if (gCov <= 0.001) discard;
-                if (gCov < 0.999 && ignNoise(vpos, f.outerObjClip.z) >= gCov) discard;
-            }
-        } else if (isOuterBush) {
-            if (f.outerGrassFade.w <= 0.0) discard;
-            if (f.outerGrassFade.w > f.outerGrassFade.z) {
-                const float bOut = clamp((f.outerGrassFade.w - rDist) / max(f.outerGrassFade.w - f.outerGrassFade.z, 1.0), 0.0, 1.0);
-                if (bOut <= 0.001) discard;
-                if (bOut < 0.999 && ignNoise(vpos, f.outerObjClip.z) >= bOut) discard;
-            }
-        } else if (f.outerObjClip.x > 0.0) {
-            const float dOuter = (f.outerObjClip.x - rDist) * f.outerObjClip.y;
-            if (dOuter <= 0.0) discard;
-            if (dOuter < 1.0 && ignNoise(vpos, f.outerObjClip.z) >= dOuter) discard;
-        }
+    const bool ditherDrop = evalOuterOrFadeDiscard(f, inst, v_worldPos, vpos, isTerrainSplat, isOuterWater, isOuterGrass, isOuterBush);
+    if (isTerrainSplat || isOuterWater) {
+        if (ditherDrop) discard;
     }
 
     if (isOuterWater) {
@@ -115,7 +66,8 @@ void main() {
         o_coat  = vec4(0.0);
         o_flake = vec4(0.0);
 #endif
-        o_payload = EncodeMaterialPayload(0.0, 0.04, 1.0, 0.02);
+        const float waterRough = mix(0.055, 0.14, smoothstep(6000.0, 36000.0, length(v_worldPos)));
+        o_payload = EncodeMaterialPayload(0.0, waterRough, 1.0, 0.02);
         return;
     }
 
@@ -123,15 +75,44 @@ void main() {
         vec4 w = max(v_splat, vec4(0.0));
         const float wSum = w.x + w.y + w.z + w.w;
         w = (wSum > 1.0e-5) ? (w / wSum) : vec4(1.0, 0.0, 0.0, 0.0);
+        const uvec4 dSlots = inst.tex;
         const uvec4 nSlots = floatBitsToUint(inst.matParams);
         const float terBias = mipBias - 1.0;
+        const float terScale = exp2(terBias);
+        const vec2 tgx = duv1 * terScale;
+        const vec2 tgy = duv2 * terScale;
+        const float varDist = length(v_worldPos);
+        const float varBlend = (f.terrainVarExtra.x > 0.5 && f.terrainVarData.x > 0.0)
+            ? clamp((varDist - f.terrainVarData.z) / max(f.terrainVarData.w, 1.0), 0.0, 1.0)
+            : 0.0;
+        TerVarOffsets so;
+        if (varBlend > 0.01) so = computeTerVarOffsets(v_uv, f.terrainVarData.x);
+
         float glossSum = 0.0;
         float nW = 0.0;
         for (int li = 0; li < 4; li++) {
             const float wi = w[li];
             const uint ns = nSlots[li];
             if (wi <= 0.004 || ns == 0u) continue;
-            glossSum += sampleBindless(ns, 0u, v_uv, terBias).a * wi;
+            float g;
+            if (varBlend > 0.01) {
+                const uint ds = dSlots[li];
+                float sw = 1.0;
+                if (ds != 0u) {
+                    const vec4 s1 = sampleBindlessGrad(ds, 0u, v_uv + so.off1, tgx, tgy);
+                    const vec4 s2 = sampleBindlessGrad(ds, 0u, v_uv + so.off2, tgx, tgy);
+                    sw = terVarWeight(s1, s2, so.tap1W, f.terrainVarData.y);
+                } else {
+                    sw = so.tap1W;
+                }
+                const float n1a = sampleBindlessGrad(ns, 0u, v_uv + so.off1, tgx, tgy).a;
+                const float n2a = sampleBindlessGrad(ns, 0u, v_uv + so.off2, tgx, tgy).a;
+                const float nStoch = mix(n2a, n1a, sw);
+                g = (varBlend < 0.99) ? mix(sampleBindlessGrad(ns, 0u, v_uv, tgx, tgy).a, nStoch, varBlend) : nStoch;
+            } else {
+                g = sampleBindlessGrad(ns, 0u, v_uv, tgx, tgy).a;
+            }
+            glossSum += g * wi;
             nW += wi;
         }
         const float gloss = nW > 1.0e-5 ? (glossSum / nW) : 0.0;
@@ -144,16 +125,42 @@ void main() {
         return;
     }
 
-    const bool alphaTest = (flags & GW_FLAG_ALPHA_TEST) != 0u;
-    const vec4 diffSample = (inst.tex.x != 0u) ? sampleBindless(inst.tex.x, smpIdx, v_uv, mipBias) : vec4(1.0);
-    if (alphaTest && inst.tex.x != 0u) {
-        const bool hasVAlpha = inst.bmin.w < -1.0;
-        const float alphaRefVal = hasVAlpha ? (-inst.bmin.w - 2.0) : inst.bmin.w;
-        float cutAlpha = hasVAlpha ? (diffSample.a * v_color.a) : diffSample.a;
-        if (cutAlpha < alphaRefVal) discard;
+    const vec3 faceN = cross(dp1, dp2);
+    const float lenN2 = dot(v_smoothNormal, v_smoothNormal);
+    vec3 smoothN;
+    if (lenN2 >= 1.0e-6) {
+        const vec3 rawN = v_smoothNormal * inversesqrt(lenN2);
+        smoothN = rawN * triangleFlip(rawN, v_worldPos, faceN);
+    } else {
+        smoothN = safeNormalize(faceN * (dot(faceN, v_worldPos) > 0.0 ? -1.0 : 1.0), vec3(0.0, 0.0, 1.0));
     }
 
-    const vec4 normSample = (inst.tex.y != 0u) ? sampleBindless(inst.tex.y, smpIdx, v_uv, mipBias) : vec4(0.5, 0.5, 1.0, 0.0);
+    const bool isParallax = ((flags & (GW_FLAG_SKINNED | GW_FLAG_PLANT_WIND)) == 0u) &&
+                            ((flags & GW_FLAG_PARALLAX) != 0u) && (inst.tex.w != 0u) && (f.parallaxData.x > 0.0);
+    float parallaxH = -1.0;
+    const vec2 objUV = isParallax
+        ? computeParallaxUV(v_worldPos, smoothN, dp1, dp2, duv1, duv2, v_uv, objGx, objGy, inst.tex.w, smpIdx, parallaxH)
+        : v_uv;
+
+    const bool alphaTest = (flags & GW_FLAG_ALPHA_TEST) != 0u;
+    const vec4 diffSample = (inst.tex.x != 0u) ? sampleBindlessGrad(inst.tex.x, smpIdx, objUV, objGx, objGy) : vec4(1.0);
+    vec4 normSample = vec4(0.5, 0.5, 1.0, 0.0);
+    float baseAAKernel = 0.0;
+    if (inst.tex.y != 0u) {
+        normSample = sampleBindlessGrad(inst.tex.y, smpIdx, objUV, objGx, objGy);
+        baseAAKernel = specularAAKernel(normSample.xyz * 2.0 - 1.0);
+    }
+
+    bool cutDrop = false;
+    if (alphaTest && inst.tex.x != 0u) {
+        float alphaRefVal = 0.0;
+        const vec2 texSz = vec2(textureSize(sampler2D(u_textures[nonuniformEXT(inst.tex.x)], u_samplers[0]), 0));
+        const float cutAlpha = evalAlphaCutoutPreHash(f, inst, diffSample.a, v_color.a, mipBias, texSz, duv1, duv2, alphaRefVal);
+        const float alphaFw = fwidth(cutAlpha);
+        cutDrop = evalAlphaCutoutDiscard(f, cutAlpha, alphaRefVal, alphaFw, vpos);
+    }
+    if (ditherDrop || cutDrop) discard;
+
     const float gloss = normSample.a;
 
     const uint matIdx = (inst.matParams2.y > 0.5) ? uint(inst.matParams2.y + 0.5) : 0u;
@@ -172,7 +179,7 @@ void main() {
     vec4 rmaos = vec4(1.0, 0.0, 1.0, 1.0);
     float rmaosAmb = 1.0;
     if (hasRmaos) {
-        rmaos = sampleBindless(rmaosSlot, smpIdx, v_uv, mipBias);
+        rmaos = sampleBindlessGrad(rmaosSlot, smpIdx, objUV, objGx, objGy);
         if ((matFlags & GW_MAT_HAS_RULE) != 0u && mat.pbr0.z <= 0.0) {
             if (rmaos.g > 0.10 && rmaos.g < 0.62 && mat.pbr0.x > 0.0)
                 rmaos.r = max(rmaos.r, mat.pbr0.x * 0.85);
@@ -184,9 +191,9 @@ void main() {
     const vec3 emitCol = vec3(inst.matParams.z, inst.matParams.w, inst.matParams2.x);
     float glowDecouple = 0.0;
     if (hasGlow && inst.tex.z != 0u) {
-        const vec3 glowRaw = sampleBindless(inst.tex.z, smpIdx, v_uv, mipBias).rgb * emitCol;
-        const float glowScale = max(f.pbrEnv.x - 1.0e-4, 0.0);
-        glowDecouple = (glowScale > 0.0) ? clamp(max(glowRaw.r, max(glowRaw.g, glowRaw.b)), 0.0, 1.0) : 0.0;
+        const vec3 glowRaw = sampleBindlessGrad(inst.tex.z, smpIdx, objUV, objGx, objGy).rgb * emitCol;
+        const bool decoupleOn = (f.pbrEnv.x > 0.0);
+        glowDecouple = decoupleOn ? clamp(max(glowRaw.r, max(glowRaw.g, glowRaw.b)), 0.0, 1.0) : 0.0;
     }
 
     float rough = clamp(max(0.043, 1.0 - gloss) * f.misc2.y, 0.02, 1.0);
@@ -219,6 +226,7 @@ void main() {
             }
         }
     }
+    rough = applySpecularAA(baseAAKernel, rough);
 
     const float deferredSheen = f.misc.w;
     if (!hasSpec && deferredSheen > 0.0) {
@@ -233,48 +241,51 @@ void main() {
         if (bridgeTMap > 0.0) {
             rough = clamp(mix(rough, bridgeRough, bridgeTMap), 0.02, 1.0);
         }
-        const bool metalFromMap = (matFlags & GW_MAT_RMAOS_METAL_MAP) != 0u;
-        if (metalFromMap) {
-            metal = clamp(rmaos.g, 0.0, 1.0);
-        } else if (matUseEnvMap) {
-            const float envMaskVal = (envMaskSlot != 0u)
-                ? sampleBindless(envMaskSlot, smpIdx, v_uv, mipBias).r
-                : mix(gloss, 1.0, mat.pbr1.x);
-            metal = clamp(mat.pbr0.w * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
-        } else if (metalMode == 3) {
-            metal = clamp(mat.pbr0.z, 0.0, 1.0);
-        } else if (metalMode == 2 && envMaskSlot != 0u) {
-            metal = clamp(sampleBindless(envMaskSlot, smpIdx, v_uv, mipBias).r * mat.pbr0.z, 0.0, 1.0);
-        } else if (metalMode == 1 || metalMode == 2 || metalMode == 4) {
-            const float peak = max(max(albedoStored.r, albedoStored.g), albedoStored.b);
-            const float chroma = (peak - min(min(albedoStored.r, albedoStored.g), albedoStored.b)) / max(peak, 0.001);
-            const float greyness = 1.0 - smoothstep(f.pbrMetal.z, max(f.pbrMetal.w, f.pbrMetal.z + 0.001), chroma);
-            const float maskMix = mix(f.pbrMetal.y, 1.0, smoothstep(0.05, 0.45, gloss));
-            const float strength = (metalMode == 4) ? f.pbrEnv.w : mat.pbr0.z;
-            metal = clamp(greyness * maskMix * strength, 0.0, 1.0);
+        rough = applySpecularAA(baseAAKernel, rough);
+        if (f.pbrEnv.w > 0.0) {
+            const bool metalFromMap = (matFlags & GW_MAT_RMAOS_METAL_MAP) != 0u;
+            if (metalFromMap) {
+                metal = clamp(rmaos.g, 0.0, 1.0);
+            } else if (matUseEnvMap) {
+                const float envMaskVal = (envMaskSlot != 0u)
+                    ? sampleBindlessGrad(envMaskSlot, smpIdx, objUV, objGx, objGy).r
+                    : mix(gloss, 1.0, mat.pbr1.x);
+                metal = clamp(mat.pbr0.w * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
+            } else if (metalMode == 3) {
+                metal = clamp(mat.pbr0.z, 0.0, 1.0);
+            } else if (metalMode == 2 && envMaskSlot != 0u) {
+                metal = clamp(sampleBindlessGrad(envMaskSlot, smpIdx, objUV, objGx, objGy).r * mat.pbr0.z, 0.0, 1.0);
+            } else if (metalMode == 1 || metalMode == 2 || metalMode == 4) {
+                const float peak = max(max(albedoStored.r, albedoStored.g), albedoStored.b);
+                const float chroma = (peak - min(min(albedoStored.r, albedoStored.g), albedoStored.b)) / max(peak, 0.001);
+                const float greyness = 1.0 - smoothstep(f.pbrMetal.z, max(f.pbrMetal.w, f.pbrMetal.z + 0.001), chroma);
+                const float maskMix = mix(f.pbrMetal.y, 1.0, smoothstep(0.05, 0.45, gloss));
+                const float strength = (metalMode == 4) ? f.pbrEnv.w : mat.pbr0.z;
+                metal = clamp(greyness * maskMix * strength, 0.0, 1.0);
+            }
         }
     } else if (matUseEnvMap) {
         const float envMaskVal = (envMaskSlot != 0u)
-            ? sampleBindless(envMaskSlot, smpIdx, v_uv, mipBias).r
+            ? sampleBindlessGrad(envMaskSlot, smpIdx, objUV, objGx, objGy).r
             : mix(gloss, 1.0, mat.pbr1.x);
         metal = clamp(mat.pbr0.w * envMaskVal, 0.0, 1.0) * f.pbrEnv.w;
         if (metal > 0.001) {
+            const float mMask = smoothstep(0.05, 0.45, gloss);
             float metalRough = clamp((mat.pbr0.x >= 0.0)
-                ? mix(mat.pbr0.y, mat.pbr0.x, envMaskVal)
-                : mix(f.pbrEnv.y, f.pbrEnv.z, envMaskVal), 0.02, 1.0);
+                ? mix(mat.pbr0.y, mat.pbr0.x, mMask)
+                : mix(f.pbrEnv.y, f.pbrEnv.z, mMask), 0.02, 1.0);
             if (bridgeT > 0.0) {
-                metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * envMaskVal);
+                metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * mMask);
             }
+            metalRough = applySpecularAA(baseAAKernel, metalRough);
             rough = mix(rough, metalRough, metal);
         }
     } else {
-        float metalMaskW = gloss;
         if (metalMode == 3) {
             metal = clamp(mat.pbr0.z, 0.0, 1.0);
         } else if (metalMode == 2 && envMaskSlot != 0u) {
-            const float maskR = sampleBindless(envMaskSlot, smpIdx, v_uv, mipBias).r;
+            const float maskR = sampleBindlessGrad(envMaskSlot, smpIdx, objUV, objGx, objGy).r;
             metal = clamp(maskR * mat.pbr0.z, 0.0, 1.0);
-            metalMaskW = maskR;
         } else if (metalMode == 1 || metalMode == 2 || metalMode == 4) {
             const float peak = max(max(albedoStored.r, albedoStored.g), albedoStored.b);
             const float chroma = (peak - min(min(albedoStored.r, albedoStored.g), albedoStored.b)) / max(peak, 0.001);
@@ -284,12 +295,14 @@ void main() {
             metal = clamp(greyness * maskMix * strength, 0.0, 1.0);
         }
         if (metal > 0.001) {
+            const float mMask = smoothstep(0.05, 0.45, gloss);
             float metalRough = clamp((mat.pbr0.x >= 0.0)
-                ? mix(mat.pbr0.y, mat.pbr0.x, metalMaskW)
-                : mix(f.pbrEnv.y, f.pbrEnv.z, metalMaskW), 0.02, 1.0);
+                ? mix(mat.pbr0.y, mat.pbr0.x, mMask)
+                : mix(f.pbrEnv.y, f.pbrEnv.z, mMask), 0.02, 1.0);
             if (bridgeT > 0.0) {
-                metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * metalMaskW);
+                metalRough = mix(metalRough, min(metalRough, bridgeRough), bridgeT * mMask);
             }
+            metalRough = applySpecularAA(baseAAKernel, metalRough);
             rough = mix(rough, metalRough, metal);
         }
     }
@@ -302,64 +315,13 @@ void main() {
     const float plainF0 = hasRmaos ? (0.04 * rmaos.a) : 0.04;
     const float cappedBridgeF0 = min(bridgeF0, f.vanillaBridge.z);
     const float f0 = (hasRmaos || bridgeT > 0.001)
-        ? clamp(max(mix(plainF0, cappedBridgeF0, bridgeT), 0.02) * (1.0 - glowDecouple), 0.0, kMatPayloadMaxF0)
+        ? clamp(mix(plainF0, cappedBridgeF0, bridgeT) * (1.0 - glowDecouple), 0.0, kMatPayloadMaxF0)
         : clamp(0.04 * (1.0 - glowDecouple), 0.0, kMatPayloadMaxF0);
 
 #ifdef GW_PAYLOAD_COAT
     const uint coatSlot = mat.meta.z;
     if (coatSlot != 0u) {
-        const vec4 c = sampleBindless(coatSlot, 0u, v_uv, mipBias);
-        const vec2 duvdx = dFdx(v_uv);
-        const vec2 duvdy = dFdy(v_uv);
-        const float uvPix = max(length(duvdx), length(duvdy));
-        const float p1Scale = 520.0;
-        const float p2Scale = 1150.0;
-        const float pTiltMax = 0.90;
-        const vec2 p1 = v_uv * p1Scale;
-        const vec2 ip1 = floor(p1);
-        const vec2 fp1 = fract(p1);
-        float bestD = 8.0;
-        vec2 bestId = ip1;
-        vec2 bestRnd = vec2(0.5);
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                const vec2 nb = vec2(float(dx), float(dy));
-                const vec2 id = ip1 + nb;
-                const vec2 rnd = coatHash22(id);
-                const vec2 diff = nb + (0.14 + 0.72 * rnd) - fp1;
-                const float d2 = dot(diff, diff);
-                if (d2 < bestD) { bestD = d2; bestId = id; bestRnd = rnd; }
-            }
-        }
-        const vec2 h1 = coatHash22(bestId + vec2(17.3, 53.7));
-        const float ang1 = h1.x * 6.2831853;
-        const float rad1 = pow(max(h1.y, 1.0e-4), 0.65);
-        const float shape1 = smoothstep(0.32, 0.15, bestD);
-        const float active1 = step(0.28, bestRnd.y);
-        const float aa1 = 1.0 - smoothstep(0.85, 2.20, uvPix * p1Scale);
-        const vec2 tilt1 = vec2(cos(ang1), sin(ang1)) * rad1;
-        const vec2 id2 = floor(v_uv * p2Scale);
-        const vec2 h2 = coatHash22(id2 + vec2(91.1, 29.4));
-        const float ang2 = h2.x * 6.2831853;
-        const float rad2 = sqrt(h2.y);
-        const float active2 = step(0.42, h2.y);
-        const float aa2 = 1.0 - smoothstep(0.75, 2.00, uvPix * p2Scale);
-        const vec2 tilt2 = vec2(cos(ang2), sin(ang2)) * (rad2 * 0.85);
-        const bool use1 = (shape1 * active1 * aa1) > 0.25;
-        const vec2 tiltUV = use1 ? tilt1 : tilt2;
-        const float tiltLen = length(tiltUV);
-        const float flakeCov = use1 ? (shape1 * aa1) : (active2 * aa2 * 0.72);
-        const float det = duvdx.x * duvdy.y - duvdy.x * duvdx.y;
-        const float invDet = abs(det) > 1.0e-12 ? (1.0 / det) : 0.0;
-        const vec2 w = vec2(duvdy.y * tiltUV.x - duvdy.x * tiltUV.y,
-                           -duvdx.y * tiltUV.x + duvdx.x * tiltUV.y) * invDet;
-        const float wLen = length(w);
-        const vec2 wDir = wLen > 1.0e-6 ? (w / wLen) : vec2(0.0);
-        const float tiltMag = clamp(tiltLen, 0.0, 1.0) * pTiltMax * ((c.g > 0.002 && flakeCov > 0.02) ? 1.0 : 0.0);
-        const float seed = use1 ? bestRnd.x : h2.x;
-        const float coatDist = min(length(v_worldPos), 65000.0);
-        o_coat  = vec4(clamp(c.r, 0.0, 1.0), clamp(c.g * flakeCov, 0.0, 1.0), clamp(c.b, 0.0, 1.0), clamp(c.a, 0.0, 1.0));
-        o_flake = vec4(wDir * tiltMag, coatDist, seed);
+        evalCoatFlakes(coatSlot, objUV, duv1, duv2, objGx, objGy, v_worldPos, o_coat, o_flake);
     } else {
         o_coat  = vec4(0.0);
         o_flake = vec4(0.0);

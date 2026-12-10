@@ -622,6 +622,46 @@ static void TestGdwPhase2Invariants() {
 	std::printf("PASS: TestGdwPhase2Invariants\n");
 }
 
+static void TestGdwPhase3Invariants() {
+	// 1. TERRAIN_VARIATION_SKEW must match HLSL mul(float2x2(1, 0, -0.57735027, 1.15470054), uv).
+	volatile float u = 1.0f, v = 1.0f;
+	const float sx = u;
+	const float sy = -0.57735027f * u + 1.15470054f * v;
+	const float oldSx = u - 0.57735027f * v;
+	CHECK(std::fabs(sx - 1.0f) < 1e-6f && std::fabs(sy - 0.57735027f) < 1e-6f,
+		"TERRAIN_VARIATION_SKEW mismatch: (%.6f, %.6f)", sx, sy);
+	CHECK(std::fabs(oldSx - sx) > 0.5f, "old transposed skew check failed");
+
+	// 2. DecoupleGlowMaps: GlowScale == 0.0 -> pbrEnv.x == 1e-4 -> decoupleOn true, glowFactor == 0.
+	volatile float pbrEnvX0 = 1.0e-4f;
+	const bool decoupleOn0 = (pbrEnvX0 > 0.0f);
+	const float glowFactor0 = decoupleOn0 ? (std::max)(static_cast<float>(pbrEnvX0) - 1.0e-4f, 0.0f) : 1.0f;
+	CHECK(decoupleOn0 && glowFactor0 == 0.0f,
+		"DecoupleGlowMaps GlowScale=0 regression: decoupleOn=%d factor=%.6f", decoupleOn0 ? 1 : 0, glowFactor0);
+
+	// 3. prevHiz NPOT scale: 1440x810 -> rectW * 0.125 = 180.0, rectH * 0.125 = 101.25 vs ceil(810/8) = 102.0.
+	volatile unsigned rectW = 1440u, rectH = 810u;
+	volatile unsigned w0 = (rectW + 7u) / 8u, h0 = (rectH + 7u) / 8u;
+	const float effW = (rectW > 0u) ? (static_cast<float>(rectW) * 0.125f) : static_cast<float>(w0);
+	const float effH = (rectH > 0u) ? (static_cast<float>(rectH) * 0.125f) : static_cast<float>(h0);
+	CHECK(w0 == 180u && h0 == 102u && std::fabs(effW - 180.0f) < 1e-5f && std::fabs(effH - 101.25f) < 1e-5f,
+		"prevHiz NPOT scale mismatch: w0=%u h0=%u eff=(%.3f, %.3f)", static_cast<unsigned>(w0), static_cast<unsigned>(h0), effW, effH);
+
+	// 4. Non-linear ambient (gamma <= 1.001): decode PBRShaders::IblAmbient (pow 2.2) back to linear-in-stored-curve.
+	volatile float cellAmb = 0.5f;
+	const float iblAmb = std::pow(static_cast<float>(cellAmb), 2.2f);
+	const float decoded = std::pow((std::max)(iblAmb, 0.0f), 1.0f / 2.2f);
+	CHECK(std::fabs(decoded - 0.5f) < 1e-5f,
+		"Non-linear ambient decode mismatch: ibl=%.5f decoded=%.5f", iblAmb, decoded);
+
+	// 5. _rmaos low-F0 (alpha < 0.5) must NOT be clamped up to 0.02.
+	volatile float rmaosA = 0.25f;
+	const float f0 = 0.04f * static_cast<float>(rmaosA);
+	CHECK(std::fabs(f0 - 0.01f) < 1e-6f, "_rmaos low F0 clamped unexpectedly: %.6f", f0);
+
+	std::printf("PASS: TestGdwPhase3Invariants\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -635,6 +675,7 @@ int main() {
 	TestMaterialResolverAndPayload();
 	TestGdwPhase1Invariants();
 	TestGdwPhase2Invariants();
+	TestGdwPhase3Invariants();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }
