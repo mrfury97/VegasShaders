@@ -76,6 +76,16 @@ Only d3d9.dll is built and shipped; NVR's own DLL, menu, settings and presets st
                             (docs/next/RT-REAL-TEXTURES.md). No new interface: an older fork refuses the new formats and NVR
                             falls back to RGBA8. Only the d3d9_nvr_ext* files change. Built on r13 (0001-0029 + 0033 + 0034 +
                             the HDR stack) in WSL ~/fork-rtgap-tex; RT-test forks: + 0035.
+                 0038-0041  "1.9-gpuworld" & "1.10-assetbank": bindless indirect-count draws (`DrawBindlessIndirectCount`),
+                            `NVR_EXT_BLEND_MIN` & narrowed barriers, external Win32 shared image/buffer import + texture
+                            override, `dxvk_memory` allocation pool lock during external import.
+                 0042       "1.10-assetbank2": `ID3D9NvrExtAsset2` shared memory slabs, bulk buffer upload, live VRAM budget,
+                            active CS slot compaction (`m_csActiveSlots`), and HDR `maxFallNits`.
+                 0043       (2026-12-10, GpuDrivenWorld Phase 4) "1.10-gpuworld": restores missing Vulkan WAR stages
+                            (`DRAW_INDIRECT | INDEX_INPUT | VERTEX_SHADER | FRAGMENT_SHADER`) and `SHADER_STORAGE_WRITE_BIT`
+                            in `DrawBindlessIndirectCount` post-barrier, advances bindless slot retirement `m_presentEpoch`
+                            once per `Present` (>= 6 frames instead of per draw call), and tracks `m_csActiveSlots` once per
+                            Vulkan command list (`DxvkContext::nvrCmdListSeq()`) + newly registered pending slots.
                GetInfo reports 1.6. The "1.5-<feature>" parts are separate interfaces found with QueryInterface (or, for sm6,
                by MaxSlots), not by the minor version: NVR checks each one itself and keeps its D3D9 path without it.
 - `debug/`     dxvk.conf templates for debugging (`dxvk.conf.pipelinelog`: the 0017 measurement): `dxvk.conf.markers` (RenderDoc captures with NVR's named groups),

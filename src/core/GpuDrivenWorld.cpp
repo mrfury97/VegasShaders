@@ -467,7 +467,18 @@ namespace {
 	std::vector<MaterialResolver::GpuMaterialDesc>     sOuterMatDescs;
 	std::unordered_map<UInt64, std::vector<UInt32>>    sOuterMatMap;
 	std::vector<MaterialResolver::GpuMaterialDesc>     sInnerMatDescs;
-	std::unordered_map<UInt64, std::vector<UInt32>>    sInnerMatMap;
+	struct InnerMatSlot { UInt64 hash; UInt32 relIdx; UInt32 gen; };
+	constexpr UInt32 kInnerMatTableSize = 16384u; // >= 2x (kMaxTotalMaterials - kMaxOuterMaterials)
+	std::vector<InnerMatSlot> sInnerMatTable;
+	UInt32 sInnerMatGen = 1u;
+
+	void ResetInnerMatTable() {
+		if (sInnerMatTable.empty()) return;
+		if (++sInnerMatGen == 0u) {
+			sInnerMatGen = 1u;
+			std::memset(sInnerMatTable.data(), 0, sInnerMatTable.size() * sizeof(InnerMatSlot));
+		}
+	}
 
 	void InitMatDefault(std::vector<MaterialResolver::GpuMaterialDesc>& descs, std::unordered_map<UInt64, std::vector<UInt32>>& map) {
 		descs.clear();
@@ -499,20 +510,32 @@ namespace {
 
 	UInt32 AllocInnerMaterial(const MaterialResolver::GpuMaterialDesc& desc) {
 		if (desc.coatSlot != 0u) sHasCoatedInsts = true;
-		const UInt64 h = MaterialResolver::HashGpuDesc(desc);
-		auto it = sInnerMatMap.find(h);
-		if (it != sInnerMatMap.end()) {
-			for (UInt32 relIdx : it->second) {
-				if (relIdx < sInnerMatDescs.size() && std::memcmp(&sInnerMatDescs[relIdx], &desc, sizeof(desc)) == 0)
-					return kMaxOuterMaterials + relIdx;
-			}
-		}
 		const UInt32 cap = kMaxTotalMaterials - kMaxOuterMaterials;
-		if (sInnerMatDescs.size() >= cap) return 0u;
-		const UInt32 relIdx = (UInt32)sInnerMatDescs.size();
-		sInnerMatDescs.push_back(desc);
-		sInnerMatMap[h].push_back(relIdx);
-		return kMaxOuterMaterials + relIdx;
+		if (sInnerMatTable.empty()) {
+			sInnerMatTable.assign(kInnerMatTableSize, InnerMatSlot {});
+			sInnerMatGen = 1u;
+		}
+		const UInt64 h = MaterialResolver::HashGpuDesc(desc);
+		const UInt32 mask = kInnerMatTableSize - 1u;
+		UInt32 slot = (UInt32)(h ^ (h >> 32)) & mask;
+		for (UInt32 step = 0u; step < kInnerMatTableSize; step++) {
+			InnerMatSlot& s = sInnerMatTable[slot];
+			if (s.gen != sInnerMatGen) {
+				if (sInnerMatDescs.size() >= cap) return 0u;
+				const UInt32 relIdx = (UInt32)sInnerMatDescs.size();
+				sInnerMatDescs.push_back(desc);
+				s.hash   = h;
+				s.relIdx = relIdx;
+				s.gen    = sInnerMatGen;
+				return kMaxOuterMaterials + relIdx;
+			}
+			if (s.hash == h && s.relIdx < sInnerMatDescs.size() &&
+				std::memcmp(&sInnerMatDescs[s.relIdx], &desc, sizeof(desc)) == 0) {
+				return kMaxOuterMaterials + s.relIdx;
+			}
+			slot = (slot + 1u) & mask;
+		}
+		return 0u;
 	}
 
 	UINT                         sMidHizElems  = 0;
@@ -662,6 +685,69 @@ namespace {
 		}
 	};
 
+	template<typename PtrT, typename ValT, UInt32 kCap>
+	struct FlatGenPtrMap {
+		static_assert((kCap & (kCap - 1u)) == 0u, "kCap must be power of 2");
+		static constexpr UInt32 kMask = kCap - 1u;
+		static constexpr UInt32 kMaxEntries = (kCap * 3u) / 4u;
+		struct Slot { const PtrT* key; ValT val; UInt32 gen; };
+		std::vector<Slot> slots;
+		UInt32 gen   = 0u;
+		UInt32 count = 0u;
+
+		void Clear() {
+			count = 0u;
+			if (slots.empty()) return;
+			if (++gen == 0u) {
+				gen = 1u;
+				std::memset(slots.data(), 0, slots.size() * sizeof(Slot));
+			}
+		}
+
+		void Release() {
+			slots.clear();
+			gen   = 0u;
+			count = 0u;
+		}
+
+		const ValT* Find(const PtrT* key) const {
+			if (!key || slots.empty() || gen == 0u) return nullptr;
+			UInt32 idx = HashPtr32(key) & kMask;
+			for (UInt32 step = 0u; step < kCap; step++) {
+				const Slot& s = slots[idx];
+				if (s.gen != gen) return nullptr;
+				if (s.key == key) return &s.val;
+				idx = (idx + 1u) & kMask;
+			}
+			return nullptr;
+		}
+
+		void InsertOrAssign(const PtrT* key, const ValT& val) {
+			if (!key) return;
+			if (slots.empty()) {
+				slots.assign(kCap, Slot {});
+				gen = 1u;
+			}
+			UInt32 idx = HashPtr32(key) & kMask;
+			for (UInt32 step = 0u; step < kCap; step++) {
+				Slot& s = slots[idx];
+				if (s.gen != gen) {
+					if (count >= kMaxEntries) return;
+					s.key = key;
+					s.val = val;
+					s.gen = gen;
+					count++;
+					return;
+				}
+				if (s.key == key) {
+					s.val = val;
+					return;
+				}
+				idx = (idx + 1u) & kMask;
+			}
+		}
+	};
+
 	// Per-frame planned work
 	std::vector<GpuWorldInstance> sInstances;
 	std::vector<float>           sBones;
@@ -724,7 +810,6 @@ namespace {
 	std::vector<float>           sShadowBoneScratch;
 	std::vector<DrawIndexedIndirectCmd> sShadowIndBuckets[4];
 	std::vector<DrawIndexedIndirectCmd> sShadowIndPackScratch;
-	std::vector<NiGeometry*>     sShadowPopScratch;
 	std::vector<NiGeometry*>     sShadowKeepScratch;
 	std::vector<NiGeometry*>     sShadowOrigScratch[3];
 	struct CachedShadowSkin {
@@ -732,8 +817,9 @@ namespace {
 		const CachedMesh* meshes[16] = {};
 		UInt32            partBoneBase[16] = {};
 	};
-	std::unordered_map<const NiSkinInstance*, CachedShadowSkin> sFrameShadowSkinCache;
-	std::unordered_map<const NiGeometryBufferData*, const CachedMesh*> sFrameShadowRigidCache;
+	FlatGenPtrMap<NiSkinInstance, CachedShadowSkin, 512u>          sFrameShadowSkinCache;
+	FlatGenPtrMap<NiGeometryBufferData, const CachedMesh*, 4096u>  sFrameShadowRigidCache;
+	FlatGenPtrMap<NiSourceTexture, UInt8, 1024u>                   sFramePlantClassCache;
 	std::vector<std::pair<const NiSkinInstance*, CachedShadowSkin>> sPendingShadowSkins;
 	UInt32                       sShadowClaimed      = 0;
 	UInt32                       sShadowSkinned      = 0;
@@ -938,8 +1024,8 @@ namespace {
 		Stats.cachedMeshes = (unsigned)sMeshCache.size();
 		if (evicted > 0u) {
 			sMeshPoolEpoch++;
-			sFrameShadowSkinCache.clear();
-			sFrameShadowRigidCache.clear();
+			sFrameShadowSkinCache.Clear();
+			sFrameShadowRigidCache.Clear();
 			static uint32_t sEvictLogs = 0;
 			if (sEvictLogs < 16u) {
 				sEvictLogs++;
@@ -954,8 +1040,9 @@ namespace {
 		Logger::Log("UNOFFICIAL GpuDrivenWorld: ResetPools (verts=%u/%u idx=%u/%u tex=%u meshes=%u tufts=%u)",
 			sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices, sTextureSlots, (unsigned)sMeshCache.size(), sGrassTuftCursor);
 		sMeshCache.clear();
-		sFrameShadowSkinCache.clear();
-		sFrameShadowRigidCache.clear();
+		sFrameShadowSkinCache.Clear();
+		sFrameShadowRigidCache.Clear();
+		sFramePlantClassCache.Clear();
 		sPendingShadowSkins.clear();
 		sGrassPatchCache.clear();
 		sGrassNormalTexSlots.clear();
@@ -1109,7 +1196,7 @@ namespace {
 		InitMatDefault(sOuterMatDescs, sOuterMatMap);
 		sOuterMatDirty = true;
 		sInnerMatDescs.clear();
-		sInnerMatMap.clear();
+		ResetInnerMatTable();
 		sHasCoatedInsts = false;
 
 		if (ok && sReadback) {
@@ -3235,7 +3322,7 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	sInstances.clear();
 	if (sInstances.capacity() < 2048u) sInstances.reserve(2048u);
 	sInnerMatDescs.clear();
-	sInnerMatMap.clear();
+	ResetInnerMatTable();
 	sHasCoatedInsts = false;
 	sBones.clear();
 	sClaimedPasses.Clear();
@@ -4326,8 +4413,9 @@ void BeginShadowFrame() {
 	sCubeFaces          = 0u;
 	sCubeMs             = 0.0f;
 	sFrameTexCache.Clear();
-	sFrameShadowSkinCache.clear();
-	sFrameShadowRigidCache.clear();
+	sFrameShadowSkinCache.Clear();
+	sFrameShadowRigidCache.Clear();
+	sFramePlantClassCache.Clear();
 	sPendingShadowSkins.clear();
 
 	Stats.shadowClaimed  = 0u;
@@ -4433,16 +4521,16 @@ namespace {
 
 		auto processPass = [&](int passSlot, RenderPass* pass, bool forceAlpha, bool expectSkinned) {
 			if (!pass || pass->GeometryList.empty()) return;
-			sShadowPopScratch.clear();
+			auto& origList = sShadowOrigScratch[passSlot];
+			origList.clear();
 			sShadowKeepScratch.clear();
 			while (!pass->GeometryList.empty()) {
 				NiGeometry* g = pass->GeometryList.top();
 				pass->GeometryList.pop();
-				if (g) sShadowPopScratch.push_back(g);
+				if (g) origList.push_back(g);
 			}
-			sShadowOrigScratch[passSlot] = sShadowPopScratch;
 
-			for (NiGeometry* g : sShadowPopScratch) {
+			for (NiGeometry* g : origList) {
 				const UInt32 vt = *(const UInt32*)g;
 				if (vt != kVtblTriShape && vt != kVtblTriStrips) {
 					sShadowKeepScratch.push_back(g);
@@ -4491,7 +4579,14 @@ namespace {
 					}
 				}
 				if (!windKeep && !isSkinned && checkPlant && diffuseTex && diffuseTex->ddsPath1) {
-					if (PlantWind::ClassifyTexture(diffuseTex)) {
+					bool isPlantTex = false;
+					if (const UInt8* cachedPlant = sFramePlantClassCache.Find(diffuseTex)) {
+						isPlantTex = (*cachedPlant != 0u);
+					} else {
+						isPlantTex = PlantWind::ClassifyTexture(diffuseTex);
+						sFramePlantClassCache.InsertOrAssign(diffuseTex, isPlantTex ? 1u : 0u);
+					}
+					if (isPlantTex) {
 						if (PlantWind::ComputeParams(g, diffuseTex, plantC))
 							hasPlantWind = true;
 						else
@@ -4535,13 +4630,12 @@ namespace {
 					}
 					const CachedMesh* mesh = nullptr;
 					{
-						auto rit = sFrameShadowRigidCache.find(gd->m_pkBuffData);
-						if (rit != sFrameShadowRigidCache.end()) {
-							mesh = rit->second;
+						if (const CachedMesh* const* rit = sFrameShadowRigidCache.Find(gd->m_pkBuffData)) {
+							mesh = *rit;
 							mesh->lastUsedFrame = sInnerFrameSeq;
 						} else {
 							mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, sShadowBudgetMeshes, sShadowBudgetBytes);
-							if (mesh) sFrameShadowRigidCache.emplace(gd->m_pkBuffData, mesh);
+							if (mesh) sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
 						}
 					}
 					if (!mesh) {
@@ -4553,7 +4647,9 @@ namespace {
 					UInt32 plantBoneBase = 0u;
 					if (hasPlantWind) {
 						plantBoneBase = boneBase + (UInt32)(sShadowBoneScratch.size() / 12u);
-						sShadowBoneScratch.insert(sShadowBoneScratch.end(), plantC, plantC + 24);
+						const size_t base = sShadowBoneScratch.size();
+						sShadowBoneScratch.resize(base + 24u);
+						std::memcpy(&sShadowBoneScratch[base], plantC, 24u * sizeof(float));
 					}
 
 					const NiTransform& xf = g->m_worldTransform;
@@ -4585,9 +4681,8 @@ namespace {
 					claimedStat++;
 				} else {
 					const int bucket = (wantAlpha ? 2 : 0) + ((twoSided || drawBoth || drawCw) ? 1 : 0);
-					auto cachedIt = sFrameShadowSkinCache.find(skin);
-					if (cachedIt != sFrameShadowSkinCache.end()) {
-						const CachedShadowSkin& cs = cachedIt->second;
+					if (const CachedShadowSkin* cachedSkin = sFrameShadowSkinCache.Find(skin)) {
+						const CachedShadowSkin& cs = *cachedSkin;
 						if (instBase + (UInt32)sShadowInstScratch.size() + cs.partCount > kMaxShadowInstances) {
 							sShadowKeepScratch.push_back(g);
 							fallbackStat++;
@@ -4713,7 +4808,7 @@ namespace {
 				sShadowBoneCursor += (UInt32)(sShadowBoneScratch.size() / 12u);
 				sShadowIndCursor  += totalCmds;
 				for (const auto& kv : sPendingShadowSkins)
-					sFrameShadowSkinCache[kv.first] = kv.second;
+					sFrameShadowSkinCache.InsertOrAssign(kv.first, kv.second);
 
 				ShadowPushData sunPc = {};
 				CubeShadowPushData cubePc = {};
@@ -5044,16 +5139,16 @@ void RenderReflCubePass(
 
 	auto processPass = [&](int passSlot, RenderPass* pass, bool forceAlpha, bool expectSkinned) {
 		if (!pass || pass->GeometryList.empty()) return;
-		sShadowPopScratch.clear();
+		auto& origList = sShadowOrigScratch[passSlot];
+		origList.clear();
 		sShadowKeepScratch.clear();
 		while (!pass->GeometryList.empty()) {
 			NiGeometry* g = pass->GeometryList.top();
 			pass->GeometryList.pop();
-			if (g) sShadowPopScratch.push_back(g);
+			if (g) origList.push_back(g);
 		}
-		sShadowOrigScratch[passSlot] = sShadowPopScratch;
 
-		for (NiGeometry* g : sShadowPopScratch) {
+		for (NiGeometry* g : origList) {
 			const BSShaderProperty* preShade = (const BSShaderProperty*)g->propertyState.m_spShadeProperty;
 			const bool isLandscape = preShade && (preShade->ulFlags[0] & BSShaderProperty::Landscape) != 0u;
 			const NiBound* gb = g->GetWorldBound();
@@ -5142,13 +5237,12 @@ void RenderReflCubePass(
 				const bool hitReflBudget = (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
 				const CachedMesh* mesh = nullptr;
 				{
-					auto rit = sFrameShadowRigidCache.find(gd->m_pkBuffData);
-					if (rit != sFrameShadowRigidCache.end()) {
-						mesh = rit->second;
+					if (const CachedMesh* const* rit = sFrameShadowRigidCache.Find(gd->m_pkBuffData)) {
+						mesh = *rit;
 						mesh->lastUsedFrame = sInnerFrameSeq;
 					} else {
 						mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, reflBudgetMeshes, reflBudgetBytes);
-						if (mesh) sFrameShadowRigidCache.emplace(gd->m_pkBuffData, mesh);
+						if (mesh) sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
 					}
 				}
 				if (!mesh) {
@@ -5183,9 +5277,8 @@ void RenderReflCubePass(
 				claimedCount++;
 			} else {
 				const int bucket = (wantAlpha ? 2 : 0) + ((twoSided || drawBoth || drawCw) ? 1 : 0);
-				auto cachedIt = sFrameShadowSkinCache.find(skin);
-				if (cachedIt != sFrameShadowSkinCache.end()) {
-					const CachedShadowSkin& cs = cachedIt->second;
+				if (const CachedShadowSkin* cachedSkin = sFrameShadowSkinCache.Find(skin)) {
+					const CachedShadowSkin& cs = *cachedSkin;
 					if (instBase + (UInt32)sShadowInstScratch.size() + cs.partCount > kMaxShadowInstances) {
 						pushFallback(fbCap, false);
 						continue;
@@ -5235,9 +5328,10 @@ void RenderReflCubePass(
 					const NiSkinPartition::Partition* part = skinPrep.parts[i];
 					const CachedMesh* pm = skinPrep.meshes[i];
 					const UInt32 partBoneBase = boneBase + (UInt32)(sShadowBoneScratch.size() / 12u);
+					const size_t base = sShadowBoneScratch.size();
+					sShadowBoneScratch.resize(base + (size_t)part->Bones * 12u);
 					for (UInt32 b = 0; b < part->Bones; b++) {
-						const float* srcM = &sTmpSkinBones[(size_t)part->pBones[b] * 12u];
-						sShadowBoneScratch.insert(sShadowBoneScratch.end(), srcM, srcM + 12);
+						std::memcpy(&sShadowBoneScratch[base + (size_t)b * 12u], &sTmpSkinBones[(size_t)part->pBones[b] * 12u], 12u * sizeof(float));
 					}
 
 					newCached.meshes[i]       = pm;
@@ -5316,7 +5410,7 @@ void RenderReflCubePass(
 			sShadowBoneCursor += (UInt32)(sShadowBoneScratch.size() / 12u);
 			sShadowIndCursor  += totalCmds;
 			for (const auto& kv : sPendingShadowSkins)
-				sFrameShadowSkinCache[kv.first] = kv.second;
+				sFrameShadowSkinCache.InsertOrAssign(kv.first, kv.second);
 
 			ShadowPushData pc = {};
 			for (int c = 0; c < 4; c++) {
@@ -6019,11 +6113,11 @@ void ReleaseResources() {
 	sShadowBoneScratch.clear();
 	for (auto& b : sShadowIndBuckets) b.clear();
 	sShadowIndPackScratch.clear();
-	sShadowPopScratch.clear();
 	for (auto& v : sShadowOrigScratch) v.clear();
 	sShadowKeepScratch.clear();
-	sFrameShadowSkinCache.clear();
-	sFrameShadowRigidCache.clear();
+	sFrameShadowSkinCache.Release();
+	sFrameShadowRigidCache.Release();
+	sFramePlantClassCache.Release();
 	sPendingShadowSkins.clear();
 	sClaimedPasses.Clear();
 	sClaimedAdGeom.Clear();
@@ -6141,7 +6235,8 @@ void ReleaseResources() {
 	sOuterMatDescs.clear();
 	sOuterMatMap.clear();
 	sInnerMatDescs.clear();
-	sInnerMatMap.clear();
+	sInnerMatTable.clear();
+	sInnerMatGen = 1u;
 	sHasCoatedInsts      = false;
 	sOuterMatDirty       = false;
 	Stats.available   = false;

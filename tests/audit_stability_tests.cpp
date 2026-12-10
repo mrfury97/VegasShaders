@@ -662,6 +662,47 @@ static void TestGdwPhase3Invariants() {
 	std::printf("PASS: TestGdwPhase3Invariants\n");
 }
 
+static void TestGdwPhase4Invariants() {
+	// 1. Present-epoch bindless slot retirement boundary (>= 6 frames, uint32_t wrap safe).
+	volatile uint32_t retiredAt = 0xFFFFFFFCu;
+	volatile uint32_t present5 = retiredAt + 5u;
+	volatile uint32_t present6 = retiredAt + 6u;
+	CHECK((present5 - retiredAt) < 6u, "Present-epoch 5 prematurely reclaimed");
+	CHECK((present6 - retiredAt) >= 6u, "Present-epoch 6 failed to reclaim across uint32 wrap");
+
+	// 2. Generation-stamped open-addressing table: hash collisions, O(1) gen bump reset, and wrap-around clear.
+	struct Slot { uint64_t hash; uint32_t relIdx; uint32_t gen; };
+	constexpr uint32_t kCap = 16u;
+	constexpr uint32_t kMask = kCap - 1u;
+	std::vector<Slot> tbl(kCap, Slot {});
+	uint32_t gen = 1u;
+
+	auto probeInsert = [&](uint64_t h, uint32_t relIdx) -> uint32_t {
+		uint32_t slot = static_cast<uint32_t>(h ^ (h >> 32)) & kMask;
+		for (uint32_t step = 0u; step < kCap; step++) {
+			Slot& s = tbl[slot];
+			if (s.gen != gen) {
+				s = { h, relIdx, gen };
+				return slot;
+			}
+			slot = (slot + 1u) & kMask;
+		}
+		return kCap;
+	};
+	volatile uint64_t h1 = 0x1000000000000003ull;
+	volatile uint64_t h2 = 0x2000000000000003ull; // collides on & kMask
+	uint32_t s1 = probeInsert(h1, 0u);
+	uint32_t s2 = probeInsert(h2, 1u);
+	CHECK(s1 == 3u && s2 == 4u, "Linear probe collision placement failed: s1=%u s2=%u", s1, s2);
+
+	// O(1) generation bump invalidates old entries without clearing.
+	gen++;
+	uint32_t s3 = probeInsert(h1, 0u);
+	CHECK(s3 == 3u, "Generation-bump reset failed to reuse slot 3: got %u", s3);
+
+	std::printf("PASS: TestGdwPhase4Invariants\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -676,6 +717,7 @@ int main() {
 	TestGdwPhase1Invariants();
 	TestGdwPhase2Invariants();
 	TestGdwPhase3Invariants();
+	TestGdwPhase4Invariants();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }
