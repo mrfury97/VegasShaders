@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 static int gFailures = 0;
@@ -455,6 +456,110 @@ static void TestMaterialResolverAndPayload() {
 	std::printf("PASS: TestMaterialResolverAndPayload\n");
 }
 
+static void TestGdwPhase1Invariants() {
+	// 1. Bounded DecodeFloatN for UDEC3 / DEC3N / D3DCOLOR (never overrun out[n..3]) and unnormalized UDEC3.
+	auto decodeBounded = [](const uint8_t* ptr, int kind, int n, float* out) -> bool {
+		// kind: 0=UDEC3, 1=DEC3N, 2=D3DCOLOR
+		uint32_t w = 0u;
+		std::memcpy(&w, ptr, 4u);
+		if (kind == 0) {
+			if (n <= 0 || n > 3) return false;
+			const float tmp[3] = { (float)(w & 0x3FFu), (float)((w >> 10u) & 0x3FFu), (float)((w >> 20u) & 0x3FFu) };
+			std::memcpy(out, tmp, (size_t)n * sizeof(float));
+			return true;
+		}
+		if (kind == 1) {
+			if (n <= 0 || n > 3) return false;
+			auto s10 = [](uint32_t v) -> float {
+				const int32_t sv = (v & 0x200u) ? (int32_t)(v | ~0x3FFu) : (int32_t)(v & 0x3FFu);
+				return (std::max)(-1.0f, (float)sv / 511.0f);
+			};
+			const float tmp[3] = { s10(w), s10(w >> 10u), s10(w >> 20u) };
+			std::memcpy(out, tmp, (size_t)n * sizeof(float));
+			return true;
+		}
+		if (kind == 2) {
+			if (n <= 0 || n > 4) return false;
+			const float tmp[4] = {
+				(float)((w >> 16u) & 0xFFu) / 255.0f,
+				(float)((w >> 8u)  & 0xFFu) / 255.0f,
+				(float)(w          & 0xFFu) / 255.0f,
+				(float)((w >> 24u) & 0xFFu) / 255.0f,
+			};
+			std::memcpy(out, tmp, (size_t)n * sizeof(float));
+			return true;
+		}
+		return false;
+	};
+	const float kCanary = 9876.5f;
+	const uint32_t udecVal = 100u | (200u << 10u) | (300u << 20u);
+	float buf1[4] = { -1.0f, kCanary, kCanary, kCanary };
+	CHECK(decodeBounded((const uint8_t*)&udecVal, 0, 1, buf1) &&
+		std::fabs(buf1[0] - 100.0f) < 1e-5f && buf1[1] == kCanary && buf1[2] == kCanary,
+		"UDEC3 n=1 must decode unnormalized [0..1023] without touching out[1..2]");
+	float buf2[4] = { -1.0f, -1.0f, kCanary, kCanary };
+	const uint32_t decVal = 511u | ((1023u & (~510u)) << 10u); // +511, -1
+	CHECK(decodeBounded((const uint8_t*)&decVal, 1, 2, buf2) && buf2[2] == kCanary,
+		"DEC3N n=2 must not write past out[1]");
+	const uint32_t rgbaVal = 0x80402010u;
+	float bufCol[4] = { -1.0f, -1.0f, kCanary, kCanary };
+	CHECK(decodeBounded((const uint8_t*)&rgbaVal, 2, 2, bufCol) && bufCol[2] == kCanary && bufCol[3] == kCanary,
+		"D3DCOLOR n=2 must not write past out[1]");
+
+	// 2. 64-bit VB byte-range overflow & element-stride bounds guard.
+	auto vbRangeValid = [](uint32_t baseVert, uint32_t vertCnt, uint32_t stride, uint32_t vbSize, uint32_t offset, uint32_t elemBytes) -> bool {
+		if (!stride || !elemBytes || ((uint64_t)offset + elemBytes) > stride) return false;
+		const uint64_t startByte = (uint64_t)baseVert * stride;
+		const uint64_t lockBytes = (uint64_t)vertCnt * stride;
+		if (!lockBytes || startByte > 0xFFFFFFFFull || lockBytes > 0xFFFFFFFFull || (startByte + lockBytes) > vbSize) return false;
+		return true;
+	};
+	CHECK(vbRangeValid(10u, 100u, 32u, 4096u, 20u, 12u), "Valid VB lock range & element offset");
+	CHECK(!vbRangeValid(0x08000000u, 100u, 32u, 0xFFFFFFFFu, 0u, 12u), "32-bit multiplication wrap must be caught in 64-bit");
+	CHECK(!vbRangeValid(0u, 10u, 16u, 4096u, 12u, 8u), "Element offset + elemBytes > stride must fail");
+
+	// 3. Deferred bindless slot retirement timing (holds for 6 frames, drains safely).
+	struct Retired { uint32_t slot; uint32_t ready; };
+	std::vector<Retired> q;
+	std::vector<uint32_t> unregistered;
+	uint32_t seq = 0xFFFFFFFCu; // test wraparound
+	q.push_back({ 42u, seq + 6u });
+	for (int f = 0; f < 6; f++) {
+		seq++;
+		for (size_t i = 0; i < q.size(); ) {
+			if ((int32_t)(seq - q[i].ready) >= 0) {
+				unregistered.push_back(q[i].slot);
+				q[i] = q.back(); q.pop_back();
+			} else i++;
+		}
+		if (f < 5) CHECK(unregistered.empty(), "Bindless slot retired too early at step %d", f);
+	}
+	CHECK(unregistered.size() == 1u && unregistered[0] == 42u && q.empty(),
+		"Bindless slot must unregister cleanly at frame F+6 across uint32 wraparound");
+
+	// 4. Per-pool LRU eviction targets & retired span credit.
+	struct Entry { uint32_t id; uint32_t age; uint32_t v; uint32_t i; };
+	std::vector<Entry> cache = {
+		{ 1u, 200u, 500u, 100u },
+		{ 2u, 150u, 500u, 100u },
+		{ 3u, 130u, 500u, 100u },
+		{ 4u, 125u, 500u, 100u },
+	};
+	const uint32_t targetV = 900u, targetI = 0u; // vertices pressured, indices healthy
+	uint32_t freedV = 0u, freedI = 0u, evicted = 0u;
+	for (const Entry& e : cache) {
+		if (freedV >= targetV && freedI >= targetI) break;
+		freedV += e.v; freedI += e.i; evicted++;
+	}
+	CHECK(evicted == 2u, "Per-pool target must stop once vertex target reached (evicted=%u)", evicted);
+	const uint32_t sVertUsed = 4000u, sRetiredVerts = 1000u, kMaxVerts = 4096u;
+	const uint32_t remVerts = sVertUsed - sRetiredVerts;
+	const bool resetWithRetiredCredit = ((kMaxVerts - remVerts) < (kMaxVerts / 20u));
+	CHECK(!resetWithRetiredCredit, "Subtracting retired verts prevents spurious ResetPools stall");
+
+	std::printf("PASS: TestGdwPhase1Invariants\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -466,6 +571,7 @@ int main() {
 	TestClearSamplersStageMask();
 	TestOuterRingTightZBounds();
 	TestMaterialResolverAndPayload();
+	TestGdwPhase1Invariants();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

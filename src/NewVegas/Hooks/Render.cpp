@@ -971,6 +971,8 @@ RenderMethod Render = reinterpret_cast<RenderMethod>(Hooks::Render);
 static bool MaterialWFor(const void* Pass, float& w, bool inSpan, int ruleHint = -1, int hangsHint = -1);	// UNOFFICIAL 2026-11-15 (below, MaterialForPass): c211.w for MergeCopies' key (2026-11-30 LeanHooks: ruleHint, MergeCopies' -1)
 static bool GpuWorldSkipMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse);
 static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* diffuse, bool hangsOnSkeleton, GpuDrivenWorld::MaterialInfo& out);
+static void GpuWorldTouchRmaos(const NiSourceTexture* diffuse);
+static UInt64 GpuWorldDynamicStateKey();
 
 // UNOFFICIAL 2026-11-28 (deepprobe-live): the test build's own stack samplers run until the game exits; the Performance probe must not
 // start a second sampler beside them (DeepProbe.h, StartCapture).
@@ -1138,6 +1140,8 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 			return PbrPop::SpecFade::Compiled && PbrPop::SpecFade::On ? PbrPop::GameSpecularFade(PbrPop::LitProperty((const NiGeometry*)geometry)) : 1.0f; };
 		if (!GpuDrivenWorld::SkipMaterialOf) GpuDrivenWorld::SkipMaterialOf = &GpuWorldSkipMaterial;
 		if (!GpuDrivenWorld::QueryMaterialOf) GpuDrivenWorld::QueryMaterialOf = &GpuWorldQueryMaterial;
+		if (!GpuDrivenWorld::TouchRmaosOf) GpuDrivenWorld::TouchRmaosOf = &GpuWorldTouchRmaos;
+		if (!GpuDrivenWorld::QueryDynamicStateKeyOf) GpuDrivenWorld::QueryDynamicStateKeyOf = &GpuWorldDynamicStateKey;
 		if (!GpuDrivenWorld::NoteRigidMotionOf) GpuDrivenWorld::NoteRigidMotionOf = [](NiGeometry* g) { ObjectMotion::NoteRigid(g); };
 		if (!GpuDrivenWorld::NoteSkinnedMotionOf) GpuDrivenWorld::NoteSkinnedMotionOf = [](NiGeometry* g, const float* m, UInt32 n) { ObjectMotion::NoteSkinnedMatrices(g, m, n); };
 	}
@@ -3063,6 +3067,18 @@ namespace RmaosDraw {
 		outAoStrength = pbr->RmaosSettings.OcclusionNow;
 		outMetalFromMap = pbr->RmaosSettings.MetalFromMap;
 		return (outTex != nullptr || outCoatTex != nullptr);
+	}
+
+	static void TouchForGpuWorld(const NiSourceTexture* diffuse) {
+		if (!diffuse || !diffuse->ddsPath1 || !diffuse->ddsPath1[0]) return;
+		auto known = ByTexture.find(diffuse);
+		if (known == ByTexture.end()) return;
+		if (!(LeanHooks::On ? LeanHooks::TexSame(known->second.Tag, known->second.Path, diffuse->ddsPath1) : known->second.Path == diffuse->ddsPath1)) return;
+		Map* map = known->second.Found;
+		if (!map) return;
+		map->LastSeenMs = FrameNowMs;
+		map->LastDrawMs = BudgetClockMs;
+		BudgetDraws++;
 	}
 
 	int LoadedCount() { return Loaded; }
@@ -5946,6 +5962,24 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 	out.roughMax        = out.resolved.roughMax;
 	out.replaceAuthored = out.resolved.replaceAuthored;
 	out.ruleReflective  = out.resolved.ruleReflective;
+}
+static void GpuWorldTouchRmaos(const NiSourceTexture* diffuse) {
+	RmaosDraw::TouchForGpuWorld(diffuse);
+}
+static UInt64 GpuWorldDynamicStateKey() {
+	UInt64 k = 0ull;
+	if (ForwardCloudShadows::Active)       k |= 1ull << 0;
+	if (ForwardCloudShadows::PlantShadows) k |= 1ull << 1;
+	if (PipboyFit::InPowerArmor)           k |= 1ull << 2;
+	if (TheShaderManager && TheShaderManager->Shaders.PBR) {
+		const PBRShaders* pbr = TheShaderManager->Shaders.PBR;
+		if (pbr->MaterialRulesSettings.DebugView) k |= 1ull << 3;
+		k |= (UInt64)(pbr->RmaosSettings.DebugView & 0xFu) << 4;
+		UInt32 occBits = 0u;
+		std::memcpy(&occBits, &pbr->RmaosSettings.OcclusionNow, sizeof(occBits));
+		k |= (UInt64)occBits << 16;
+	}
+	return k;
 }
 static bool MaterialWForToday(const void* Pass, float& w, bool inSpan) {
 	if (!inSpan || !CapturedNormals::MaterialCompiled || !CapturedNormals::MaterialTexture) return false;

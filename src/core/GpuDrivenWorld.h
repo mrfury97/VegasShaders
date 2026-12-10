@@ -171,6 +171,8 @@ namespace GpuDrivenWorld {
 	// Optional callbacks populated by Render.cpp for Render-module helpers (ClothWind/PlantPass/MaterialRules/EnvData/SpecFade/ObjectMotion).
 	inline bool (*SkipMaterialOf)(NiGeometry* geometry, const NiSourceTexture* diffuse) = nullptr;
 	inline void (*QueryMaterialOf)(NiGeometry* geometry, const NiSourceTexture* diffuse, bool hangsOnSkeleton, MaterialInfo& out) = nullptr;
+	inline void (*TouchRmaosOf)(const NiSourceTexture* diffuse) = nullptr;
+	inline UInt64 (*QueryDynamicStateKeyOf)() = nullptr;
 	inline void (*NoteRigidMotionOf)(NiGeometry* geometry) = nullptr;
 	inline void (*NoteSkinnedMotionOf)(NiGeometry* geometry, const float* boneMats, UInt32 boneCount) = nullptr;
 	inline float (*SpecFadeOf)(const void* geometry) = nullptr;

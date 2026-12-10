@@ -410,6 +410,7 @@ namespace detail {
 				return;
 			}
 
+			detail::DrainPendingForgets();
 			IDirect3DTexture9* stub = nullptr;
 			if (FAILED(dev->CreateTexture(1u, 1u, 1u, 0u, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &stub, nullptr)) || !stub)
 				return;
