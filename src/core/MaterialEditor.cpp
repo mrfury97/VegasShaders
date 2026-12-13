@@ -1356,8 +1356,11 @@ void RefreshEquippedWeapon(bool force) {
 			weaponRoot = Player->firstPersonSkinInfo->WeaponNode;
 		if (!weaponRoot && Player->firstPersonNiNode)
 			weaponRoot = Player->firstPersonNiNode->GetObjectByName("Weapon");
-	} else if (Player->GetNode()) {
-		weaponRoot = Player->GetNode()->GetObjectByName("Weapon");
+	} else {
+		if (Player->ActorSkinInfo && Player->ActorSkinInfo->WeaponNode)
+			weaponRoot = Player->ActorSkinInfo->WeaponNode;
+		if (!weaponRoot && Player->GetNode())
+			weaponRoot = Player->GetNode()->GetObjectByName("Weapon");
 	}
 
 	std::vector<TargetPart> nextParts;

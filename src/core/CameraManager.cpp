@@ -96,6 +96,7 @@ void CameraManager::CameraManagerCommands::Execute(NiAVObject* cameraNode) {
 		NiNode* root = Ref->GetNiNode();
 		const bool useHead = Ref->IsActor() && (IsTranslating || IsLookingAt);
 		NiAVObject* anchor = useHead ? root->GetObjectByName("Bip01 Head") : root;
+		if (!anchor) anchor = root;
 		refAxes = &anchor->m_worldTransform.rot;
 		refOrigin = &anchor->m_worldTransform.pos;
 	}
