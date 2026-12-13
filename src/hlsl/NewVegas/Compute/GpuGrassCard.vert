@@ -31,7 +31,7 @@ float FoliageTranslucency(vec3 N, vec3 lback, vec3 pt, vec3 lsun) {
 void main() {
     const uint visIdx = uint(gl_InstanceIndex);
     const uint vtxIdx = uint(gl_VertexIndex);
-    if (visIdx >= (f.limits.x * 2u) || vtxIdx >= 4194304u) {
+    if (visIdx >= f.limits.x || vtxIdx >= 4194304u) {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
         v_worldPos = vec3(0.0); v_lightNormal = vec3(0.0, 0.0, 1.0);
         v_uv = vec2(0.0); v_color = vec4(1.0); v_amount = vec4(0.0);
@@ -43,6 +43,9 @@ void main() {
     const GpuGrassBatch batch = batches[vinfo.data.x];
     const vec4 inst = tufts[vinfo.data.y];
     const float fade = uintBitsToFloat(vinfo.data.z);
+    const vec2 packedW = unpackHalf2x16(vinfo.data.w);
+    const float thinWiden = max(packedW.x, 1.0);
+    const bool isFarLod = (packedW.y > 0.5);
     const GpuWorldVertex vert = vertices[vtxIdx];
 
     // Unpack D3DCOLOR (A<<24 | R<<16 | G<<8 | B)
@@ -57,7 +60,7 @@ void main() {
     const vec3 relPos = inst.xyz - f.camPos.xyz;
     vec3 posW, lightN;
     float lightScale, bendReach;
-    ComputeGrassLocalOffset(inst, relPos, batch, f, vert, vcol.a, posW, lightN, lightScale, bendReach);
+    ComputeGrassLocalOffset(inst, relPos, batch, f, vert, vcol.a, thinWiden, isFarLod, posW, lightN, lightScale, bendReach);
 
     const vec3 wp = posW + relPos;
     const vec4 clip = vec4(
@@ -98,5 +101,5 @@ void main() {
     v_fogAndFade  = vec4(f.fogColor.rgb, fade);
     v_fogAmt      = fogAmt;
     v_bendDebug   = bendReach * f.materialParams.w;
-    v_batchIdx    = vinfo.data.x;
+    v_batchIdx    = vinfo.data.x | (isFarLod ? 0x80000000u : 0u);
 }

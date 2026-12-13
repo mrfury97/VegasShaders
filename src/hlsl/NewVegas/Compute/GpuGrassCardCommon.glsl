@@ -30,13 +30,15 @@ struct GpuGrassFrame {
     vec4  hizUp;              // xyz = prevView.up * (-fv), w = Ow
     vec4  hizFwd;             // xyz = prevView.fwd, w = prevView.n
     vec4  hizDim;             // x = prevW0, y = prevH0, z = activeW, w = activeH
-    uvec4 prevHizLvl[6];      // x = off, y = w, z = h, w = 0
-    uvec4 limits;             // x = maxVisiblePerBucket, y = batchCount, z = reversedDepth, w = 0
+    uvec4 curHizLvl[6];       // x = off, y = w, z = h, w = 0 (current-frame opaque reversed-Z MidHiz)
+    uvec4 limits;             // x = maxVisibleTotal, y = batchCount, z = reversedDepth, w = 0
     vec4  alphaHash;          // AlphaHash::Constant (x=mode, y=offset, z=width+16*style, w=farCoverage)
     vec4  linSunBase;         // xyz = LinColor(sunColor * pbrMisc.y), w = dot(xyz, luma)
     vec4  fdHue;              // xyz = linSunBase / lum (or 0), w = 1/dot(fdHue, fdHue) (or 0)
     vec4  linAmbBase;         // xyz = LinColor(ambientColor * pbrMisc.z), w = exp2(mipBias)
-}; // 68 * 16 = 1088 bytes
+    vec4  thinLodParams;      // x = thinStart, y = thinStrength, z = lod1Dist, w = lod2Dist
+    vec4  thinRingParams;     // x = nearEnd, y = thinEnd, z = 0, w = 0
+}; // 70 * 16 = 1120 bytes
 
 struct GpuGrassBatch {
     vec4  scaleMask;          // xyz = ScaleMask c2, w = tuftBoundRadius
@@ -46,7 +48,7 @@ struct GpuGrassBatch {
 }; // 64 bytes
 
 struct GpuGrassVisibleTuft {
-    uvec4 data;               // x = batchIdx, y = globalTuftIdx, z = floatBitsToUint(fade), w = 0
+    uvec4 data;               // x = batchIdx, y = globalTuftIdx, z = floatBitsToUint(fade), w = packHalf2x16(vec2(thinWiden, isFarLod))
 }; // 16 bytes
 
 vec3 GrassWindMove(vec4 inst, vec4 lanes, float clock, float swing, vec4 windData, float weight, float height) {
@@ -84,6 +86,8 @@ void ComputeGrassLocalOffset(
     in GpuGrassFrame f,
     in GpuWorldVertex vert,
     in float vertAlpha,
+    in float thinWiden,
+    in bool isFarLod,
     out vec3 outPosOffset,
     out vec3 outLightNormal,
     out float outLightScale,
@@ -94,7 +98,8 @@ void ComputeGrassLocalOffset(
     const vec3 locOrient = (ff.xyz - 0.5) * 2.0;
     outLightScale = ff.w * 0.75 + 0.25;
 
-    const vec3 scl = (0.01 * inst.w) * batch.scaleMask.xyz + 1.0;
+    vec3 scl = (0.01 * inst.w) * batch.scaleMask.xyz + 1.0;
+    scl.xy *= max(thinWiden, 1.0);
     const vec3 localP = scl * vert.pos_u.xyz;
 
     vec3 basePos;
@@ -131,8 +136,11 @@ void ComputeGrassLocalOffset(
     }
 
     outBendReach = 0.0;
-    if (isStatic < 0.5 && f.translucency.w > 0.0) {
-        posW += GrassBend(relPos, posW, f.bendData, f.translucency.w, outBendReach) * (1.0 - isStatic);
+    if (!isFarLod && isStatic < 0.5 && f.translucency.w > 0.0) {
+        const vec2 bDiff = relPos.xy - f.bendData.xy;
+        if (dot(bDiff, bDiff) * (f.bendData.w * f.bendData.w) < 2.25) {
+            posW += GrassBend(relPos, posW, f.bendData, f.translucency.w, outBendReach) * (1.0 - isStatic);
+        }
     }
     outPosOffset = posW;
 }

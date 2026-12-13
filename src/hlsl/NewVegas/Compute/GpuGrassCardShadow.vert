@@ -32,6 +32,8 @@ void main() {
     const GpuGrassBatch batch = batches[vinfo.data.x];
     const vec4 inst = tufts[vinfo.data.y];
     const float fade = uintBitsToFloat(vinfo.data.z);
+    const vec2 packedW = unpackHalf2x16(vinfo.data.w);
+    const float thinWiden = max(packedW.x, 1.0);
     const GpuWorldVertex vert = vertices[vtxIdx];
 
     const uint c = vert.extra.x;
@@ -40,7 +42,7 @@ void main() {
     const vec3 relPos = inst.xyz - f.camPos.xyz;
     vec3 posW, unusedN;
     float unusedLs, unusedBr;
-    ComputeGrassLocalOffset(inst, relPos, batch, f, vert, vertAlpha, posW, unusedN, unusedLs, unusedBr);
+    ComputeGrassLocalOffset(inst, relPos, batch, f, vert, vertAlpha, thinWiden, false, posW, unusedN, unusedLs, unusedBr);
 
     const vec3 wp = posW + relPos;
     const vec4 clip = vec4(

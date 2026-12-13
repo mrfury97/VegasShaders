@@ -57,12 +57,14 @@ vec2 OctEncode(vec3 n) {
 }
 
 void main() {
-    const GpuGrassBatch batch = batches[v_batchIdx];
+    const uint batchIdx = v_batchIdx & 0x7FFFFFFFu;
+    const bool isFarLod = (v_batchIdx & 0x80000000u) != 0u;
+    const GpuGrassBatch batch = batches[batchIdx];
 
     // Top-level screen derivatives before discard
-    const vec3 dp1 = dFdx(v_worldPos);
-    const vec3 dp2 = dFdy(v_worldPos);
-    const bool needNormDeriv = (batch.texAndTufts.y != 0u) && (f.materialParams.x > 0.0);
+    const vec3 dp1 = isFarLod ? vec3(0.0) : dFdx(v_worldPos);
+    const vec3 dp2 = isFarLod ? vec3(0.0) : dFdy(v_worldPos);
+    const bool needNormDeriv = !isFarLod && (batch.texAndTufts.y != 0u) && (f.materialParams.x > 0.0);
     const vec2 duv1 = needNormDeriv ? dFdx(v_uv) : vec2(0.0);
     const vec2 duv2 = needNormDeriv ? dFdy(v_uv) : vec2(0.0);
 
@@ -73,7 +75,7 @@ void main() {
 
     const float alphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
     float cutAlpha = (baseRgb.a > alphaRef) ? 1.0 : 0.0;
-    if (f.extraParams.z > 0.5 && f.alphaHash.x > 0.5) {
+    if (!isFarLod && f.extraParams.z > 0.5 && f.alphaHash.x > 0.5) {
         const float alphaFw = fwidth(baseRgb.a);
         const float style = floor(f.alphaHash.z * (1.0 / 16.0));
         const float width = max(alphaFw * (f.alphaHash.z - 16.0 * style), 1.0 / 255.0);
@@ -105,8 +107,9 @@ void main() {
     const float gamma = f.ambientColor.w;
     const float invGamma = f.fogParams.w;
 
-    const vec3 grassFace = normalize(cross(dp1, dp2) + vec3(0.0, 0.0, 1.0e-7));
-    const vec3 shadowNormal = grassFace * (dot(grassFace, -v_worldPos) >= 0.0 ? 1.0 : -1.0);
+    const vec3 shadowNormal = isFarLod
+        ? vec3(0.0, 0.0, 1.0)
+        : (normalize(cross(dp1, dp2) + vec3(0.0, 0.0, 1.0e-7)) * (dot(cross(dp1, dp2), -v_worldPos) >= 0.0 ? 1.0 : -1.0));
     const float grassDistSq = dot(v_worldPos, v_worldPos);
 
     vec4 normal = vec4(normalize(v_lightNormal + vec3(0.0, 0.0, 1.0e-7)), 1.0);
@@ -142,12 +145,17 @@ void main() {
         fdSpec = sunCol * (v_amount.z * pow(clamp(dot(normal.xyz, fdH), 0.0, 1.0), f.materialParams.z) * clamp(dot(normal.xyz, fdL), 0.0, 1.0) * f.materialParams.y * normal.w);
     }
 
-    // Ambient + Sky + GrassLamps (deferred mode checks lightData.z < 0.5)
+    // Ambient + Sky + GrassLamps (far LOD uses DC skySH[0] and skips near-player lamp loop)
     const vec3 linAmb = (v_bendDebug <= 0.0)
         ? f.linAmbBase.xyz
         : LinColor(mix(f.ambientColor.rgb, vec3(1.0, 0.0, 0.0), v_bendDebug) * f.pbrMisc.z, gamma);
-    vec3 fdRest = (linAmb * v_amount.x + SkyAmbient(shadowNormal, skyScale, gamma)) * f.brightness.y;
-    if (f.lightData.x > 0.0 && f.lightData.z < 0.5) {
+    const vec3 skyAmb = isFarLod
+        ? (((skyScale > 0.0 && f.pbrMisc.w > 0.0)
+            ? (((gamma > 1.0) ? pow(max(f.skySH[0].rgb, vec3(0.0)), vec3(0.5 * gamma)) : sqrt(max(f.skySH[0].rgb, vec3(0.0)))) * f.pbrMisc.w * skyScale)
+            : vec3(0.0)))
+        : SkyAmbient(shadowNormal, skyScale, gamma);
+    vec3 fdRest = (linAmb * v_amount.x + skyAmb) * f.brightness.y;
+    if (!isFarLod && f.lightData.x > 0.0 && f.lightData.z < 0.5) {
         const int count = int(min(f.lightData.x, 8.0));
         vec3 lamps = vec3(0.0);
         for (int i = 0; i < count; i++) {

@@ -12,6 +12,7 @@
 #include "../src/core/ReflMaterialRule.h"
 #include "../src/core/MaterialResolver.h"
 #include "../src/core/MaterialPayload.h"
+#include "../src/core/GrassCardLod.h"
 
 #include <algorithm>
 #include <cmath>
@@ -742,6 +743,96 @@ static void TestGdwGrassRtMirror() {
 	std::printf("PASS: TestGdwGrassRtMirror\n");
 }
 
+static void TestGrassCardLodAndThinning() {
+	struct TestVert {
+		float posU[4];
+		float normV[4];
+		float tanSign[4];
+		uint32_t extra[4];
+	};
+	auto makeCarpet = [](uint32_t numQuads, float spread, float baseH) {
+		std::vector<TestVert> verts;
+		std::vector<uint32_t> idx;
+		for (uint32_t q = 0u; q < numQuads; q++) {
+			const float ang = (float)q * 2.39996f;
+			const float rad = spread * sqrtf((float)(q + 1u) / (float)numQuads);
+			const float cx = cosf(ang) * rad;
+			const float cy = sinf(ang) * rad;
+			// Make quads 0 and 1 distinctly tallest to test top-2 height anchoring
+			const float h = (q == 0u) ? (baseH * 1.9f) : (q == 1u) ? (baseH * 1.7f) : (baseH * (0.5f + 0.4f * (float)(q % 5u) / 4.0f));
+			const float w = 4.0f;
+			const float u0 = (float)(q % 4u) * 0.25f + 0.02f;
+			const float v0 = (float)((q / 4u) % 4u) * 0.25f + 0.02f;
+			const uint32_t col = 0xFF000000u | ((q * 37u) & 0xFFFFFFu);
+			const uint32_t base = (uint32_t)verts.size();
+			verts.push_back({ { cx - w, cy, 0.0f, u0 },        { 0.0f, 0.0f, 1.0f, v0 + 0.20f }, { 0,0,0,0 }, { col, 0, 0, 0 } });
+			verts.push_back({ { cx + w, cy, 0.0f, u0 + 0.20f },{ 0.0f, 0.0f, 1.0f, v0 + 0.20f }, { 0,0,0,0 }, { col, 0, 0, 0 } });
+			verts.push_back({ { cx + w, cy, h,    u0 + 0.20f },{ 0.0f, 0.0f, 1.0f, v0 },         { 0,0,0,0 }, { col, 0, 0, 0 } });
+			verts.push_back({ { cx - w, cy, h,    u0 },        { 0.0f, 0.0f, 1.0f, v0 },         { 0,0,0,0 }, { col, 0, 0, 0 } });
+			idx.push_back(base + 0u); idx.push_back(base + 1u); idx.push_back(base + 2u);
+			idx.push_back(base + 0u); idx.push_back(base + 2u); idx.push_back(base + 3u);
+		}
+		return std::make_pair(verts, idx);
+	};
+
+	// 1. Vanilla-scale 30-tri grass tuft (15 quads) -> both LOD1 and LOD2 must build cleanly
+	{
+		auto [v, i] = makeCarpet(15u, 22.0f, 30.0f);
+		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
+		CHECK(lods.lod1.valid && lods.lod1.triCount > 0u && lods.lod1.triCount * 2u < 30u,
+			"Vanilla 30-tri LOD1 invalid (tris=%u)", lods.lod1.triCount);
+		CHECK(lods.lod2.valid && lods.lod2.triCount > 0u && lods.lod2.triCount * 4u < 30u && lods.lod2.triCount < lods.lod1.triCount,
+			"Vanilla 30-tri LOD2 invalid (tris=%u vs lod1=%u)", lods.lod2.triCount, lods.lod1.triCount);
+		CHECK(lods.lod1.horizWiden >= 1.12f && lods.lod1.horizWiden <= 1.38f, "LOD1 widen out of range: %.3f", lods.lod1.horizWiden);
+		CHECK(lods.lod2.horizWiden >= 1.25f && lods.lod2.horizWiden <= 1.55f, "LOD2 widen out of range: %.3f", lods.lod2.horizWiden);
+
+		float maxZ1 = 0.0f, maxZ2 = 0.0f;
+		for (const auto& tv : lods.lod1.verts) if (tv.posU[2] > maxZ1) maxZ1 = tv.posU[2];
+		for (const auto& tv : lods.lod2.verts) if (tv.posU[2] > maxZ2) maxZ2 = tv.posU[2];
+		CHECK(fabsf(maxZ1 - 57.0f) < 0.01f && fabsf(maxZ2 - 57.0f) < 0.01f,
+			"Tallest blade anchor lost (maxZ1=%.2f maxZ2=%.2f expected 57.00)", maxZ1, maxZ2);
+		for (uint32_t idxVal : lods.lod1.indices) CHECK(idxVal < lods.lod1.verts.size(), "LOD1 index OOB");
+		for (uint32_t idxVal : lods.lod2.indices) CHECK(idxVal < lods.lod2.verts.size(), "LOD2 index OOB");
+	}
+
+	// 2. Dense 240-tri 1_Grass Remesh wide carpet (120 quads, spread=65 > 40 -> 5x5 grid)
+	{
+		auto [v, i] = makeCarpet(120u, 65.0f, 40.0f);
+		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
+		CHECK(lods.lod1.valid && lods.lod1.triCount <= 96u && lods.lod1.triCount >= 40u,
+			"Dense 240-tri LOD1 tri count unexpected (%u)", lods.lod1.triCount);
+		CHECK(lods.lod2.valid && lods.lod2.triCount <= 20u && lods.lod2.triCount >= 6u && lods.lod2.triCount < lods.lod1.triCount,
+			"Dense 240-tri LOD2 tri count unexpected (%u)", lods.lod2.triCount);
+	}
+
+	// 3. Tiny 6-tri tuft -> must skip LOD1 & LOD2 cleanly
+	{
+		auto [v, i] = makeCarpet(3u, 10.0f, 20.0f);
+		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
+		CHECK(!lods.lod1.valid && !lods.lod2.valid, "Tiny 6-tri tuft should not generate LOD1/LOD2");
+	}
+
+	// 4. ThinLodParams ordering across vanilla & extended fade ranges
+	for (const float fs : { 1200.0f, 3000.0f, 11200.0f }) {
+		const auto tp = GrassCardLod::ComputeThinLodParams(fs, 2000.0f);
+		CHECK(tp.nearEnd > 0.0f && tp.nearEnd < tp.lod1Dist && tp.lod1Dist < tp.lod2Dist && tp.thinStart < tp.thinEnd && tp.thinStrength > 0.0f && tp.thinStrength <= 0.85f,
+			"ThinLodParams invalid for fadeStart=%.0f", fs);
+	}
+
+	// 5. World-locked HashUnit3 determinism & uniformity
+	double sum = 0.0;
+	for (int k = 0; k < 10000; k++) {
+		const float h = GrassCardLod::HashUnit3(k * 7 - 5000, k * 13 - 2000, k % 17);
+		CHECK(h >= 0.0f && h < 1.0f, "HashUnit3 out of [0,1)");
+		sum += h;
+	}
+	const double mean = sum / 10000.0;
+	CHECK(mean > 0.48 && mean < 0.52, "HashUnit3 mean biased (%.4f)", mean);
+	CHECK(GrassCardLod::HashUnit3(123, -456, 78) == GrassCardLod::HashUnit3(123, -456, 78), "HashUnit3 must be deterministic");
+
+	std::printf("PASS: TestGrassCardLodAndThinning\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -758,6 +849,7 @@ int main() {
 	TestGdwPhase3Invariants();
 	TestGdwPhase4Invariants();
 	TestGdwGrassRtMirror();
+	TestGrassCardLodAndThinning();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }
