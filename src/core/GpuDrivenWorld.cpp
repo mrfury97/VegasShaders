@@ -23,6 +23,8 @@
 #include "GrassShadows.h"
 #include "GrassWind.h"
 #include "GrassCardLod.h"
+#include "AlphaCoverageMips.h"
+#include "DdsTranscode.h"
 #include "../effects/Grass/Grass.h"
 #include "../effects/PBR/PBR.h"
 #include "../effects/ShadowsExteriors/ShadowsExterior.h"
@@ -882,6 +884,19 @@ namespace {
 	std::vector<NiPoint4>        sGrassTuftCpu;
 	std::unordered_map<const IDirect3DBaseTexture9*, UINT>  sGrassNormalTexSlots;
 	std::unordered_map<IDirect3DBaseTexture9*, UINT>        sSourceTexSlots;
+	struct AlphaMipCacheEntry {
+		IDirect3DTexture9* tex = nullptr;
+		bool attempted = false;
+	};
+	struct AlphaMipFastEntry {
+		std::string        rawPath;
+		IDirect3DTexture9* tex = nullptr; // non-owning; owned by sAlphaMipByKey
+	};
+	constexpr size_t kMaxAlphaMipCache = 256u;
+	std::unordered_map<std::string, AlphaMipCacheEntry>     sAlphaMipByKey;
+	std::unordered_map<uint64_t, AlphaMipFastEntry>         sAlphaMipFastCache;
+	UInt32                                                  sAlphaMipRebuiltCount = 0u;
+	UInt32                                                  sAlphaMipLoggedCount  = 0u;
 	struct GrassBatchLodGeom {
 		UInt32 lod1FirstIndex = 0;
 		UInt32 lod1IndexCount = 0;
@@ -2192,6 +2207,119 @@ namespace {
 		return true;
 	}
 
+	bool NormalizeGameTextureRelPath(const char* rawPath, std::string& outRel) {
+		if (!rawPath || !rawPath[0]) return false;
+		outRel.assign(rawPath);
+		for (char& c : outRel) c = (c == '/') ? '\\' : (char)tolower((unsigned char)c);
+		const size_t dataPos = outRel.find("data\\");
+		if (dataPos != std::string::npos) outRel.erase(0, dataPos + 5u);
+		while (!outRel.empty() && outRel.front() == '\\') outRel.erase(outRel.begin());
+		if (outRel.compare(0, 9, "textures\\") != 0) outRel.insert(0, "textures\\");
+		return outRel.size() >= 4u && outRel.compare(outRel.size() - 4u, 4u, ".dds") == 0;
+	}
+
+	IDirect3DTexture9* GetOrBuildAlphaCoverageTexture(NiSourceTexture* tex, float alphaRef, bool isGrass) {
+		if (!tex || !tex->ddsPath1 || !tex->ddsPath1[0] || !TheRenderManager || !TheRenderManager->device)
+			return nullptr;
+		const uint8_t cutoffU8 = AlphaCoverageMips::QuantizeCutoff(alphaRef);
+		const uint64_t fastKey = ((uint64_t)(uintptr_t)tex << 8u) | (uint64_t)cutoffU8;
+		auto fit = sAlphaMipFastCache.find(fastKey);
+		if (fit != sAlphaMipFastCache.end() && fit->second.rawPath == tex->ddsPath1)
+			return fit->second.tex;
+
+		std::string relPath;
+		if (!NormalizeGameTextureRelPath(tex->ddsPath1, relPath)) {
+			if (sAlphaMipFastCache.size() < 4096u)
+				sAlphaMipFastCache[fastKey] = { std::string(tex->ddsPath1), nullptr };
+			return nullptr;
+		}
+		char keyBuf[320];
+		snprintf(keyBuf, sizeof(keyBuf), "%s#%u", relPath.c_str(), (unsigned)cutoffU8);
+		const std::string cacheKey(keyBuf);
+
+		auto cit = sAlphaMipByKey.find(cacheKey);
+		if (cit != sAlphaMipByKey.end() && cit->second.attempted) {
+			if (sAlphaMipFastCache.size() < 4096u)
+				sAlphaMipFastCache[fastKey] = { std::string(tex->ddsPath1), cit->second.tex };
+			return cit->second.tex;
+		}
+		if (sAlphaMipByKey.size() >= kMaxAlphaMipCache)
+			return nullptr;
+
+		AlphaMipCacheEntry& entry = sAlphaMipByKey[cacheKey];
+		entry.attempted = true;
+		entry.tex = nullptr;
+
+		// Read raw DDS bytes via FNV's FileFinder::GetFile (0x00AFDF20): handles loose files, MO2 VFS, and BSAs.
+		typedef void* (__cdecl* GetFileFn)(const char*, UInt32, UInt32, UInt32);
+		typedef UInt32(__cdecl* ReadFn)(void*, void*, UInt32, UInt32*, UInt32);
+		std::vector<char> bytes;
+		void* file = ((GetFileFn)0x00AFDF20)(relPath.c_str(), 0u, 0x4000u, 2u);
+		if (file) {
+			UInt32* vtable = *(UInt32**)file;
+			if (*(bool*)((UInt8*)file + 0x2C)) {
+				const UInt32 size = ThisCall(vtable[10], file);
+				if (size > 128u && size < 0x10000000u) {
+					bytes.resize(size);
+					UInt32 compSize = 1u;
+					const UInt32 read = (*(ReadFn*)((UInt8*)file + 0x08))(file, bytes.data(), size, &compSize, 1u);
+					if (read != size) bytes.clear();
+				}
+			}
+			ThisCall(vtable[0], file, true);
+		}
+
+		if (!bytes.empty()) {
+			char why[128] = {};
+			DdsTranscode::ToLegacy(bytes, why, sizeof(why));
+			const AlphaCoverageMips::RebuildResult res = AlphaCoverageMips::RebuildDdsInPlace(bytes, alphaRef);
+			if (res.rebuilt) {
+				IDirect3DTexture9* rebuiltTex = nullptr;
+				const HRESULT hr = D3DXCreateTextureFromFileInMemoryEx(
+					TheRenderManager->device,
+					bytes.data(),
+					(UINT)bytes.size(),
+					D3DX_DEFAULT_NONPOW2,
+					D3DX_DEFAULT_NONPOW2,
+					D3DX_FROM_FILE,
+					0,
+					D3DFMT_FROM_FILE,
+					D3DPOOL_DEFAULT,
+					D3DX_FILTER_NONE,
+					D3DX_FILTER_NONE,
+					0,
+					nullptr,
+					nullptr,
+					&rebuiltTex);
+				if (SUCCEEDED(hr) && rebuiltTex) {
+					entry.tex = rebuiltTex;
+					sAlphaMipRebuiltCount++;
+					if (sAlphaMipLoggedCount < 16u) {
+						sAlphaMipLoggedCount++;
+						Logger::Log("UNOFFICIAL GpuDrivenWorld: Castano alpha mips rebuilt [%s] %s (%ux%u, cutoff=%u, mips=%u, mip0=%.1f%%, deepest %.1f%% -> %.1f%%)",
+							isGrass ? "grass" : "foliage", relPath.c_str(),
+							res.width, res.height, (unsigned)res.cutoffU8, res.mipsRebuilt,
+							res.mip0Coverage * 100.0f, res.deepestBeforeCov * 100.0f, res.deepestAfterCov * 100.0f);
+					}
+				} else if (rebuiltTex) {
+					rebuiltTex->Release();
+				}
+			}
+		}
+
+		if (sAlphaMipFastCache.size() < 4096u)
+			sAlphaMipFastCache[fastKey] = { std::string(tex->ddsPath1), entry.tex };
+		return entry.tex;
+	}
+
+	bool RegisterAlphaCoverageTexture(NiSourceTexture* tex, float alphaRef, bool isGrass, UINT& outSlot) {
+		if (IDirect3DTexture9* covTex = GetOrBuildAlphaCoverageTexture(tex, alphaRef, isGrass)) {
+			if (RegisterRawTexture(covTex, outSlot))
+				return true;
+		}
+		return RegisterSourceTexture(tex, outSlot);
+	}
+
 	const CachedMesh* GetOrUploadGrassTemplateMesh(const NiGeometryData* gd) {
 		const NiGeometryBufferData* data = gd ? gd->m_pkBuffData : nullptr;
 		if (!gd || !data)
@@ -2737,10 +2865,16 @@ namespace {
 		const NiAlphaProperty* alpha = g->propertyState.m_spAlphaProperty;
 		if (alpha && (alpha->flags & NiAlphaProperty::ALPHA_BLEND_MASK)) return FailPass(FbAlphaBias);
 		UInt16 alphaTestFunc = 0u;
-		if (alpha && (alpha->flags & NiAlphaProperty::TEST_ENABLE_MASK)) {
+		const bool alphaTest = alpha && (alpha->flags & NiAlphaProperty::TEST_ENABLE_MASK) != 0u;
+		if (alphaTest) {
 			alphaTestFunc = (UInt16)((alpha->flags >> 10) & 7u);
 			if (alphaTestFunc != 4u && alphaTestFunc != 6u) return FailPass(FbAlphaBias);
 		}
+		const float alphaRef = alphaTest
+			? ((alphaTestFunc == 4u)
+				? ((alpha->alphaTestRef >= 255u) ? 1.01f : ((float)alpha->alphaTestRef + 0.5f) / 255.0f)
+				: ((float)alpha->alphaTestRef / 255.0f))
+			: 0.0f;
 
 		const UInt32 fl0 = pp->ulFlags[0];
 		const UInt32 fl1 = pp->ulFlags[1];
@@ -2807,8 +2941,11 @@ namespace {
 		NiSourceTexture* diffuseTex = *tex[0];
 		NiSourceTexture* rawNormTex = (tex[1] && *tex[1]) ? *tex[1] : nullptr;
 		NiSourceTexture* rawGlowTex = (tex[2] && *tex[2]) ? *tex[2] : nullptr;
+		const bool isPathAlphaFoliage = alphaTest && !isSkinned && !isStaticDecal &&
+			AlphaCoverageMips::IsFoliageTexturePath(diffuseTex->ddsPath1);
 		if (!isSkinned && !(fl0 & BSShaderProperty::Landscape) && TheRenderManager && TheRenderManager->device) {
-			TextureOffload::ObserveWorldTexture(TheRenderManager->device, diffuseTex);
+			if (!isPathAlphaFoliage)
+				TextureOffload::ObserveWorldTexture(TheRenderManager->device, diffuseTex);
 			if (!skipNorm && rawNormTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawNormTex);
 			if (rawGlowTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawGlowTex);
 		}
@@ -2850,8 +2987,14 @@ namespace {
 			if ((sBones.size() / 12u) + skinPrep.totalBones > kMaxBones) return FailPass(FbCapOrMark);
 		}
 
+		const bool useAlphaCovMip = alphaTest && !isSkinned && !isStaticDecal &&
+			(isPathAlphaFoliage || matInfo.plantWind || matInfo.matClass == 5u);
 		UINT diffSlot = 0;
-		if (!RegisterSourceTexture(diffuseTex, diffSlot)) return FailPass(FbTexReg);
+		if (useAlphaCovMip) {
+			if (!RegisterAlphaCoverageTexture(diffuseTex, alphaRef, false, diffSlot)) return FailPass(FbTexReg);
+		} else {
+			if (!RegisterSourceTexture(diffuseTex, diffSlot)) return FailPass(FbTexReg);
+		}
 
 		UINT normSlot = 0;
 		if (!skipNorm) {
@@ -2919,12 +3062,6 @@ namespace {
 		const bool drawCw = stencil && stencil->GetDrawMode() == NiStencilProperty::DRAW_CW;
 		const bool flippedWinding = isSkinned ? drawCw : (((det * sc) < 0.0f) != drawCw);
 		const bool twoSided = (stencil && stencil->GetDrawMode() == NiStencilProperty::DRAW_BOTH) || flippedWinding;
-		const bool alphaTest = alpha && (alpha->flags & NiAlphaProperty::TEST_ENABLE_MASK) != 0u;
-		const float alphaRef = alphaTest
-			? ((alphaTestFunc == 4u)
-				? ((alpha->alphaTestRef >= 255u) ? 1.01f : ((float)alpha->alphaTestRef + 0.5f) / 255.0f)
-				: ((float)alpha->alphaTestRef / 255.0f))
-			: 0.0f;
 
 		const auto* rpv = (const PointShadowForward::RenderPassView*)pass;
 		const bool hasDirLight = (passId != 0xCAu && passId != 0xD1u) &&
@@ -3633,7 +3770,7 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 					if (sGrassBatches.size() >= kMaxGrassBatches || sGrassTufts + patch.tuftCount > 2u * kMaxGrassVisPerBucket) { sGrassFallback++; continue; }
 
 					UINT diffSlot = 0u;
-					if (diffTex && !RegisterSourceTexture(diffTex, diffSlot)) { sGrassFallback++; continue; }
+					if (diffTex && !RegisterAlphaCoverageTexture(diffTex, patch.alphaRef, true, diffSlot)) { sGrassFallback++; continue; }
 					UINT normSlot = 0u;
 					if (grass->NormalMaps.Enabled && patch.normalTex)
 						RegisterRawTexture(patch.normalTex, normSlot);
@@ -4759,10 +4896,27 @@ namespace {
 				}
 
 				UINT diffSlot = 0u;
-				if (wantAlpha && !RegisterSourceTexture(diffuseTex, diffSlot)) {
-					sShadowKeepScratch.push_back(g);
-					fallbackStat++;
-					continue;
+				if (wantAlpha) {
+					const NiAlphaProperty* shAlpha = g->propertyState.m_spAlphaProperty;
+					const bool shAlphaTest = shAlpha && (shAlpha->flags & NiAlphaProperty::TEST_ENABLE_MASK) != 0u &&
+						(shAlpha->flags & NiAlphaProperty::ALPHA_BLEND_MASK) == 0u;
+					const bool useAlphaCovMip = !isSkinned && shAlphaTest &&
+						(hasPlantWind || (diffuseTex && AlphaCoverageMips::IsFoliageTexturePath(diffuseTex->ddsPath1)));
+					bool okTex = false;
+					if (useAlphaCovMip) {
+						const UInt16 fn = (UInt16)((shAlpha->flags >> 10) & 7u);
+						const float ref = (fn == 4u)
+							? ((shAlpha->alphaTestRef >= 255u) ? 1.01f : ((float)shAlpha->alphaTestRef + 0.5f) / 255.0f)
+							: ((float)shAlpha->alphaTestRef / 255.0f);
+						okTex = RegisterAlphaCoverageTexture(diffuseTex, ref, false, diffSlot);
+					} else {
+						okTex = RegisterSourceTexture(diffuseTex, diffSlot);
+					}
+					if (!okTex) {
+						sShadowKeepScratch.push_back(g);
+						fallbackStat++;
+						continue;
+					}
 				}
 
 				const NiStencilProperty* stencil = (const NiStencilProperty*)g->propertyState.m_spStencilProperty;
@@ -5357,9 +5511,26 @@ void RenderReflCubePass(
 			}
 
 			UINT diffSlot = 0u;
-			if (diffuseTex && !RegisterSourceTexture(diffuseTex, diffSlot)) {
-				pushFallback(fbTex);
-				continue;
+			if (diffuseTex) {
+				const NiAlphaProperty* cbAlpha = g->propertyState.m_spAlphaProperty;
+				const bool cbAlphaTest = wantAlpha && !isSkinned && cbAlpha &&
+					(cbAlpha->flags & NiAlphaProperty::TEST_ENABLE_MASK) != 0u &&
+					(cbAlpha->flags & NiAlphaProperty::ALPHA_BLEND_MASK) == 0u &&
+					AlphaCoverageMips::IsFoliageTexturePath(diffuseTex->ddsPath1);
+				bool okTex = false;
+				if (cbAlphaTest) {
+					const UInt16 fn = (UInt16)((cbAlpha->flags >> 10) & 7u);
+					const float ref = (fn == 4u)
+						? ((cbAlpha->alphaTestRef >= 255u) ? 1.01f : ((float)cbAlpha->alphaTestRef + 0.5f) / 255.0f)
+						: ((float)cbAlpha->alphaTestRef / 255.0f);
+					okTex = RegisterAlphaCoverageTexture(diffuseTex, ref, false, diffSlot);
+				} else {
+					okTex = RegisterSourceTexture(diffuseTex, diffSlot);
+				}
+				if (!okTex) {
+					pushFallback(fbTex);
+					continue;
+				}
 			}
 
 			UINT glowSlot = 0u;
@@ -6357,6 +6528,16 @@ void ReleaseResources() {
 	sClaimedGrassPasses.Clear();
 	sGrassPatchCache.clear();
 	sGrassNormalTexSlots.clear();
+	for (auto& kv : sAlphaMipByKey) {
+		if (kv.second.tex) {
+			kv.second.tex->Release();
+			kv.second.tex = nullptr;
+		}
+	}
+	sAlphaMipByKey.clear();
+	sAlphaMipFastCache.clear();
+	sAlphaMipRebuiltCount = 0u;
+	sAlphaMipLoggedCount = 0u;
 	sSourceTexSlots.clear();
 	sGrassBatches.clear();
 	sGrassBatchLods.clear();

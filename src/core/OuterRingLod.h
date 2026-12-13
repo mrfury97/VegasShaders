@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "AssetBank.h"
+#include "AlphaCoverageMips.h"
 #include "MaterialRules.h"
 #include "MaterialResolver.h"
 #include "../NewVegas/nvse/Game.h"
@@ -51,6 +52,7 @@ namespace detail {
 		bool                    failed    = false;
 		uint8_t                 retries   = 0;
 		uint8_t                 bindlessRetries = 0;
+		uint8_t                 alphaCutoffU8 = 0;
 		uint32_t                maxDim    = 1024u;
 		uint64_t                reqId     = 0;
 		uint64_t                submitMs  = 0;
@@ -59,6 +61,7 @@ namespace detail {
 		uint64_t                vramBytes = 0;
 		UINT                    slot      = 0;
 		std::string             path;
+		std::string             cacheKey;
 	};
 
 	struct CellInst {
@@ -431,9 +434,14 @@ namespace detail {
 		}
 	}
 
-	inline int32_t InternTexPath(const std::string& path, uint32_t maxDim) {
+	inline int32_t InternTexPath(const std::string& path, uint32_t maxDim, uint8_t alphaCutoffU8 = 0u) {
 		if (path.empty()) return -1;
-		auto it = TexPathToId.find(path);
+		std::string key = path;
+		if (alphaCutoffU8 > 0u) {
+			key.append("#a");
+			key.append(std::to_string((unsigned)alphaCutoffU8));
+		}
+		auto it = TexPathToId.find(key);
 		if (it != TexPathToId.end()) return it->second;
 		int32_t id = -1;
 		if (!FreeTexIds.empty()) {
@@ -444,13 +452,19 @@ namespace detail {
 			id = (int32_t)Textures.size();
 			Textures.emplace_back();
 		}
-		TexPathToId.emplace(path, id);
-		Textures[id].maxDim = maxDim;
-		Textures[id].path   = path;
+		TexPathToId.emplace(key, id);
+		Textures[id].maxDim        = maxDim;
+		Textures[id].alphaCutoffU8 = alphaCutoffU8;
+		Textures[id].path          = path;
+		Textures[id].cacheKey      = std::move(key);
 		// Request async via AssetBank with HIGH PRIORITY ahead of TextureOffload
 		NvrAssetRequest req = {};
 		req.op     = NVR_ASSET_OP_LOAD_TEXTURE;
 		req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY;
+		if (alphaCutoffU8 > 0u) {
+			req.flags |= NVR_ASSET_TEX_ALPHA_MIPS;
+			req.extra  = (uint32_t)alphaCutoffU8;
+		}
 		req.maxDim = maxDim;
 		strncpy_s(req.relPath, sizeof(req.relPath), path.c_str(), _TRUNCATE);
 		const uint64_t reqId = AssetBank::SubmitRequest(req);
@@ -474,6 +488,10 @@ namespace detail {
 				NvrAssetRequest req = {};
 				req.op     = NVR_ASSET_OP_LOAD_TEXTURE;
 				req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY;
+				if (te.alphaCutoffU8 > 0u) {
+					req.flags |= NVR_ASSET_TEX_ALPHA_MIPS;
+					req.extra  = (uint32_t)te.alphaCutoffU8;
+				}
 				req.maxDim = te.maxDim;
 				strncpy_s(req.relPath, sizeof(req.relPath), te.path.c_str(), _TRUNCATE);
 				const uint64_t reqId = AssetBank::SubmitRequest(req);
@@ -1005,6 +1023,7 @@ namespace detail {
 				const size_t texRegionBytes = (hdr.totalBytes >= hdr.texTableOffset) ? (hdr.totalBytes - hdr.texTableOffset) : 0u;
 				if (hdr.totalBytes <= cc.comp.bufferSize && hdr.texTableOffset >= sizeof(hdr) &&
 				    hdr.texTableOffset <= hdr.totalBytes && hdr.instCount <= maxInsts && hdr.texCount <= texRegionBytes) {
+					std::vector<std::string> localTexPaths(hdr.texCount);
 					std::vector<int32_t> localTexMap(hdr.texCount, -1);
 					const char* tp = (const char*)(bulk + hdr.texTableOffset);
 					const char* tend = (const char*)(bulk + hdr.totalBytes);
@@ -1012,7 +1031,7 @@ namespace detail {
 						const size_t rem = (size_t)(tend - tp);
 						const size_t slen = strnlen(tp, rem);
 						if (slen > 0 && slen < rem) {
-							localTexMap[t] = detail::InternTexPath(std::string(tp, slen), texMaxDim);
+							localTexPaths[t].assign(tp, slen);
 						}
 						tp += slen + 1u;
 					}
@@ -1035,18 +1054,35 @@ namespace detail {
 						memcpy(ci.emit, s.emit, 12);
 						ci.specPower    = s.specPower;
 						ci.envMapScale  = s.envMapScale;
-						auto toTexId = [&](uint32_t idx) -> int16_t {
-							if (idx < localTexMap.size()) {
-								const int32_t tid = localTexMap[idx];
-								if (tid >= 0 && tid <= 32767) return (int16_t)tid;
+						auto toTexId = [&](uint32_t idx, uint8_t alphaCutoffU8) -> int16_t {
+							if (idx >= localTexPaths.size() || localTexPaths[idx].empty()) return -1;
+							int32_t tid = -1;
+							if (alphaCutoffU8 == 0u) {
+								tid = localTexMap[idx];
+								if (tid < 0) {
+									tid = detail::InternTexPath(localTexPaths[idx], texMaxDim, 0u);
+									localTexMap[idx] = tid;
+								}
+							} else {
+								tid = detail::InternTexPath(localTexPaths[idx], texMaxDim, alphaCutoffU8);
 							}
+							if (tid >= 0 && tid <= 32767) return (int16_t)tid;
 							return -1;
 						};
-						ci.diffTexId    = toTexId(s.diffTexIdx);
-						ci.normTexId    = toTexId(s.normTexIdx);
-						ci.glowTexId    = toTexId(s.glowTexIdx);
+						uint8_t diffAlphaCut = 0u;
+						if (s.diffTexIdx < localTexPaths.size() && !localTexPaths[s.diffTexIdx].empty()) {
+							const bool isOuterGrass = (s.flags & 0x00020000u) != 0u;
+							const bool isAlphaTest  = (s.flags & 0x0002u) != 0u;
+							const bool isBush       = (s.xespFlags & 0x40u) != 0u;
+							if (isOuterGrass || (isAlphaTest && (isBush || AlphaCoverageMips::IsFoliageTexturePath(localTexPaths[s.diffTexIdx].c_str())))) {
+								diffAlphaCut = AlphaCoverageMips::QuantizeCutoff(s.alphaRef > 0.0f ? s.alphaRef : 0.5f);
+							}
+						}
+						ci.diffTexId    = toTexId(s.diffTexIdx, diffAlphaCut);
+						ci.normTexId    = toTexId(s.normTexIdx, 0u);
+						ci.glowTexId    = toTexId(s.glowTexIdx, 0u);
 						for (int e = 0; e < 5; e++)
-							ci.extraTexId[e] = toTexId(s.extraTexIdx[e]);
+							ci.extraTexId[e] = toTexId(s.extraTexIdx[e], 0u);
 						ci.refFid       = s.refFid;
 						ci.xespParentFid= s.xespParentFid;
 						ci.xespFlags    = s.xespFlags;
@@ -1317,7 +1353,7 @@ namespace detail {
 					if (pid >= 0 && (size_t)pid < used.size() && !used[pid]) {
 						detail::TexEntry& te = detail::Textures[pid];
 						if (te.reqId) AssetBank::CancelRequest(te.reqId);
-						if (!te.path.empty()) detail::TexPathToId.erase(te.path);
+						if (!te.cacheKey.empty()) detail::TexPathToId.erase(te.cacheKey);
 						te = detail::TexEntry{};
 						detail::FreeTexIds.push_back(pid);
 						detail::PendingTexIds[i] = detail::PendingTexIds.back();
@@ -1330,7 +1366,7 @@ namespace detail {
 					const int32_t rid = detail::RetryTexIds[i];
 					if (rid >= 0 && (size_t)rid < used.size() && !used[rid]) {
 						detail::TexEntry& te = detail::Textures[rid];
-						if (!te.path.empty()) detail::TexPathToId.erase(te.path);
+						if (!te.cacheKey.empty()) detail::TexPathToId.erase(te.cacheKey);
 						te = detail::TexEntry{};
 						detail::FreeTexIds.push_back(rid);
 						detail::RetryTexIds[i] = detail::RetryTexIds.back();
@@ -1349,7 +1385,7 @@ namespace detail {
 					if (te.image) te.image->Release();
 					if (te.remoteId) AssetBank::ReleaseRemoteResource(te.remoteId);
 					detail::LiveTexVramBytes = (detail::LiveTexVramBytes >= te.vramBytes) ? (detail::LiveTexVramBytes - te.vramBytes) : 0ull;
-					if (!te.path.empty()) detail::TexPathToId.erase(te.path);
+					if (!te.cacheKey.empty()) detail::TexPathToId.erase(te.cacheKey);
 					te = detail::TexEntry{};
 					detail::FreeTexIds.push_back((int32_t)ti);
 				}

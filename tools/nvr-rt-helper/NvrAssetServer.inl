@@ -7,6 +7,7 @@
 #include "NvrAssetDds.inl"
 #include "NvrAssetEsm.inl"
 #include "NvrAssetNif.inl"
+#include "../../src/core/AlphaCoverageMips.h"
 
 namespace NvrAsset {
 
@@ -169,6 +170,11 @@ private:
 			job.failStatus = -2;
 			strncpy_s(job.failDetail, sizeof(job.failDetail), "not found", _TRUNCATE);
 			return;
+		}
+		if ((job.req.flags & NVR_ASSET_TEX_ALPHA_MIPS) != 0u) {
+			const uint32_t cutByte = (job.req.extra & 0xFFu);
+			const float cutoff = (cutByte > 0u) ? ((float)cutByte / 255.0f) : 0.5f;
+			AlphaCoverageMips::RebuildDdsInPlace(job.rawFile, cutoff);
 		}
 		if (!NvrDds::Parse(job.rawFile, job.req.minMip, job.req.maxDim, job.dds) || !job.dds.dstPayloadBytes) {
 			std::vector<uint8_t>().swap(job.rawFile);

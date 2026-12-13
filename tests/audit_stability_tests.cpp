@@ -13,6 +13,7 @@
 #include "../src/core/MaterialResolver.h"
 #include "../src/core/MaterialPayload.h"
 #include "../src/core/GrassCardLod.h"
+#include "../src/core/AlphaCoverageMips.h"
 
 #include <algorithm>
 #include <cmath>
@@ -833,6 +834,187 @@ static void TestGrassCardLodAndThinning() {
 	std::printf("PASS: TestGrassCardLodAndThinning\n");
 }
 
+static void WriteU32LE(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4u); }
+
+static void TestAlphaCoverageMips() {
+	auto makeDds = [](uint32_t w, uint32_t h, uint32_t mips, uint32_t fourCC, uint32_t dxgiFmt, bool isRgba) {
+		const bool dx10 = (fourCC == 0x30315844u);
+		const size_t hdrSize = dx10 ? 148u : 128u;
+		size_t dataSize = 0u;
+		uint32_t mw = w, mh = h;
+		for (uint32_t m = 0u; m < mips; ++m) {
+			dataSize += isRgba ? ((size_t)mw * mh * 4u) : (((size_t)(mw + 3u) / 4u) * ((size_t)(mh + 3u) / 4u) * 16u);
+			mw = (std::max)(1u, mw >> 1u);
+			mh = (std::max)(1u, mh >> 1u);
+		}
+		std::vector<uint8_t> dds(hdrSize + dataSize, 0u);
+		WriteU32LE(dds.data() + 0u, 0x20534444u); // "DDS "
+		WriteU32LE(dds.data() + 4u, 124u);
+		WriteU32LE(dds.data() + 8u, 0x00021007u); // CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT
+		WriteU32LE(dds.data() + 12u, h);
+		WriteU32LE(dds.data() + 16u, w);
+		WriteU32LE(dds.data() + 28u, mips);
+		WriteU32LE(dds.data() + 76u, 32u);
+		if (isRgba && !dx10) {
+			WriteU32LE(dds.data() + 80u, 0x41u); // RGB|ALPHAPIXELS
+			WriteU32LE(dds.data() + 88u, 32u);
+			WriteU32LE(dds.data() + 92u, 0x00FF0000u);
+			WriteU32LE(dds.data() + 96u, 0x0000FF00u);
+			WriteU32LE(dds.data() + 100u, 0x000000FFu);
+			WriteU32LE(dds.data() + 104u, 0xFF000000u);
+		} else {
+			WriteU32LE(dds.data() + 80u, 0x4u); // FOURCC
+			WriteU32LE(dds.data() + 84u, fourCC);
+		}
+		WriteU32LE(dds.data() + 108u, 0x00401008u);
+		if (dx10) {
+			WriteU32LE(dds.data() + 128u, dxgiFmt);
+			WriteU32LE(dds.data() + 132u, 3u); // 2D
+			WriteU32LE(dds.data() + 140u, 1u); // arraySize=1
+		}
+		return dds;
+	};
+
+	// 1. BC3 (DXT5) mixed-density grass atlas (128x128, 7 mips): left half dense (~50%), right half sparse thin 1px blades (~12.5%),
+	//    with broken zeroed alpha on mips 1..6 and distinct sentinel RGB bytes on every block.
+	{
+		const uint32_t W = 128u, H = 128u, M = 7u;
+		auto dds = makeDds(W, H, M, 0x35545844u, 0u, false); // DXT5
+		std::vector<uint8_t> a0(W * H, 0u);
+		for (uint32_t y = 0u; y < H; ++y) {
+			for (uint32_t x = 0u; x < W; ++x) {
+				if (x < W / 2u) {
+					// Dense half: varied-width leafy tufts (~50% coverage, non-uniform histogram across mip 1)
+					const uint32_t h = (x * 7u + y * 13u) % 16u;
+					const uint32_t blade = (x % 8u);
+					a0[y * W + x] = (blade < 4u || (blade == 4u && h < 4u)) ? 255u : ((blade == 4u && h < 8u) ? 96u : 0u);
+				} else {
+					// Sparse thin grass stalks: 1-2px wide with soft edges (~18% coverage)
+					const uint32_t blade = (x % 8u);
+					a0[y * W + x] = (blade == 0u || (blade == 1u && (y % 2u) == 0u)) ? 255u : ((blade == 1u) ? 96u : 0u);
+				}
+			}
+		}
+		AlphaCoverageMips::detail::EncodeBC3AlphaPlaneInPlace(dds.data() + 128u, W, H, a0.data());
+		// Paint recognizable RGB bytes into every BC3 block across ALL mips (leaves mips 1..6 alpha at 0)
+		size_t off = 128u;
+		uint32_t mw = W, mh = H;
+		for (uint32_t m = 0u; m < M; ++m) {
+			const size_t blkCount = ((size_t)(mw + 3u) / 4u) * ((size_t)(mh + 3u) / 4u);
+			for (size_t b = 0u; b < blkCount; ++b) {
+				for (int k = 8; k < 16; ++k)
+					dds[off + b * 16u + k] = (uint8_t)((m * 37u + b * 13u + k) & 0xFFu);
+			}
+			off += blkCount * 16u;
+			mw = (std::max)(1u, mw >> 1u);
+			mh = (std::max)(1u, mh >> 1u);
+		}
+		const std::vector<uint8_t> orig = dds;
+
+		const auto res = AlphaCoverageMips::RebuildDdsInPlace(dds, 0.5f);
+		CHECK(res.rebuilt && res.mipsRebuilt == M - 1u, "BC3 rebuild failed (rebuilt=%d mips=%u)", res.rebuilt ? 1 : 0, res.mipsRebuilt);
+		CHECK(res.deepestBeforeCov == 0.0f && res.deepestAfterCov > 0.0f,
+			"BC3 deepest mip should recover from 0.0 (before=%.3f after=%.3f)", res.deepestBeforeCov, res.deepestAfterCov);
+
+		// Mip 0 must be 100% bit-identical
+		const size_t mip0Bytes = (W / 4u) * (H / 4u) * 16u;
+		CHECK(std::memcmp(dds.data() + 128u, orig.data() + 128u, mip0Bytes) == 0, "BC3 mip 0 was modified!");
+
+		// RGB halves (bytes 8..15) of EVERY block across mips 1..6 must be 100% bit-identical
+		off = 128u + mip0Bytes;
+		mw = W / 2u; mh = H / 2u;
+		for (uint32_t m = 1u; m < M; ++m) {
+			const size_t blkCount = ((size_t)(mw + 3u) / 4u) * ((size_t)(mh + 3u) / 4u);
+			for (size_t b = 0u; b < blkCount; ++b) {
+				if (std::memcmp(dds.data() + off + b * 16u + 8u, orig.data() + off + b * 16u + 8u, 8u) != 0) {
+					CHECK(false, "BC3 RGB block corrupted at mip %u blk %zu", m, b);
+					break;
+				}
+			}
+			// Check local coverage preservation on mip 1 (64x64): dense left half ~50%, sparse right half ~12.5%
+			if (m == 1u) {
+				std::vector<uint8_t> dec;
+				AlphaCoverageMips::detail::DecodeBC3AlphaPlane(dds.data() + off, mw, mh, dec);
+				size_t hitL = 0u, hitR = 0u;
+				for (uint32_t y = 0u; y < mh; ++y) {
+					for (uint32_t x = 0u; x < mw; ++x) {
+						if (dec[y * mw + x] >= res.cutoffU8) {
+							if (x < mw / 2u) ++hitL; else ++hitR;
+						}
+					}
+				}
+				const float covL = (float)hitL / (float)(mw * mh / 2u);
+				const float covR = (float)hitR / (float)(mw * mh / 2u);
+				CHECK(covL >= 0.40f && covL <= 0.65f, "BC3 mip 1 dense half coverage drifted: %.3f", covL);
+				CHECK(covR >= 0.10f && covR <= 0.30f, "BC3 mip 1 sparse half coverage collapsed: %.3f", covR);
+			}
+			off += blkCount * 16u;
+			mw = (std::max)(1u, mw >> 1u);
+			mh = (std::max)(1u, mh >> 1u);
+		}
+	}
+
+	// 2. BC2 (DXT3) with DX10 header (DXGI_FORMAT_BC2_UNORM_SRGB = 75)
+	{
+		auto dds = makeDds(32u, 32u, 5u, 0x30315844u, 75u, false);
+		std::vector<uint8_t> a0(32u * 32u, 0u);
+		for (uint32_t y = 0u; y < 32u; ++y)
+			for (uint32_t x = 0u; x < 32u; ++x)
+				a0[y * 32u + x] = ((x % 4u) == 0u) ? 255u : 0u; // 25% coverage
+		AlphaCoverageMips::detail::EncodeBC2AlphaPlaneInPlace(dds.data() + 148u, 32u, 32u, a0.data());
+		const auto res = AlphaCoverageMips::RebuildDdsInPlace(dds, 0.5f);
+		CHECK(res.rebuilt && res.mipsRebuilt == 4u && res.deepestAfterCov > 0.0f,
+			"BC2 DX10 rebuild failed (rebuilt=%d after=%.3f)", res.rebuilt ? 1 : 0, res.deepestAfterCov);
+	}
+
+	// 3. RGBA8 rebuild leaves RGB bytes untouched
+	{
+		auto dds = makeDds(32u, 32u, 4u, 0u, 0u, true);
+		for (uint32_t i = 0u; i < 32u * 32u; ++i) {
+			dds[128u + i * 4u + 0u] = 0x11u;
+			dds[128u + i * 4u + 1u] = 0x22u;
+			dds[128u + i * 4u + 2u] = 0x33u;
+			dds[128u + i * 4u + 3u] = ((i % 4u) == 0u) ? 255u : 0u;
+		}
+		// Sentinel RGB on mip 1 (16x16)
+		const size_t mip1Off = 128u + 32u * 32u * 4u;
+		for (uint32_t i = 0u; i < 16u * 16u; ++i) {
+			dds[mip1Off + i * 4u + 0u] = 0xAAu;
+			dds[mip1Off + i * 4u + 1u] = 0xBBu;
+			dds[mip1Off + i * 4u + 2u] = 0xCCu;
+		}
+		const auto res = AlphaCoverageMips::RebuildDdsInPlace(dds, 0.5f);
+		CHECK(res.rebuilt && res.mipsRebuilt == 3u, "RGBA8 rebuild failed");
+		for (uint32_t i = 0u; i < 16u * 16u; ++i) {
+			if (dds[mip1Off + i * 4u + 0u] != 0xAAu || dds[mip1Off + i * 4u + 1u] != 0xBBu || dds[mip1Off + i * 4u + 2u] != 0xCCu) {
+				CHECK(false, "RGBA8 RGB bytes corrupted at pixel %u", i);
+				break;
+			}
+		}
+	}
+
+	// 4. Fully opaque BC3 must early-out untouched
+	{
+		auto dds = makeDds(16u, 16u, 4u, 0x35545844u, 0u, false);
+		std::vector<uint8_t> a0(16u * 16u, 255u);
+		AlphaCoverageMips::detail::EncodeBC3AlphaPlaneInPlace(dds.data() + 128u, 16u, 16u, a0.data());
+		const auto orig = dds;
+		const auto res = AlphaCoverageMips::RebuildDdsInPlace(dds, 0.5f);
+		CHECK(!res.rebuilt && dds == orig, "Fully opaque texture should early-out untouched");
+	}
+
+	// 5. Foliage path classifier
+	CHECK(AlphaCoverageMips::IsFoliageTexturePath("textures\\landscape\\grass\\ccon_v15_summer.dds"), "Grass path missed");
+	CHECK(AlphaCoverageMips::IsFoliageTexturePath("Data\\Textures\\Trees\\TreePine01.dds"), "Tree foliage path missed");
+	CHECK(AlphaCoverageMips::IsFoliageTexturePath("textures/plants/wastelandshrub01.dds"), "Shrub path missed");
+	CHECK(!AlphaCoverageMips::IsFoliageTexturePath("textures\\trees\\pinebark01.dds"), "Bark must be excluded");
+	CHECK(!AlphaCoverageMips::IsFoliageTexturePath("textures\\architecture\\housewall.dds"), "Wall must be excluded");
+	CHECK(!AlphaCoverageMips::IsFoliageTexturePath("textures\\effects\\smoke01.dds"), "Smoke particle must be excluded");
+	CHECK(!AlphaCoverageMips::IsFoliageTexturePath("textures\\clutter\\fence01.dds"), "Fence must be excluded");
+
+	std::printf("PASS: TestAlphaCoverageMips\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -850,6 +1032,7 @@ int main() {
 	TestGdwPhase4Invariants();
 	TestGdwGrassRtMirror();
 	TestGrassCardLodAndThinning();
+	TestAlphaCoverageMips();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

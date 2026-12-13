@@ -55,6 +55,7 @@ enum NvrAssetTexFlags : uint32_t {
 	NVR_ASSET_TEX_ALLOW_BSA     = 1u << 1,
 	NVR_ASSET_TEX_PREFER_LOOSE  = 1u << 2,
 	NVR_ASSET_TEX_HIGH_PRIORITY = 1u << 3,
+	NVR_ASSET_TEX_ALPHA_MIPS    = 1u << 4, // Rebuild mips 1..N alpha coverage in-place (cutoff u8 in req.extra & 0xFF)
 };
 
 struct NvrAssetRequest {
