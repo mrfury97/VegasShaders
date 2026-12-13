@@ -1,4 +1,5 @@
 #include "MaterialEditor.h"
+#include "EyeMesh.h"
 #include "DdsTranscode.h"
 #include "MenuWidgets.h"
 #include "Paths.h"
@@ -299,7 +300,7 @@ bool ExtractPartFromGeometry(NiGeometry* g, TargetPart& out) {
 	if (out.envMaskD3D) out.envMaskD3D->AddRef();
 	if (norm && norm->ddsPath1) out.normNormal = MaterialRules::Normalize(norm->ddsPath1);
 	if (mask && mask->ddsPath1) out.normEnvMask = MaterialRules::Normalize(mask->ddsPath1);
-	const UInt32 fl = prop->ulFlags[0];
+	const UInt32 fl = EyeMesh::Flags(prop);
 	out.hasSpecular = (fl & BSShaderProperty::Specular) != 0;
 	out.hasEnvMap = (fl & (1u << BSSP_ENVIRONMENT_MAPPING)) != 0 &&
 	                !(fl & ((1u << BSSP_FACEGEN) | (1u << BSSP_HAIR) | (1u << BSSP_EYE_ENVIRONMENT_MAPPING) | (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING)));
@@ -1069,6 +1070,20 @@ bool RayTriangleHit(const NiPoint3& orig, const NiPoint3& dir,
 	return true;
 }
 
+// UNOFFICIAL 2026-12-08: true when the geometry keeps CPU-side triangles TestGeometryExact can read (a miss there is a real miss).
+bool CanTestExact(NiGeometry* g) {
+	const NiGeometryData* gd = g ? g->geomData : nullptr;
+	if (!gd || !gd->m_pkVertex || gd->m_usVertices < 3) return false;
+	const NiGeometryBufferData* bd = gd->m_pkBuffData;
+	if (!bd || !bd->IndexArray || bd->IndexCount < 3 || bd->TriCount == 0) return false;
+	return bd->PrimitiveType == D3DPT_TRIANGLELIST || bd->PrimitiveType == D3DPT_TRIANGLESTRIP;
+}
+
+// Distant LOD meshes (land and object LOD) are not editable PBR targets and are huge: never let them win a pick.
+bool IsLodPart(const TargetPart& part) {
+	return part.normDiffuse.compare(0, 13, "textures\\lod\\") == 0 || part.normDiffuse.find("\\lod\\") != std::string::npos;
+}
+
 bool TestGeometryExact(NiGeometry* g, const NiPoint3& rayOrig, const NiPoint3& rayDir, float maxDist, float& outT) {
 	const NiGeometryData* gd = g ? g->geomData : nullptr;
 	if (!gd || !gd->m_pkVertex || gd->m_usVertices < 3) return false;
@@ -1131,31 +1146,57 @@ bool TestGeometryExact(NiGeometry* g, const NiPoint3& rayOrig, const NiPoint3& r
 	return hit;
 }
 
+// UNOFFICIAL 2026-12-08: counts for the log line a failed pick writes, and whether grouping nodes' bounding spheres may prune
+// (the second pass ignores them, in case the game left a parent's bound stale; owner: no object could be picked, in or out).
+struct PickStats { UInt32 nodes = 0, pruned = 0, culled = 0, geoms = 0, editable = 0, exact = 0, sphere = 0; };
+static PickStats sPick;
+static bool sPickPruneNodes = true;
+
 void RaycastSceneNode(NiAVObject* obj, const NiPoint3& orig, const NiPoint3& dir, const NiAVObject* fpRoot,
                       std::unordered_set<const void*>& visited, NiGeometry*& bestExact, float& bestExactT,
                       NiGeometry*& bestSphere, float& bestSphereT, int depth) {
 	if (!obj || depth > 48 || !visited.insert(obj).second) return;
-	if (obj == fpRoot || (obj->m_flags & NiAVObject::NiFlags::APP_CULLED)) return;
+	sPick.nodes++;
+	if (obj == fpRoot || (obj->m_flags & NiAVObject::NiFlags::APP_CULLED)) { sPick.culled++; return; }
 
-	if (obj->m_kWorldBound && obj->m_kWorldBound->Radius > 0.01f) {
+	const bool isGeom = obj->IsGeometry();
+	if ((sPickPruneNodes || isGeom) && obj->m_kWorldBound && obj->m_kWorldBound->Radius > 0.01f) {
 		float sphereT = 0.0f;
-		if (!RaySphereHit(orig, dir, obj->m_kWorldBound->Center, obj->m_kWorldBound->Radius, sphereT) || sphereT >= bestExactT)
-			return;
+		if (!RaySphereHit(orig, dir, obj->m_kWorldBound->Center, obj->m_kWorldBound->Radius, sphereT) || sphereT >= bestExactT) {
+			sPick.pruned++;
+			// a geometry's own sphere may be stale too: on the second pass it still gets the triangle test below
+			if (!isGeom || sPickPruneNodes) return;
+		}
 	}
 
-	if (obj->IsGeometry()) {
+	if (isGeom) {
 		NiGeometry* g = (NiGeometry*)obj;
+		sPick.geoms++;
 		TargetPart probe;
-		if (ExtractPartFromGeometry(g, probe)) {
+		if (ExtractPartFromGeometry(g, probe) && !IsLodPart(probe)) {
+			sPick.editable++;
 			float t = 0.0f;
-			if (!g->skinInstance && TestGeometryExact(g, orig, dir, bestExactT, t)) {
-				bestExact = g;
-				bestExactT = t;
+			// UNOFFICIAL 2026-12-08: geometry with CPU triangles is judged by its triangles only (a miss is a miss). Only skinned or
+			// triangle-less geometry falls back to its bounding sphere, ranked by the ray's closest approach to the centre, so a big
+			// sphere the camera stands inside (entry distance 0) no longer beats everything (owner: every click picked one LOD piece).
+			if (!g->skinInstance && CanTestExact(g)) {
+				if (TestGeometryExact(g, orig, dir, bestExactT, t)) {
+					sPick.exact++;
+					bestExact = g;
+					bestExactT = t;
+				}
 			} else if (g->m_kWorldBound && g->m_kWorldBound->Radius > 0.01f) {
+				const NiBound* b = g->m_kWorldBound;
 				float sphereEntryT = 0.0f;
-				if (RaySphereHit(orig, dir, g->m_kWorldBound->Center, g->m_kWorldBound->Radius, sphereEntryT) && sphereEntryT < bestSphereT) {
-					bestSphere = g;
-					bestSphereT = sphereEntryT;
+				if (RaySphereHit(orig, dir, b->Center, b->Radius, sphereEntryT)) {
+					const float along = (b->Center.x - orig.x) * dir.x + (b->Center.y - orig.y) * dir.y + (b->Center.z - orig.z) * dir.z;
+					// (2026-12-09 audit) centre behind the camera: rank by where the ray leaves the sphere, not 0, so it cannot beat real hits
+					const float rankT = (along >= 0.0f) ? (std::max)(sphereEntryT, along) : along + b->Radius;
+					if (rankT < bestSphereT) {
+						sPick.sphere++;
+						bestSphere = g;
+						bestSphereT = rankT;
+					}
 				}
 			}
 		}
@@ -1210,15 +1251,37 @@ bool TryPickSceneObjectUnderCursor() {
 	if (!root) return false;
 
 	const NiAVObject* fpRoot = Player ? Player->firstPersonNiNode : nullptr;
-	std::unordered_set<const void*> visited;
 	NiGeometry* bestExact = nullptr;
 	NiGeometry* bestSphere = nullptr;
 	float bestExactT = 16000.0f;
 	float bestSphereT = 16000.0f;
-	RaycastSceneNode(root, orig, dir, fpRoot, visited, bestExact, bestExactT, bestSphere, bestSphereT, 0);
+	// UNOFFICIAL 2026-12-08: one full walk of the scene graph (WorldSceneGraph: the world's ShadowSceneNode is below it) that trusts
+	// no grouping node's bounding sphere: the log showed the world node's own bound is stale, so pruning by bounds dropped the
+	// whole scene at the root on every click. About 15-19 thousand nodes per click. (pass 0 = the old pruning walk, kept off.)
+	for (int pass = 1; pass < 2; ++pass) {
+		sPick = PickStats();
+		sPickPruneNodes = pass == 0;
+		NiNode* walkRoot = (pass == 1 && WorldSceneGraph) ? WorldSceneGraph : root;
+		std::unordered_set<const void*> visited;
+		RaycastSceneNode(walkRoot, orig, dir, fpRoot, visited, bestExact, bestExactT, bestSphere, bestSphereT, 0);
+		Logger::Log("Material editor pick: %s (%u nodes, %u culled, %u geometries, %u editable, %u triangle hits, %u bound-only hits)",
+			(bestExact || bestSphere) ? "found one" : "found nothing", sPick.nodes, sPick.culled, sPick.geoms, sPick.editable, sPick.exact, sPick.sphere);
+	}
+	sPickPruneNodes = true;
 
 	NiGeometry* hitGeo = (bestSphere && (!bestExact || bestSphereT < bestExactT)) ? bestSphere : bestExact;
-	if (!hitGeo) return false;
+	if (hitGeo) {
+		TargetPart named;
+		if (ExtractPartFromGeometry(hitGeo, named))
+			Logger::Log("Material editor pick: %s '%s' (%s) at %.0f units", hitGeo == bestExact ? "triangle hit" : "bound-only hit",
+				hitGeo->m_pcName ? hitGeo->m_pcName : "?", named.normDiffuse.c_str(), hitGeo == bestExact ? bestExactT : bestSphereT);
+	}
+	if (!hitGeo) {
+		Logger::Log("Material editor pick: nothing under the cursor at %.0f,%.0f of %.0fx%.0f; camera %.0f %.0f %.0f, ray %.2f %.2f %.2f, frustum %.3f %.3f %.3f %.3f",
+			io.MousePos.x, io.MousePos.y, io.DisplaySize.x, io.DisplaySize.y, orig.x, orig.y, orig.z, dir.x, dir.y, dir.z,
+			cam->Frustum.Left, cam->Frustum.Right, cam->Frustum.Top, cam->Frustum.Bottom);
+		return false;
+	}
 
 	TargetPart hitPart;
 	if (!ExtractPartFromGeometry(hitGeo, hitPart)) return false;
@@ -1662,13 +1725,29 @@ void DrawEditorBody(bool insideFloating) {
 
 	// Part / texture dropdown
 	if (S.selectedPartIdx >= (int)S.parts.size()) S.selectedPartIdx = 0;
-	std::string previewLabel = S.parts[S.selectedPartIdx].meshName + "  [" + FileNameOf(S.parts[S.selectedPartIdx].normDiffuse) + "]";
+	// UNOFFICIAL 2026-12-08: mesh names go through PartLabel: ImGui stops drawing a label at "##" and a line break pushes it out of
+	// the box (owner: the drop-down stayed blank for the equipped weapon while the Diffuse line below showed its texture).
+	auto PartLabel = [](const TargetPart& part, bool fullPath) {
+		std::string name = part.meshName;
+		for (char& c : name) if ((unsigned char)c < 32) c = ' ';
+		for (size_t at = name.find("##"); at != std::string::npos; at = name.find("##", at)) name.replace(at, 2, "# ");
+		const size_t first = name.find_first_not_of(' ');
+		name = first == std::string::npos ? std::string() : name.substr(first);
+		if (name.empty()) name = "(unnamed)";
+		std::string path = fullPath ? part.normDiffuse : FileNameOf(part.normDiffuse);
+		for (size_t at = path.find("##"); at != std::string::npos; at = path.find("##", at)) path.replace(at, 2, "# ");
+		return name + "  [" + path + "]";
+	};
+	std::string previewLabel = PartLabel(S.parts[S.selectedPartIdx], false);
 	ImGui::SetNextItemWidth(-1.0f);
 	if (ImGui::BeginCombo("##mated_part", previewLabel.c_str())) {
 		for (int i = 0; i < (int)S.parts.size(); ++i) {
 			const bool isSel = (i == S.selectedPartIdx);
-			std::string item = S.parts[i].meshName + "  [" + S.parts[i].normDiffuse + "]";
-			if (ImGui::Selectable(item.c_str(), isSel)) {
+			std::string item = PartLabel(S.parts[i], true);
+			ImGui::PushID(i);
+			const bool picked = ImGui::Selectable(item.c_str(), isSel);
+			ImGui::PopID();
+			if (picked) {
 				S.selectedPartIdx = i;
 				S.loadedRmaosPath.clear();
 				SyncStateForSelectedPart();

@@ -36,6 +36,7 @@
 #include "../../core/PlantWind.h"	// UNOFFICIAL 2026-10-20 plant wind ([Shaders.Plants.Wind])
 #include "../../core/EffectSelfTest.h"
 #include "../../core/MaterialRules.h"
+#include "../../core/EyeMesh.h"	// UNOFFICIAL 2026-12-09: eyes without the eye flag (Character Kit Remake)
 #include "../../core/MaterialResolver.h"
 #include "../../core/MaterialEditor.h"
 #include "../../core/PbrPop.h"	// UNOFFICIAL 2026-10-18 PBR pop-in: SpecularFade, SpecularLODPasses (+ test diagnostic)
@@ -1978,7 +1979,7 @@ namespace MaterialRulesDraw {
 			ByTexture[diffuse] = { std::string(diffuse->ddsPath1), pathMatch, frame };
 		}
 
-		const UInt32 flags = property->ulFlags[0];
+		const UInt32 flags = EyeMesh::Flags(property);	// (2026-12-09: + the eye bit for eyes without it)
 		// UNOFFICIAL 2026-11-30 LeanHooks (engine-cpu-2x): the mesh-name probe string and the class-name flags (MeshKeywordRule,
 		// MaterialRules::Table::RefineWithMesh), the same answers; frame thread only (MeshNameProbe is one string).
 		const bool lean = LeanHooks::On && LeanHooks::OnFrameThread();
@@ -2944,7 +2945,7 @@ namespace RmaosDraw {
 				env[0] = 1.0f;
 				env[3] = EnvData::NoMask;
 				if ((vtable == 0x10AE0D0 || vtable == 0x10B9910) && !(property->ulFlags[0] & BSShaderProperty::Landscape)) {
-					const UInt32 flags = property->ulFlags[0];
+					const UInt32 flags = EyeMesh::Flags(property);	// (2026-12-09: + the eye bit for eyes without it)
 					// UNOFFICIAL 2026-11-09 (a tester's path-traced character: head and hair came out as polished gold with FromGameData on):
 					// hair and FaceGen heads are never made metal by the flag (hair meshes carry it for a faint sheen; with no mask the
 					// whole surface took the flag's full strength), and the flag's strength is scaled (FromGameDataAmount)
@@ -2997,7 +2998,7 @@ namespace RmaosDraw {
 		NiGeometry* geo = pass->geometry;
 		BSShaderProperty* prop = geo ? (BSShaderProperty*)geo->GetProperty(NiProperty::PropertyType::kType_Shade) : nullptr;
 		if (!prop) return false;
-		const UInt32 flags = prop->ulFlags[0];
+		const UInt32 flags = EyeMesh::Flags(prop);
 		return (flags & ((1u << BSSP_EYE_ENVIRONMENT_MAPPING) | (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING))) == 0;
 	}
 
@@ -4810,7 +4811,7 @@ namespace GameEyes {
 		ProbePass = nullptr;
 		if (!pass || !pass->geometry) return;
 		const BSShaderProperty* prop = static_cast<const BSShaderProperty*>(((NiGeometry*)pass->geometry)->GetProperty(NiProperty::kType_Shade));
-		const bool eye = prop && prop->GetFlag(BSSP_EYE_ENVIRONMENT_MAPPING);
+		const bool eye = EyeMesh::Is(prop);	// (2026-12-09: the flag, or a texture under characters\eyes\)
 		if (eye) ProbePass = pass;
 		// UNOFFICIAL 2026-11-09 EnvProbe: env-mapped objects (BSS1 Environment_Mapping 0x80), each texture set once (at most 60 a session):
 		// the flag words, the cube and mask slots, the property's floats past the textures (to find the env-map scale)
@@ -5936,7 +5937,7 @@ static void GpuWorldQueryMaterial(NiGeometry* geometry, const NiSourceTexture* d
 		BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
 		if (property && property->IsLightingProperty()) {
 			const BSShaderPPLightingProperty* lighting = (const BSShaderPPLightingProperty*)property;
-			const UInt32 flags = property->ulFlags[0];
+			const UInt32 flags = EyeMesh::Flags(property);	// (2026-12-09: + the eye bit for eyes without it, matching MaterialRulesDraw)
 			in.signals.IsFaceGen = (flags & (1u << BSSP_FACEGEN)) != 0;
 			in.signals.IsHair = (flags & (1u << BSSP_HAIR)) != 0;
 			in.signals.IsEyeEnv = (flags & (1u << BSSP_EYE_ENVIRONMENT_MAPPING)) != 0;

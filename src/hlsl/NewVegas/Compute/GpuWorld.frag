@@ -3,6 +3,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : enable
 #extension GL_EXT_nonuniform_qualifier : require
+#define GW_STAGE_FRAG 1
 #include "GpuWorldCommon.glsl"
 #ifdef GPU_WORLD_OPAQUE
 layout(early_fragment_tests) in;

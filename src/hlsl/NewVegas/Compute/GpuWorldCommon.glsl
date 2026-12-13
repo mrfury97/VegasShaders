@@ -180,12 +180,14 @@ float triangleFlip(vec3 n, vec3 p, vec3 face) {
     return test > 0.0 ? -1.0 : 1.0;
 }
 
+#ifdef GW_STAGE_FRAG
 float specularAAKernel(vec3 n) {
     const vec3 dnDx = dFdx(n);
     const vec3 dnDy = dFdy(n);
     const float v = dot(dnDx, dnDx) + dot(dnDy, dnDy);
     return (v > 0.0 && v < 1.0e12) ? min(0.045, 0.08 * v) : 0.0;
 }
+#endif
 
 float applySpecularAA(float kernelRough, float r) {
     return sqrt(clamp(r * r + kernelRough, 0.0, 1.0));

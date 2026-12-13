@@ -532,6 +532,7 @@ namespace BloodFluid {
 	};
 
 	// Distal offset (world units) along the intact stump bone axis to reach the open cut wound.
+	// (2026-12-09 round 2: only when no cut-joint offset was stored, see LimbRest.)
 	inline constexpr float kStumpDistal[16] = {
 		0.0f, 6.5f, 6.5f, 7.5f, 14.5f, 7.5f, 14.5f, 6.5f, 18.5f, 16.5f, 6.5f, 18.5f, 16.5f, 6.5f, 0.0f, 0.0f
 	};
@@ -540,6 +541,142 @@ namespace BloodFluid {
 	inline constexpr int kLimbGroup[16] = {
 		-1, 0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 0, -1, -1
 	};
+
+	// UNOFFICIAL 2026-12-09 round 2 (owner: "geysers come out of the giblets"). The joint each cut bit severs: it and its children
+	// leave with the giblet, its parent (kStumpNode) stays on the body. Actor_DismemberLimb (FNV 0x008B52A0) collects the limb
+	// part's bone nodes, clones the part into a "DismemberedLimb*" node attached last under the actor's root and throws it with an
+	// impulse. The parent bone never belongs to the giblet, so the spurt is placed from it.
+	inline const char* const kCutChildNode[16] = {
+		nullptr,
+		"Bip01 Head",        // 1:  Head1 (2 and 13 collapse onto 1)
+		nullptr,
+		"Bip01 L UpperArm",  // 3:  L UpperArm, parent L Clavicle
+		"Bip01 L Forearm",   // 4:  L Forearm, parent L UpperArm
+		"Bip01 R UpperArm",  // 5
+		"Bip01 R Forearm",   // 6
+		"Bip01 L Thigh",     // 7:  L Thigh, parent Pelvis
+		"Bip01 L Calf",      // 8:  L Calf, parent L Thigh
+		"Bip01 L Foot",      // 9:  L Foot, parent L Calf
+		"Bip01 R Thigh",     // 10
+		"Bip01 R Calf",      // 11
+		"Bip01 R Foot",      // 12
+		nullptr, nullptr, nullptr
+	};
+
+	// UNOFFICIAL 2026-12-09 round 7 (owner: geysers sometimes do not follow the logical direction): the next joint down the cut limb.
+	// Cut joint -> this node is the line the lost limb ran along, so the spurt leaves the stump where the limb was (a thigh cut points
+	// down the leg, not sideways out of the pelvis along the pelvis -> hip offset that round 2 used).
+	inline const char* const kCutGrandNode[16] = {
+		nullptr,
+		nullptr,             // 1:  Head (the neck -> head offset already points out of the neck)
+		nullptr,
+		"Bip01 L Forearm",   // 3:  L UpperArm -> elbow
+		"Bip01 L Hand",      // 4:  L Forearm -> wrist
+		"Bip01 R Forearm",   // 5
+		"Bip01 R Hand",      // 6
+		"Bip01 L Calf",      // 7:  L Thigh -> knee
+		"Bip01 L Foot",      // 8:  L Calf -> ankle
+		"Bip01 L Toe0",      // 9:  L Foot -> toes
+		"Bip01 R Calf",      // 10
+		"Bip01 R Foot",      // 11
+		"Bip01 R Toe0",      // 12
+		nullptr, nullptr, nullptr
+	};
+
+	// Where each cut joint sits in its parent's own space, recorded while that limb chain is whole. After the cut the spurt sits at
+	// parent world transform x this offset (the stump end on the body) and leaves along it, so it follows the body, never the giblet.
+	// Bone offsets are skeleton constants, so living actors are recorded too (a kill shot cuts the limb before the first corpse walk).
+	struct LimbRest {
+		float  off[16][3] = {};	// child origin in the parent's local space (parent world scale removed)
+		bool   have[16] = {};
+		float  dir[16][3] = {};	// round 7: cut joint -> next joint down the limb, in the parent's local space (unit length)
+		bool   haveDir[16] = {};
+		double time = -1e9;
+	};
+	inline std::unordered_map<UInt32, LimbRest> LimbRests;
+	inline double WalkClock = 0.0;	// ReadActors' clock, for LimbRest.time
+
+	inline bool IsGibContainerName(const char* name) {
+		return name && _strnicmp(name, "DismemberedLimb", 15) == 0;
+	}
+
+	// Per walk: the exact-name parent and child nodes of every cut bit, outside any giblet.
+	struct LimbNodeHits {
+		const NiTransform* parent[16] = {};
+		const NiTransform* child[16] = {};
+		const NiTransform* grand[16] = {};
+	};
+
+	inline void MatchLimbNodes(const char* name, NiAVObject* obj, LimbNodeHits& hits) {
+		for (int k = 1; k <= 12; k++) {
+			if (!kCutChildNode[k]) continue;
+			if (!hits.parent[k] && strcmp(name, kStumpNode[k]) == 0) hits.parent[k] = &obj->m_worldTransform;
+			if (!hits.child[k] && strcmp(name, kCutChildNode[k]) == 0) hits.child[k] = &obj->m_worldTransform;
+			if (kCutGrandNode[k] && !hits.grand[k] && strcmp(name, kCutGrandNode[k]) == 0) hits.grand[k] = &obj->m_worldTransform;
+		}
+	}
+
+	// Records the chains with no cut bit at all (rawCut = the actor's raw dismember mask); always refreshes the entry's time, so an actor
+	// without these bones is not walked again every frame.
+	inline void StoreLimbRest(UInt32 refID, UInt16 rawCut, const LimbNodeHits& hits) {
+		if (!refID) return;
+		UInt8 cutGroups = 0;
+		for (int b = 1; b < 14; b++) {
+			if ((rawCut & (1u << b)) && kLimbGroup[b] >= 0) cutGroups |= (UInt8)(1u << kLimbGroup[b]);
+		}
+		LimbRest& r = LimbRests[refID];
+		r.time = WalkClock;
+		for (int k = 1; k <= 12; k++) {
+			if (!kCutChildNode[k] || !hits.parent[k] || !hits.child[k]) continue;
+			if (cutGroups & (1u << kLimbGroup[k])) continue;
+			const NiTransform& p = *hits.parent[k];
+			const NiTransform& c = *hits.child[k];
+			const float d[3] = { c.pos.x - p.pos.x, c.pos.y - p.pos.y, c.pos.z - p.pos.z };
+			const float invS = 1.0f / ((p.scale > 1e-3f) ? p.scale : 1.0f);
+			// world = R * (s * local) + t, R = rot.data[row][col]: local = R^T * (child - parent) / s
+			for (int j = 0; j < 3; j++) {
+				r.off[k][j] = (p.rot.data[0][j] * d[0] + p.rot.data[1][j] * d[1] + p.rot.data[2][j] * d[2]) * invS;
+			}
+			r.have[k] = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) > 0.01f;
+			r.haveDir[k] = false;
+			if (hits.grand[k]) {
+				const NiTransform& g = *hits.grand[k];
+				const float e[3] = { g.pos.x - c.pos.x, g.pos.y - c.pos.y, g.pos.z - c.pos.z };
+				float l[3];
+				for (int j = 0; j < 3; j++) l[j] = p.rot.data[0][j] * e[0] + p.rot.data[1][j] * e[1] + p.rot.data[2][j] * e[2];
+				const float lLen = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+				if (lLen > 0.1f) {
+					for (int j = 0; j < 3; j++) r.dir[k][j] = l[j] / lLen;
+					r.haveDir[k] = true;
+				}
+			}
+		}
+	}
+
+	// Living actors: a walk for the limb offsets only, at most every 5 s per actor (ReadActors).
+	inline void RecordLimbRestWalk(NiAVObject* root, UInt32 refID, UInt16 rawCut) {
+		NiAVObject* stack[128];
+		bool stackGib[128];
+		int top = 0, seen = 0;
+		LimbNodeHits hits;
+		stack[top] = root; stackGib[top] = false; top++;
+		while (top > 0 && seen < 512) {
+			--top;
+			NiAVObject* obj = stack[top];
+			const bool parentGib = stackGib[top];
+			if (!obj) continue;
+			seen++;
+			NiNode* node = obj->IsNiNode();
+			if (!node) continue;
+			const char* name = obj->m_pcName;
+			const bool inGib = parentGib || IsGibContainerName(name);
+			if (!inGib && obj != root && name && name[0]) MatchLimbNodes(name, obj, hits);
+			for (UInt32 i = 0; i < node->m_children.end && top < 128; i++) {
+				if (node->m_children.data[i]) { stack[top] = node->m_children.data[i]; stackGib[top] = inGib; top++; }
+			}
+		}
+		StoreLimbRest(refID, rawCut, hits);
+	}
 
 	inline UInt16 CanonicalDismemberMask(UInt16 rawMask) {
 		UInt16 m = rawMask & 0x3FFEu; // clear bits 0, 14, 15
@@ -945,6 +1082,7 @@ namespace BloodFluid {
 
 	inline int WalkNodes(NiAVObject* root, float& minZ, float* outSpine, float* outGround, const float* bound, float reach, RawActor* parts, RawActor* meta = nullptr) {
 		NiAVObject* stack[128];
+		bool stackGib[128];	// UNOFFICIAL 2026-12-09 round 2: inside a "DismemberedLimb<N>" giblet: no anchor or stump is taken there
 		int top = 0, seen = 0, nodes = 0, pointCount = 0;
 		float sum[3] = {}, spine[3] = {}, spine2[3] = {}, neck[3] = {}, pelvis[3] = {}, lClav[3] = {}, rClav[3] = {};
 		float spine2Rot[3][3] = {};
@@ -952,17 +1090,21 @@ namespace BloodFluid {
 		bool haveNeck = false, haveNeckExact = false;
 		bool havePelvis = false, havePelvisExact = false;
 		bool haveLClav = false, haveRClav = false;
+		LimbNodeHits limbHits;
 		float stumpPos[16][3] = {};
 		float stumpRot[16][3][3] = {};
+		float stumpScale[16] = {};
 		bool partExact[16] = {};
 		bool partFallback[16] = {};
 		float points[160][3] = {};
 		bool isBone[160] = {};
 		const UInt16 canonCut = parts ? CanonicalDismemberMask(parts->dismembered) : 0;
 
-		stack[top++] = root;
+		stack[top] = root; stackGib[top] = false; top++;
 		while (top > 0 && seen < 512) {
-			NiAVObject* obj = stack[--top];
+			--top;
+			NiAVObject* obj = stack[top];
+			const bool parentGib = stackGib[top];
 			if (!obj) continue;
 			seen++;
 			const NiPoint3& at = obj->m_worldTransform.pos;
@@ -980,6 +1122,7 @@ namespace BloodFluid {
 			if (!node) continue;
 
 			const char* name = obj->m_pcName;
+			const bool inGib = parentGib || IsGibContainerName(name);
 			if (meta && name && name[0]) {
 				if (IsRobotNodeName(name)) meta->bleeds = false;
 				if (ContainsLowerSubstr(name, "glowingone") || ContainsLowerSubstr(name, "feralglow")) meta->isGlowing = true;
@@ -987,14 +1130,15 @@ namespace BloodFluid {
 			if (obj != root && inReach) {
 				sum[0] += at.x; sum[1] += at.y; sum[2] += at.z;
 				nodes++;
-				if (!haveSpine && name && strstr(name, "Spine")) {
+				if (!haveSpine && !inGib && name && strstr(name, "Spine")) {
 					spine[0] = at.x; spine[1] = at.y; spine[2] = at.z;
 					haveSpine = true;
 				}
 			}
 
 			// Collect intact torso calibration anchors & stump matrices across human & creature skeletons
-			if (obj != root && name && name[0]) {
+			if (obj != root && !inGib && name && name[0]) {
+				MatchLimbNodes(name, obj, limbHits);
 				const bool exactS2 = strcmp(name, "Bip01 Spine2") == 0;
 				if (exactS2 || (!haveSpine2Exact && strstr(name, "Spine2")) || (!haveSpine2 && strstr(name, "Spine1"))) {
 					spine2[0] = at.x; spine2[1] = at.y; spine2[2] = at.z;
@@ -1030,6 +1174,7 @@ namespace BloodFluid {
 						if (exact || (!partExact[k] && !parts->partFound[k] && strstr(name, token))) {
 							stumpPos[k][0] = at.x; stumpPos[k][1] = at.y; stumpPos[k][2] = at.z;
 							memcpy(stumpRot[k], obj->m_worldTransform.rot.data, sizeof(stumpRot[k]));
+							stumpScale[k] = obj->m_worldTransform.scale;
 							parts->partFound[k] = true;
 							if (exact) partExact[k] = true;
 						}
@@ -1038,8 +1183,16 @@ namespace BloodFluid {
 			}
 
 			for (UInt32 i = 0; i < node->m_children.end && top < 128; i++) {
-				if (node->m_children.data[i]) stack[top++] = node->m_children.data[i];
+				if (node->m_children.data[i]) { stack[top] = node->m_children.data[i]; stackGib[top] = inGib; top++; }
 			}
+		}
+
+		// UNOFFICIAL 2026-12-09 round 2: record the whole chains' cut-joint offsets (the cut ones keep what was stored before the cut)
+		const LimbRest* rest = nullptr;
+		if (meta && meta->refID) {
+			StoreLimbRest(meta->refID, meta->dismembered, limbHits);
+			auto rIt = LimbRests.find(meta->refID);
+			if (rIt != LimbRests.end()) rest = &rIt->second;
 		}
 
 		if (haveSpine) {
@@ -1071,26 +1224,21 @@ namespace BloodFluid {
 				}
 			}
 
-			// Fallback anchor for creature skeletons or mods (e.g. LiveDismember) with detached/renamed stump bones
+			// Fallback anchor for creature skeletons or mods (e.g. LiveDismember) with detached/renamed stump bones.
+			// UNOFFICIAL 2026-12-09 (owner: spurts on a limb that is not cut off): the head only. An arm or leg whose stump bone was not
+			// found gets no spurt (the old chest / pelvis / spine anchors put one where no limb was cut).
 			for (int k = 0; k < 16; k++) {
 				if (!(canonCut & (1u << k)) || parts->partFound[k]) continue;
-				if (k == 1) {
-					if (haveNeck) {
-						stumpPos[1][0] = neck[0]; stumpPos[1][1] = neck[1]; stumpPos[1][2] = neck[2];
-					} else if (haveSpine2) {
-						stumpPos[1][0] = spine2[0]; stumpPos[1][1] = spine2[1]; stumpPos[1][2] = spine2[2];
-					} else {
-						stumpPos[1][0] = outSpine[0]; stumpPos[1][1] = outSpine[1]; stumpPos[1][2] = outSpine[2] + 8.0f;
-					}
-				} else if (k >= 7 && k <= 12 && havePelvis) {
-					stumpPos[k][0] = pelvis[0]; stumpPos[k][1] = pelvis[1]; stumpPos[k][2] = pelvis[2];
-				} else if (k >= 3 && k <= 6 && haveSpine2) {
-					stumpPos[k][0] = spine2[0]; stumpPos[k][1] = spine2[1]; stumpPos[k][2] = spine2[2];
+				if (k != 1) continue;
+				if (haveNeck) {
+					stumpPos[1][0] = neck[0]; stumpPos[1][1] = neck[1]; stumpPos[1][2] = neck[2];
+				} else if (haveSpine2) {
+					stumpPos[1][0] = spine2[0]; stumpPos[1][1] = spine2[1]; stumpPos[1][2] = spine2[2];
 				} else {
-					stumpPos[k][0] = outSpine[0]; stumpPos[k][1] = outSpine[1]; stumpPos[k][2] = outSpine[2] + 4.0f;
+					stumpPos[1][0] = outSpine[0]; stumpPos[1][1] = outSpine[1]; stumpPos[1][2] = outSpine[2] + 8.0f;
 				}
-				parts->partFound[k] = true;
-				partFallback[k] = true;
+				parts->partFound[1] = true;
+				partFallback[1] = true;
 			}
 
 			for (int k = 0; k < 16; k++) {
@@ -1098,7 +1246,28 @@ namespace BloodFluid {
 				float dx = 0.0f, dy = 0.0f, dz = 1.0f;
 				float px = stumpPos[k][0], py = stumpPos[k][1], pz = stumpPos[k][2];
 
-				if (k == 1) {
+				// UNOFFICIAL 2026-12-09 round 2: the spurt sits where the cut joint was on the body: the parent bone's current world
+				// transform x the joint's stored offset in that bone's space, and leaves along that parent -> joint line (rotated with the
+				// parent, so it follows the body). Never a node of the giblet. With nothing stored (an actor never walked whole, or a
+				// skeleton without these exact names): the old estimates below, all from body-side bones; thigh cuts at the pelvis itself.
+				const bool useRest = rest && k <= 12 && rest->have[k] && partExact[k] && !partFallback[k];
+				if (useRest) {
+					const float* o = rest->off[k];
+					const float sc = (stumpScale[k] > 1e-3f) ? stumpScale[k] : 1.0f;
+					float w[3];
+					for (int i = 0; i < 3; i++) w[i] = (stumpRot[k][i][0] * o[0] + stumpRot[k][i][1] * o[1] + stumpRot[k][i][2] * o[2]) * sc;
+					px += w[0]; py += w[1]; pz += w[2];
+					const float wLen = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+					if (rest->haveDir[k]) {
+						// round 7: along the lost limb (cut joint -> next joint), turned with the parent bone
+						const float* u = rest->dir[k];
+						float v[3];
+						for (int i = 0; i < 3; i++) v[i] = stumpRot[k][i][0] * u[0] + stumpRot[k][i][1] * u[1] + stumpRot[k][i][2] * u[2];
+						const float vLen = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+						if (vLen > 0.05f) { dx = v[0] / vLen; dy = v[1] / vLen; dz = v[2] / vLen; }
+						else if (wLen > 0.05f) { dx = w[0] / wLen; dy = w[1] / wLen; dz = w[2] / wLen; }
+					} else if (wLen > 0.05f) { dx = w[0] / wLen; dy = w[1] / wLen; dz = w[2] / wLen; }
+				} else if (k == 1) {
 					if (haveNeck && haveSpine2) {
 						dx = neck[0] - spine2[0]; dy = neck[1] - spine2[1]; dz = neck[2] - spine2[2];
 					} else if (haveNeck && !partFallback[1]) {
@@ -1134,9 +1303,7 @@ namespace BloodFluid {
 					dz = downZ + leftZ * (side * 0.28f);
 					const float invD = 1.0f / sqrtf(dx * dx + dy * dy + dz * dz + 1e-4f);
 					dx *= invD; dy *= invD; dz *= invD;
-					px = pelvis[0] + leftX * (side * 6.0f) + downX * 4.5f;
-					py = pelvis[1] + leftY * (side * 6.0f) + downY * 4.5f;
-					pz = pelvis[2] + leftZ * (side * 6.0f) + downZ * 4.5f;
+					// at the pelvis itself (round 1's "Bip01 L/R Thigh" node rode on the giblet)
 				} else if (partFallback[k]) {
 					dx = 0.0f; dy = 0.0f; dz = 1.0f;
 				} else {
@@ -1160,10 +1327,15 @@ namespace BloodFluid {
 	}
 
 	inline int ReadActors(RawActor* out, int maxActors, double now) {
+		WalkClock = now;
 		if (now - LastPruneClock > 10.0) {
 			LastPruneClock = now;
 			for (auto it = Walks.begin(); it != Walks.end();) {
 				if (now - it->second.time > 10.0) it = Walks.erase(it);
+				else ++it;
+			}
+			for (auto it = LimbRests.begin(); it != LimbRests.end();) {
+				if (now - it->second.time > 60.0) it = LimbRests.erase(it);
 				else ++it;
 			}
 		}
@@ -1265,6 +1437,19 @@ namespace BloodFluid {
 								w.result = a;
 							}
 						}
+					} else if (a.bleeds) {
+						// UNOFFICIAL 2026-12-09 round 2: living actors are not walked above, and a kill shot sets the cut bit before the
+						// first corpse walk; record the limb joints' offsets now (skeleton constants: at most every 5 s per actor)
+						auto lr = LimbRests.find(a.refID);
+						if (lr == LimbRests.end() || (now - lr->second.time) > 5.0) {
+							NiNode* root = actor->GetNode();
+							if (root && !IsRobotNodeName(root->m_pcName)) {
+								UInt16 rawCut = 0;
+								if (BSExtraData* cut = actor->extraDataList.GetExtraData(BSExtraData::ExtraDataType::kExtraData_DismemberedLimbs))
+									rawCut = *(UInt16*)((UInt8*)cut + 0x0C);
+								RecordLimbRestWalk(root, a.refID, rawCut);
+							}
+						}
 					}
 					n++;
 				}
@@ -1301,6 +1486,7 @@ namespace BloodFluid {
 
 	inline void ClearTransientFx() {
 		Walks.clear();
+		LimbRests.clear();
 		Geysers.clear();
 		Bursts.clear();
 		GibChunks.clear();
@@ -1313,6 +1499,7 @@ namespace BloodFluid {
 		for (int i = 0; i < kMaxPatches; i++) Patches[i] = PatchSlot{};
 		Bodies.clear();
 		Walks.clear();
+		LimbRests.clear();
 		Walkers.clear();
 		FormBloodCache.clear();
 		SpeciesBloodColor.clear();

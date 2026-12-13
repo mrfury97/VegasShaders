@@ -680,6 +680,10 @@ namespace detail {
 		detail::LastShadowGenTerR = 0.0f;
 		detail::OuterCellGeneration++;
 		detail::OuterCasterGeneration++;
+		// (2026-12-09 audit) give back the ring's textures, cells and buffers while the GPU-driven world is off; nothing else
+		// frees them until it comes back on. ResetPools on re-enable registers everything again.
+		detail::ClearWorldResources(true);
+		detail::CurrentWorld = nullptr;
 	}
 
 	inline void OnReenabled() {
@@ -1649,14 +1653,16 @@ namespace detail {
 			detail::DisabledPollCursor = (uint32_t)((detail::DisabledPollCursor + nPoll) % nCells);
 		}
 
-		// 3. Scan outer batched grass ring (starts at cheb >= rIn to bridge the engine grass fade cleanly)
+		// 3. Scan outer batched grass ring (every cell to rOutGrass; the near edge is the distance fade, 2026-12-09)
 		detail::ActiveGrassKeys.clear();
 		if (grassGridTarget >= 5 && rOutGrass >= rIn) {
 			const int32_t grassPenalty = anyRing3TerOrObjMissing ? 1000 : 0;
 			for (int32_t dy = -rOutGrass; dy <= rOutGrass; dy++) {
 				for (int32_t dx = -rOutGrass; dx <= rOutGrass; dx++) {
 					const int32_t cheb = (std::max)(std::abs(dx), std::abs(dy));
-					if (cheb < rIn) continue;
+					// (2026-12-09) no per-cell inner cut: the distance fade (GetOuterGrassFade, GpuWorld.frag) is the only near limit.
+					// The old 'cheb < rIn' test dropped a whole row of tufts at once on each grid shift (pop-out) and brought the
+					// trailing row back at full density (pop-in), and it cut farther out than the fade, leaving a bare band.
 					const int32_t cx = gx + dx, cy = gy + dy;
 					const int64_t k = detail::CellKey(cx, cy);
 					auto it = detail::GrassCells.find(k);
