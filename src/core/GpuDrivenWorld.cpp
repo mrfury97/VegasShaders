@@ -75,9 +75,9 @@ namespace {
 	constexpr UInt32 kMaxBones            = 16384u;   // 768 KiB bone matrix buffer (3x4 camera-relative per bone)
 	constexpr UInt32 kMaxShadowInstances  = 98304u;   // 6 MiB shadow instance buffer across cube faces + sun cascades + outer ring per frame
 	constexpr UInt32 kMaxShadowBones      = 65536u;   // 3 MiB shadow bone matrix buffer across cube faces + sun cascades per frame
-	constexpr UInt32 kMaxGrassBatches     = 4096u;
-	constexpr UInt32 kMaxGrassTufts       = 2097152u; // 32 MiB persistent tuft SSBO
-	constexpr UInt32 kMaxGrassVisPerBucket = 262144u; // 524k total visible tufts/frame across both buckets (32 MiB VRAM, 0 B 32-bit VA)
+	constexpr UInt32 kMaxGrassBatches     = 6144u;
+	constexpr UInt32 kMaxGrassTufts       = 3145728u; // 48 MiB persistent tuft SSBO
+	constexpr UInt32 kMaxGrassVisPerBucket = 524288u; // 1.04M total visible tufts/frame across both buckets (64 MiB VRAM, 0 B 32-bit VA)
 	constexpr UInt32 kGrassRingCount      = 4u;       // 0=near LOD0, 1=mid LOD0, 2=LOD1, 3=LOD2
 	constexpr UInt32 kGrassStatsBytes     = 48u;      // 12 uint32 counters (vis/fade/frustum/hiz/thin/lod0..2)
 	constexpr UInt32 kMeshBudgetCount     = 32u;
@@ -3831,7 +3831,9 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 			}
 
 			UINT diffSlot = 0u;
-			if (cand.diffTex && !RegisterAlphaCoverageTexture(cand.diffTex, patch.alphaRef, true, diffSlot)) { sGrassFallback++; continue; }
+			// Match GpuGrassCard.frag's fuller 0.72x grass cutout threshold so Castano alpha mips preserve denser blade coverage
+			const float grassCovRef = (std::max)(patch.alphaRef * 0.72f, 0.12f);
+			if (cand.diffTex && !RegisterAlphaCoverageTexture(cand.diffTex, grassCovRef, true, diffSlot)) { sGrassFallback++; continue; }
 			UINT normSlot = 0u;
 			if (grass->NormalMaps.Enabled && patch.normalTex)
 				RegisterRawTexture(patch.normalTex, normSlot);

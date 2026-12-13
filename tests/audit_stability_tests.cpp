@@ -780,12 +780,12 @@ static void TestGrassCardLodAndThinning() {
 	{
 		auto [v, i] = makeCarpet(15u, 22.0f, 30.0f);
 		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
-		CHECK(lods.lod1.valid && lods.lod1.triCount > 0u && lods.lod1.triCount * 2u < 30u,
+		CHECK(lods.lod1.valid && lods.lod1.triCount > 0u && lods.lod1.triCount < 30u,
 			"Vanilla 30-tri LOD1 invalid (tris=%u)", lods.lod1.triCount);
-		CHECK(lods.lod2.valid && lods.lod2.triCount > 0u && lods.lod2.triCount * 4u < 30u && lods.lod2.triCount < lods.lod1.triCount,
+		CHECK(lods.lod2.valid && lods.lod2.triCount > 0u && lods.lod2.triCount * 2u < 30u && lods.lod2.triCount < lods.lod1.triCount,
 			"Vanilla 30-tri LOD2 invalid (tris=%u vs lod1=%u)", lods.lod2.triCount, lods.lod1.triCount);
-		CHECK(lods.lod1.horizWiden >= 1.12f && lods.lod1.horizWiden <= 1.38f, "LOD1 widen out of range: %.3f", lods.lod1.horizWiden);
-		CHECK(lods.lod2.horizWiden >= 1.25f && lods.lod2.horizWiden <= 1.55f, "LOD2 widen out of range: %.3f", lods.lod2.horizWiden);
+		CHECK(lods.lod1.horizWiden >= 1.18f && lods.lod1.horizWiden <= 1.42f, "LOD1 widen out of range: %.3f", lods.lod1.horizWiden);
+		CHECK(lods.lod2.horizWiden >= 1.32f && lods.lod2.horizWiden <= 1.65f, "LOD2 widen out of range: %.3f", lods.lod2.horizWiden);
 
 		float maxZ1 = 0.0f, maxZ2 = 0.0f;
 		for (const auto& tv : lods.lod1.verts) if (tv.posU[2] > maxZ1) maxZ1 = tv.posU[2];
@@ -800,9 +800,9 @@ static void TestGrassCardLodAndThinning() {
 	{
 		auto [v, i] = makeCarpet(120u, 65.0f, 40.0f);
 		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
-		CHECK(lods.lod1.valid && lods.lod1.triCount <= 96u && lods.lod1.triCount >= 40u,
+		CHECK(lods.lod1.valid && lods.lod1.triCount <= 180u && lods.lod1.triCount >= 90u,
 			"Dense 240-tri LOD1 tri count unexpected (%u)", lods.lod1.triCount);
-		CHECK(lods.lod2.valid && lods.lod2.triCount <= 20u && lods.lod2.triCount >= 6u && lods.lod2.triCount < lods.lod1.triCount,
+		CHECK(lods.lod2.valid && lods.lod2.triCount <= 90u && lods.lod2.triCount >= 40u && lods.lod2.triCount < lods.lod1.triCount,
 			"Dense 240-tri LOD2 tri count unexpected (%u)", lods.lod2.triCount);
 	}
 

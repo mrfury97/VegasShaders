@@ -55,7 +55,8 @@ void main() {
     gl_Position = vec4(clip.x, -clip.y, pz, clip.w);
 
     v_uv = vec2(vert.pos_u.w, vert.norm_v.w);
-    const float alphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
+    const float rawAlphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
+    const float alphaRef = max(rawAlphaRef * 0.72, 0.12);
     v_depthFadeAlpha = vec3(pz / max(clip.w, 1.0e-6), fade, alphaRef);
     const uint smpIdx = (batch.geom.w >> 5u) & 3u;
     v_texSlot = (batch.texAndTufts.x & 0x3FFFFFFFu) | (smpIdx << 30u);

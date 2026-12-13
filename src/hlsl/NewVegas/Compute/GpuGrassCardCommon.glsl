@@ -108,8 +108,10 @@ void ComputeGrassLocalOffset(
     const vec3 locOrient = (ff.xyz - 0.5) * 2.0;
     outLightScale = ff.w * 0.75 + 0.25;
 
+    const float isStaticFlag = ((batch.geom.w & 16u) != 0u) ? 1.0 : 0.0;
     vec3 scl = (0.01 * inst.w) * batch.scaleMask.xyz + 1.0;
-    scl.xy *= max(thinWiden, 1.0);
+    // Gently thicken non-static grass cards horizontally (+22%) to close spindly gaps between blades
+    scl.xy *= max(thinWiden, 1.0) * ((isStaticFlag < 0.5) ? 1.22 : 1.0);
     const vec3 localP = scl * vert.pos_u.xyz;
 
     vec3 basePos;

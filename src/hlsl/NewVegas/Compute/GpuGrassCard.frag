@@ -89,17 +89,17 @@ void main() {
         baseRgb = SampleGrassTex(batch.texAndTufts.x, smpIdx, v_uv, f.extraParams.y);
     }
 
-    const float alphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
+    const float rawAlphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
+    // Relax grass cutout slightly (0.72x) so thin blade fringes stay lush instead of clipped wispy
+    const float alphaRef = max(rawAlphaRef * 0.72, 0.12);
     float cutAlpha = (baseRgb.a > alphaRef) ? 1.0 : 0.0;
     if (!isFarLod && f.extraParams.z > 0.5 && f.alphaHash.x > 0.5) {
+        // Keep blade interiors 100% solid opaque (never Mode-2 screen-door transparency on a >= alphaRef);
+        // only smooth-hash the narrow anti-aliased fringe centered at alphaRef.
         const float alphaFw = fwidth(baseRgb.a);
         const float style = floor(f.alphaHash.z * (1.0 / 16.0));
-        const float width = max(alphaFw * (f.alphaHash.z - 16.0 * style), 1.0 / 255.0);
-        const float band = style > 5.5 ? 3.0 : style > 4.5 ? 1.5 : style > 2.5 ? 2.0 : 1.0;
-        const float soft = clamp((baseRgb.a - alphaRef) * band + alphaRef, 0.0, 1.0);
-        const float coverage = (f.alphaHash.x > 1.5)
-            ? (baseRgb.a < alphaRef * 0.25 ? 0.0 : soft)
-            : clamp((baseRgb.a - alphaRef) / width + 0.5, 0.0, 1.0);
+        const float width = max(alphaFw * max(f.alphaHash.z - 16.0 * style, 1.0), 0.06);
+        const float coverage = clamp((baseRgb.a - alphaRef) / width + 0.5, 0.0, 1.0);
         if (coverage >= 0.996) {
             cutAlpha = 1.0;
         } else if (coverage <= 0.004) {

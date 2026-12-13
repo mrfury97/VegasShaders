@@ -44,12 +44,12 @@ namespace GrassCardLod {
 	inline ThinLodParams ComputeThinLodParams(float fadeStart, float fadeRange) {
 		const float fs = (fadeStart > 100.0f) ? fadeStart : 3000.0f;
 		const float fe = fs + ((fadeRange > 1.0f) ? fadeRange : 1000.0f);
-		const float lod1 = (std::max)(800.0f, (std::min)(2200.0f, fs * 0.55f));
-		const float lod2 = (std::max)(lod1 * 2.0f, lod1 + 1800.0f);
-		const float nearEnd = (std::min)(700.0f, lod1 * 0.45f);
-		const float thinStart = (std::max)(lod1 * 1.6f, 2600.0f);
-		const float thinEnd = (std::max)(thinStart + 1500.0f, (std::min)(fe, thinStart + 6000.0f));
-		return { nearEnd, lod1, lod2, thinStart, thinEnd, 0.45f };
+		const float lod1 = (std::max)(1600.0f, (std::min)(3600.0f, fs * 0.65f));
+		const float lod2 = (std::max)(lod1 * 1.85f, lod1 + 2600.0f);
+		const float nearEnd = (std::min)(800.0f, lod1 * 0.35f);
+		const float thinStart = (std::max)(lod2 * 0.85f, 5200.0f);
+		const float thinEnd = (std::max)(thinStart + 2000.0f, (std::min)(fe, thinStart + 7000.0f));
+		return { nearEnd, lod1, lod2, thinStart, thinEnd, 0.25f };
 	}
 
 	// IEEE 754 binary32 -> binary16 (round-to-nearest-even, finite clamp) matching GLSL unpackHalf2x16.
@@ -428,21 +428,21 @@ namespace GrassCardLod {
 
 		TierConfig c1;
 		c1.minInputTris  = 9u;
-		c1.targetTris    = (std::min)(std::clamp(triCount / 3u, 16u, 96u), (triCount - 1u) / 2u);
-		c1.maxRatioDenom = 2u;
-		c1.maxKeptTris   = 0u;
-		c1.widenMin      = 1.12f;
-		c1.widenMax      = 1.38f;
+		c1.targetTris    = (std::min)(std::clamp((triCount * 55u) / 100u, 14u, 180u), (triCount * 65u) / 100u);
+		c1.maxRatioDenom = 1u;
+		c1.maxKeptTris   = (triCount * 70u) / 100u;
+		c1.widenMin      = 1.18f;
+		c1.widenMax      = 1.42f;
 		res.lod1 = BuildTier(verts, vertCount, indices, indexCount, c1);
 
 		if (triCount >= 24u) {
 			TierConfig c2;
 			c2.minInputTris  = 24u;
-			c2.targetTris    = (std::min)(std::clamp(triCount / 10u, 6u, 20u), (triCount - 1u) / 4u);
-			c2.maxRatioDenom = 4u;
+			c2.targetTris    = (std::min)(std::clamp((triCount * 30u) / 100u, 8u, 90u), (triCount - 1u) / 2u);
+			c2.maxRatioDenom = 2u;
 			c2.maxKeptTris   = res.lod1.valid ? (res.lod1.triCount > 1u ? res.lod1.triCount - 1u : 0u) : 0u;
-			c2.widenMin      = 1.25f;
-			c2.widenMax      = 1.55f;
+			c2.widenMin      = 1.32f;
+			c2.widenMax      = 1.65f;
 			if (!res.lod1.valid || c2.maxKeptTris > 0u) {
 				res.lod2 = BuildTier(verts, vertCount, indices, indexCount, c2);
 			}

@@ -63,10 +63,11 @@ void main() {
     const uint cap = pc.meta.y;
 
     if (pc.meta.x == 0u) {
-        // Frustum sphere cull (conservative with wind + bend + thinWiden headroom)
+        // Frustum sphere cull (conservative with wind + bend + thinWiden + 1.22x blade fullness headroom)
         const float maxScale = max(max(abs(batch.scaleMask.x), abs(batch.scaleMask.y)), abs(batch.scaleMask.z));
         const float maxS = 1.0 + 0.01 * abs(inst.w) * maxScale;
-        const float r = max(batch.scaleMask.w * maxS * thinWiden + 20.0, 28.0);
+        const float fullness = ((batch.geom.w & 16u) == 0u) ? 1.22 : 1.0;
+        const float r = max(batch.scaleMask.w * maxS * thinWiden * fullness + 20.0, 28.0);
         const vec3 center = relPos + vec3(0.0, 0.0, r * 0.35);
 
         for (int p = 0; p < 6; p++) {
