@@ -514,7 +514,9 @@ namespace {
 			f.shape2[0] = S.TipReach; f.shape2[1] = S.Kink; f.shape2[2] = S.Droop; f.shape2[3] = S.Bend;
 			const float p11 = sqrtf(f.rows[0][0] * f.rows[0][0] + f.rows[0][1] * f.rows[0][1] + f.rows[0][2] * f.rows[0][2]);
 			f.shape3[0] = S.Flutter; f.shape3[1] = (std::max)(S.MinPixelWidth, 0.0f);
-			f.shape3[2] = p11 > 0.0f ? 2.0f / (p11 * (float)rtDesc.Width) : 0.0f; f.shape3[3] = (std::max)(S.DetailDistance, 0.0f);
+			// (2026-12-09 audit) pixels across the drawn part: at RenderScale below 1 the viewport is smaller than the target
+			const float drawnWidth = (vp.Width && vp.Width <= rtDesc.Width) ? (float)vp.Width : (float)rtDesc.Width;
+			f.shape3[2] = p11 > 0.0f ? 2.0f / (p11 * drawnWidth) : 0.0f; f.shape3[3] = (std::max)(S.DetailDistance, 0.0f);
 			if (GrassWind::On) memcpy(f.lanes, GrassWind::Lanes, 16);
 			f.misc[0] = GrassWind::ClockNow; f.misc[1] = (float)BladeCapacity; f.misc[2] = (float)S.DebugView;
 			// UNOFFICIAL 2026-11-17 fast-restart: the volumetric clouds' shadow on the strands' sun with ForwardShadows on (ForwardCloudShadows::Active:

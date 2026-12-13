@@ -363,15 +363,18 @@ float BloodGetHeightFog(float fogDist, float falloff, vec3 hitPos, float hitDist
     const float z0 = cb.world.z - (-10000.0 + heightOffset * 1000.0);
     const float x = falloff * stepV.z;
     float series;
+    float zRef = z0 + stepV.z;
     if (abs(x) < 0.01) {
         const float a = 32.0 * x;
         const float num = 1.0 - a / 2.0 + a * a / 6.0 - a * a * a / 24.0 + a * a * a * a / 120.0;
         const float den = 1.0 - x / 2.0 + x * x / 6.0 - x * x * x / 24.0 + x * x * x * x / 120.0;
         series = 32.0 * num / den;
     } else {
-        series = (1.0 - exp(-32.0 * x)) / (1.0 - exp(-x));
+        // UNOFFICIAL 2026-12-09 (audit): as VolumetricFog.glsl getHeightFog, a ray going down summed from its last step (exp(-32 x) overflowed to Inf / Inf)
+        series = (1.0 - exp(-32.0 * abs(x))) / (1.0 - exp(-abs(x)));
+        zRef += x < 0.0 ? eyeVector.z - stepV.z : 0.0;
     }
-    const float fog = stepDist * exp(-falloff * (z0 + stepV.z)) * series;
+    const float fog = stepDist * exp(-falloff * zRef) * series;
     return fog * saturate(fogDist / max(hitDist, 0.0001));
 }
 

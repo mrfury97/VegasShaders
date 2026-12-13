@@ -90,7 +90,9 @@ void main() {
         }
     }
 
-    vec3 world = toWorld(uv) * depth;
+    // UNOFFICIAL 2026-12-09: toWorld adds this frame's jitter since 2026-12-08 (for the trace); cb.reproject already carries the jitter's
+    // change (TemporalJitterFix, Reflections.cpp), so take it back out here or the history is read a jitter step off every frame.
+    vec3 world = toWorld(uv - screenToRect(cb.depthJitter.xy)) * depth;
     vec3 objMotion = vec3(0.0);
     // UNOFFICIAL 2026-10-29 ObjectMotion (the HLSL's): pass bit 1 (2u) = t_ortho holds TESR_ObjectMotionBuffer (Reflections.cpp ExtRender, technique 3)
     if ((pc.pass & 2u) != 0u) {

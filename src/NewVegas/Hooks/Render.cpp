@@ -2972,12 +2972,20 @@ namespace RmaosDraw {
 					}
 				}
 			}
-			if (!EnvData::CacheValid || memcmp(env, EnvData::Cached, sizeof(env)) != 0) {
-				TheRenderManager->device->SetPixelShaderConstantF(94, env, 1);
-				memcpy(EnvData::Cached, env, sizeof(env));
-				EnvData::CacheValid = true;
+			// UNOFFICIAL 2026-12-09 (audit): not on land draws. On the land shaders c94 is TESR_TerrainParallaxIso, uploaded by the
+			// record's SetCT only on a shader handle change, so a second land draw with the same shader read the env data instead
+			// (parallax self-shadows off, SkipEmptyLayers off). A land bind after a non-land draw is a handle change and restores it.
+			const bool land = property && (property->ulFlags[0] & BSShaderProperty::Landscape);
+			if (!land) {
+				if (!EnvData::CacheValid || memcmp(env, EnvData::Cached, sizeof(env)) != 0) {
+					TheRenderManager->device->SetPixelShaderConstantF(94, env, 1);
+					memcpy(EnvData::Cached, env, sizeof(env));
+					EnvData::CacheValid = true;
+				}
+				EnvData::Dirty = env[1] > 0.0f;
+			} else {
+				EnvData::CacheValid = false;
 			}
-			EnvData::Dirty = env[1] > 0.0f;
 		}
 		Send(values, on ? map->Texture : (IDirect3DTexture9*)envMask);
 	}
