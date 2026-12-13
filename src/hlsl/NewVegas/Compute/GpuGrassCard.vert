@@ -19,6 +19,7 @@ layout(location = 5) out vec4 v_fogAndFade;   // xyz = stored fogColor, w = fade
 layout(location = 6) out float v_fogAmt;
 layout(location = 7) out float v_bendDebug;
 layout(location = 8) flat out uint v_batchIdx;
+layout(location = 9) out vec4 v_canopy;         // xyz = canopyAO * tuftVarTint, w = rootAo
 
 float FoliageTranslucency(vec3 N, vec3 lback, vec3 pt, vec3 lsun) {
     const vec3 V = -pt / max(length(pt), 1.0e-6);
@@ -36,6 +37,7 @@ void main() {
         v_worldPos = vec3(0.0); v_lightNormal = vec3(0.0, 0.0, 1.0);
         v_uv = vec2(0.0); v_color = vec4(1.0); v_amount = vec4(0.0);
         v_fogAndFade = vec4(0.0); v_fogAmt = 0.0; v_bendDebug = 0.0; v_batchIdx = 0u;
+        v_canopy = vec4(1.0);
         return;
     }
 
@@ -45,7 +47,8 @@ void main() {
     const float fade = uintBitsToFloat(vinfo.data.z);
     const vec2 packedW = unpackHalf2x16(vinfo.data.w);
     const float thinWiden = max(packedW.x, 1.0);
-    const bool isFarLod = (packedW.y > 0.5);
+    const uint ring = uint(clamp(floor(packedW.y + 0.5), 0.0, 3.0));
+    const bool isFarLod = (ring >= 3u);
     const GpuWorldVertex vert = vertices[vtxIdx];
 
     // Unpack D3DCOLOR (A<<24 | R<<16 | G<<8 | B)
@@ -76,11 +79,25 @@ void main() {
         gl_Position = vec4(clip.x, -clip.y, clip.z, clip.w);
     }
 
+    // Phase 4: View-invariant root-to-tip canopy AO + world-locked per-tuft micro-variation
+    const vec2 hz = unpackHalf2x16(floatBitsToUint(batch.lodBatch.z));
+    const float hFrac = clamp((vert.pos_u.z - hz.x) / max(hz.y, 1.0), 0.0, 1.0);
+    const float instDist = length(relPos);
+    const float distRelax = smoothstep(3000.0, 6500.0, instDist);
+    const float baseAo = mix(0.45, 1.0, smoothstep(0.0, 0.72, hFrac));
+    const float rootAo = mix(baseAo, 1.0, distRelax * 0.65);
+
+    const ivec3 tuftCell = ivec3(floor(inst.xyz * 0.25));
+    const float hVar1 = HashUnit3(tuftCell);
+    const float hVar2 = HashUnit3(tuftCell + ivec3(17, 53, 97));
+    const float varLuma = mix(0.92, 1.08, hVar1);
+    const vec3  varTint = mix(vec3(0.96, 1.02, 0.96), vec3(1.04, 0.99, 0.95), hVar2) * varLuma;
+
     const vec3 sunDir = f.sunDir.xyz;
     float ndotl = clamp(dot(sunDir, lightN), 0.0, 1.0);
     float transF = 0.0;
     if (f.translucency.x > 0.0) {
-        transF = FoliageTranslucency(lightN, sunDir, wp, sunDir);
+        transF = FoliageTranslucency(lightN, sunDir, wp, sunDir) * smoothstep(0.18, 0.88, hFrac);
         ndotl += transF;
     }
 
@@ -101,5 +118,6 @@ void main() {
     v_fogAndFade  = vec4(f.fogColor.rgb, fade);
     v_fogAmt      = fogAmt;
     v_bendDebug   = bendReach * f.materialParams.w;
-    v_batchIdx    = vinfo.data.x | (isFarLod ? 0x80000000u : 0u);
+    v_batchIdx    = (vinfo.data.x & 0x1FFFFFFFu) | ((ring & 3u) << 29u) | (isFarLod ? 0x80000000u : 0u);
+    v_canopy      = vec4(varTint * rootAo, rootAo);
 }

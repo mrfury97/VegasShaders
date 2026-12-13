@@ -42,14 +42,23 @@ struct GpuGrassFrame {
 
 struct GpuGrassBatch {
     vec4  scaleMask;          // xyz = ScaleMask c2, w = tuftBoundRadius
-    vec4  lodBatch;           // x = lodX, y = lodY, z = isStatic, w = alphaRef
-    uvec4 geom;               // x = firstIndex, y = indexCount, z = vertexOffset, w = flags (bits 0..1 variant, bit 2 twoSided, bit 3 hasVColor)
+    vec4  lodBatch;           // x = lodX, y = lodY, z = packHalf2x16(bminZ, heightSpan), w = alphaRef
+    uvec4 geom;               // x = firstIndex, y = indexCount, z = vertexOffset, w = flags (bits 0..1 variant, bit 2 twoSided, bit 3 hasVColor, bit 4 isStatic, bits 5..6 smpIdx)
     uvec4 texAndTufts;        // x = diffuseTexSlot, y = normalTexSlot, z = tuftOffset, w = tuftCount
 }; // 64 bytes
 
 struct GpuGrassVisibleTuft {
-    uvec4 data;               // x = batchIdx, y = globalTuftIdx, z = floatBitsToUint(fade), w = packHalf2x16(vec2(thinWiden, isFarLod))
+    uvec4 data;               // x = batchIdx, y = globalTuftIdx, z = floatBitsToUint(fade), w = packHalf2x16(vec2(thinWiden, float(ring)))
 }; // 16 bytes
+
+// World-locked deterministic hash (independent of batch sort order or camera orientation)
+float HashUnit3(ivec3 cell) {
+    const uvec3 u = uvec3(cell) ^ uvec3(0x9E3779B9u, 0x85EBCA6Bu, 0xC2B2AE35u);
+    uint h = u.x * 374761393u + u.y * 668265263u + u.z * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h ^= (h >> 16u);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
 
 vec3 GrassWindMove(vec4 inst, vec4 lanes, float clock, float swing, vec4 windData, float weight, float height) {
     const float lenSq = dot(lanes.xy, lanes.xy);
@@ -75,8 +84,9 @@ vec3 GrassBend(vec3 rootRel, vec3 offset, vec4 bend, float push, out float reach
     return vec3(away * invLen * (falloff * push * max(offset.z, 0.0)), 0.0);
 }
 
-float GrassLODFade(vec4 rootClip, float heightScale, vec4 lodBatch) {
-    return (lodBatch.x > 0.0) ? clamp(lodBatch.x * heightScale / max(rootClip.w, 1.0) - lodBatch.y, 0.0, 1.0) : 1.0;
+// Radial distance LOD fade (100% invariant to camera yaw & pitch in both main and shadow passes)
+float GrassLODFade(float instDist, float heightScale, vec4 lodBatch) {
+    return (lodBatch.x > 0.0) ? clamp(lodBatch.x * heightScale / max(instDist, 1.0) - lodBatch.y, 0.0, 1.0) : 1.0;
 }
 
 void ComputeGrassLocalOffset(
@@ -126,7 +136,7 @@ void ComputeGrassLocalOffset(
         swingF = swingF * (1.0 + f.grassPairing.y) + 1.5 * f.grassPairing.y * (0.75 * gustF + 0.25 * flutterF);
     }
     const float wWeight = vertAlpha * vertAlpha;
-    const float isStatic = batch.lodBatch.z;
+    const float isStatic = ((batch.geom.w & 16u) != 0u) ? 1.0 : 0.0;
     vec3 posW = basePos;
     if (dot(f.windLanes.xy, f.windLanes.xy) > 0.0 && isStatic < 0.5) {
         posW += GrassWindMove(inst, f.windLanes, f.grassPairing.z, swingF, f.windData, wWeight, localP.z);

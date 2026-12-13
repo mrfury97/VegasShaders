@@ -16,7 +16,7 @@ layout(push_constant) uniform GrassShadowPush {
 } pc;
 
 layout(location = 0) out vec2 v_uv;
-layout(location = 1) out vec2 v_depthAndFade; // x = light depth, y = fade
+layout(location = 1) out vec3 v_depthFadeAlpha; // x = light depth, y = fade, z = per-batch alphaRef
 layout(location = 2) flat out uint v_texSlot;
 
 void main() {
@@ -24,7 +24,7 @@ void main() {
     const uint vtxIdx = uint(gl_VertexIndex);
     if (visIdx >= pc.meta.x || vtxIdx >= 4194304u) {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
-        v_uv = vec2(0.0); v_depthAndFade = vec2(1.0, 0.0); v_texSlot = 0u;
+        v_uv = vec2(0.0); v_depthFadeAlpha = vec3(1.0, 0.0, 0.4); v_texSlot = 0u;
         return;
     }
 
@@ -55,6 +55,8 @@ void main() {
     gl_Position = vec4(clip.x, -clip.y, pz, clip.w);
 
     v_uv = vec2(vert.pos_u.w, vert.norm_v.w);
-    v_depthAndFade = vec2(pz / max(clip.w, 1.0e-6), fade);
-    v_texSlot = batch.texAndTufts.x;
+    const float alphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
+    v_depthFadeAlpha = vec3(pz / max(clip.w, 1.0e-6), fade, alphaRef);
+    const uint smpIdx = (batch.geom.w >> 5u) & 3u;
+    v_texSlot = (batch.texAndTufts.x & 0x3FFFFFFFu) | (smpIdx << 30u);
 }

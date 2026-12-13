@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <numeric>
 #include <vector>
 
@@ -43,12 +44,71 @@ namespace GrassCardLod {
 	inline ThinLodParams ComputeThinLodParams(float fadeStart, float fadeRange) {
 		const float fs = (fadeStart > 100.0f) ? fadeStart : 3000.0f;
 		const float fe = fs + ((fadeRange > 1.0f) ? fadeRange : 1000.0f);
-		const float lod1 = (std::max)(600.0f, (std::min)(1800.0f, fs * 0.55f));
-		const float lod2 = (std::max)(lod1 * 2.2f, lod1 + 1800.0f);
-		const float nearEnd = (std::min)(650.0f, lod1 * 0.45f);
-		const float thinStart = lod1;
-		const float thinEnd = (std::max)(thinStart + 1000.0f, (std::min)(fe, thinStart + 5000.0f));
-		return { nearEnd, lod1, lod2, thinStart, thinEnd, 0.65f };
+		const float lod1 = (std::max)(800.0f, (std::min)(2200.0f, fs * 0.55f));
+		const float lod2 = (std::max)(lod1 * 2.0f, lod1 + 1800.0f);
+		const float nearEnd = (std::min)(700.0f, lod1 * 0.45f);
+		const float thinStart = (std::max)(lod1 * 1.6f, 2600.0f);
+		const float thinEnd = (std::max)(thinStart + 1500.0f, (std::min)(fe, thinStart + 6000.0f));
+		return { nearEnd, lod1, lod2, thinStart, thinEnd, 0.45f };
+	}
+
+	// IEEE 754 binary32 -> binary16 (round-to-nearest-even, finite clamp) matching GLSL unpackHalf2x16.
+	inline uint16_t FloatToHalf(float v) {
+		if (!std::isfinite(v)) return 0u;
+		if (v > 65504.0f) v = 65504.0f;
+		if (v < -65504.0f) v = -65504.0f;
+		uint32_t bits = 0u;
+		std::memcpy(&bits, &v, sizeof(bits));
+		const uint32_t sign = (bits >> 16u) & 0x8000u;
+		const int32_t exp = static_cast<int32_t>((bits >> 23u) & 0xFFu) - 127;
+		const uint32_t mant = bits & 0x007FFFFFu;
+		if (exp < -24) return static_cast<uint16_t>(sign);
+		if (exp < -14) {
+			const uint32_t shift = static_cast<uint32_t>(-14 - exp);
+			const uint32_t full = (0x00800000u | mant);
+			const uint32_t sub = (full + (1u << (shift + 12u))) >> (shift + 13u);
+			return static_cast<uint16_t>(sign | sub);
+		}
+		if (exp > 15) return static_cast<uint16_t>(sign | 0x7BFFu);
+		const uint32_t hExp = static_cast<uint32_t>(exp + 15) << 10u;
+		const uint32_t hMant = (mant + 0x00001000u) >> 13u;
+		return static_cast<uint16_t>(sign | (hExp + hMant));
+	}
+
+	inline float PackHalf2x16Float(float lo, float hi) {
+		const uint32_t packed = static_cast<uint32_t>(FloatToHalf(lo)) | (static_cast<uint32_t>(FloatToHalf(hi)) << 16u);
+		float out = 0.0f;
+		std::memcpy(&out, &packed, sizeof(out));
+		return out;
+	}
+
+	struct NearestTuftRef {
+		uint32_t drawIdx;
+		uint32_t tuftIdx;
+		float    distSq;
+	};
+
+	// Distance-priority selector for RT grass tufts: keeps the nearest maxCount tufts
+	// regardless of pass arrival order, then groups kept refs by drawIdx for O(1) per-draw setup.
+	inline uint32_t SelectNearestTufts(std::vector<NearestTuftRef>& refs, uint32_t maxCount) {
+		const uint32_t total = static_cast<uint32_t>(refs.size());
+		if (maxCount == 0u || total == 0u) return 0u;
+		uint32_t keep = total;
+		if (total > maxCount) {
+			std::nth_element(refs.begin(), refs.begin() + maxCount, refs.end(),
+				[](const NearestTuftRef& a, const NearestTuftRef& b) {
+					if (a.distSq != b.distSq) return a.distSq < b.distSq;
+					if (a.drawIdx != b.drawIdx) return a.drawIdx < b.drawIdx;
+					return a.tuftIdx < b.tuftIdx;
+				});
+			keep = maxCount;
+		}
+		std::sort(refs.begin(), refs.begin() + keep,
+			[](const NearestTuftRef& a, const NearestTuftRef& b) {
+				if (a.drawIdx != b.drawIdx) return a.drawIdx < b.drawIdx;
+				return a.tuftIdx < b.tuftIdx;
+			});
+		return keep;
 	}
 
 	// Deterministic world-locked hash matching GpuGrassCardCull.comp HashUnit3 bit-for-bit.

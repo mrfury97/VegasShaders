@@ -21,15 +21,6 @@ layout(push_constant) uniform GrassCullPush {
     uvec4 meta;         // x = mode (0=main, 1=shadow), y = maxVisibleTotal, z = recordStats (1=yes, 0=no)
 } pc;
 
-// World-locked deterministic hash (independent of batch sort order or cell shifts)
-float HashUnit3(ivec3 cell) {
-    const uvec3 u = uvec3(cell) ^ uvec3(0x9E3779B9u, 0x85EBCA6Bu, 0xC2B2AE35u);
-    uint h = u.x * 374761393u + u.y * 668265263u + u.z * 2147483647u;
-    h = (h ^ (h >> 13u)) * 1274126177u;
-    h ^= (h >> 16u);
-    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
-}
-
 void main() {
     const uint batchIdx = gl_WorkGroupID.x;
     const uint localIdx = gl_WorkGroupID.y * 64u + gl_LocalInvocationID.x;
@@ -42,17 +33,11 @@ void main() {
     const vec4 inst = tufts[globalTuftIdx];
     const vec3 relPos = inst.xyz - f.camPos.xyz;
 
-    // Distance fade + LOD size fade (exact match to GRASS23x000..003.vso.hlsl under REVERSED_DEPTH)
-    const vec4 instClip = vec4(
-        dot(f.vpRows[0].xyz, relPos) + f.vpRows[0].w,
-        dot(f.vpRows[1].xyz, relPos) + f.vpRows[1].w,
-        dot(f.vpRows[2].xyz, relPos) + f.vpRows[2].w,
-        dot(f.vpRows[3].xyz, relPos) + f.vpRows[3].w);
-
+    // Radial distance fade + rotation-invariant LOD size fade
     const float instDist = length(relPos);
     const float distFade = 1.0 - clamp((instDist - f.alphaParam.z) / f.alphaParam.w, 0.0, 1.0);
     const float sclZ = (0.01 * inst.w) * batch.scaleMask.z + 1.0;
-    const float lodFade = GrassLODFade(instClip, sclZ, batch.lodBatch);
+    const float lodFade = GrassLODFade(instDist, sclZ, batch.lodBatch);
     const float fade = distFade * lodFade;
     if (fade <= 0.002) {
         if (pc.meta.x == 0u && pc.meta.z != 0u) {
@@ -154,12 +139,11 @@ void main() {
         else if (instDist >= f.thinLodParams.z) ring = 2u;
         else if (instDist >= f.thinRingParams.x) ring = 1u;
 
-        const bool isFarLod = (ring == 3u);
         const uint cmdIdx = ring * f.limits.y + batchIdx;
         const uint localSlot = atomicAdd(cmds[cmdIdx].instanceCount, 1u);
         const uint outIdx = cmds[cmdIdx].firstInstance + localSlot;
         if (localSlot < batch.texAndTufts.w && outIdx < cap) {
-            vis[outIdx].data = uvec4(batchIdx, globalTuftIdx, floatBitsToUint(fade), packHalf2x16(vec2(thinWiden, isFarLod ? 1.0 : 0.0)));
+            vis[outIdx].data = uvec4(batchIdx, globalTuftIdx, floatBitsToUint(fade), packHalf2x16(vec2(thinWiden, float(ring))));
         }
         if (pc.meta.z != 0u) {
             const uint bucket = ((batch.geom.w & 4u) != 0u) ? 1u : 0u;

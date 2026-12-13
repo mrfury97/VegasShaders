@@ -21,6 +21,7 @@ layout(location = 5) in vec4 v_fogAndFade;
 layout(location = 6) in float v_fogAmt;
 layout(location = 7) in float v_bendDebug;
 layout(location = 8) flat in uint v_batchIdx;
+layout(location = 9) in vec4 v_canopy;
 
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_albedo;
@@ -56,21 +57,36 @@ vec2 OctEncode(vec3 n) {
     return e;
 }
 
+vec4 SampleGrassTex(uint texSlot, uint smpIdx, vec2 uv, float bias) {
+    if (smpIdx == 0u) return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[0]), uv, bias);
+    if (smpIdx == 1u) return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[1]), uv, bias);
+    if (smpIdx == 2u) return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[2]), uv, bias);
+    return texture(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[3]), uv, bias);
+}
+vec4 SampleGrassTexGrad(uint texSlot, uint smpIdx, vec2 uv, vec2 gx, vec2 gy) {
+    if (smpIdx == 0u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[0]), uv, gx, gy);
+    if (smpIdx == 1u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[1]), uv, gx, gy);
+    if (smpIdx == 2u) return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[2]), uv, gx, gy);
+    return textureGrad(sampler2D(u_textures[nonuniformEXT(texSlot)], u_samplers[3]), uv, gx, gy);
+}
+
 void main() {
-    const uint batchIdx = v_batchIdx & 0x7FFFFFFFu;
+    const uint batchIdx = v_batchIdx & 0x1FFFFFFFu;
+    const uint ring = (v_batchIdx >> 29u) & 3u;
     const bool isFarLod = (v_batchIdx & 0x80000000u) != 0u;
     const GpuGrassBatch batch = batches[batchIdx];
 
-    // Top-level screen derivatives before discard
-    const vec3 dp1 = isFarLod ? vec3(0.0) : dFdx(v_worldPos);
-    const vec3 dp2 = isFarLod ? vec3(0.0) : dFdy(v_worldPos);
+    // Top-level screen derivatives before discard (only needed when normal maps are active)
     const bool needNormDeriv = !isFarLod && (batch.texAndTufts.y != 0u) && (f.materialParams.x > 0.0);
+    const vec3 dp1 = needNormDeriv ? dFdx(v_worldPos) : vec3(0.0);
+    const vec3 dp2 = needNormDeriv ? dFdy(v_worldPos) : vec3(0.0);
     const vec2 duv1 = needNormDeriv ? dFdx(v_uv) : vec2(0.0);
     const vec2 duv2 = needNormDeriv ? dFdy(v_uv) : vec2(0.0);
 
+    const uint smpIdx = (batch.geom.w >> 5u) & 3u;
     vec4 baseRgb = vec4(1.0);
     if (batch.texAndTufts.x != 0u) {
-        baseRgb = texture(sampler2D(u_textures[nonuniformEXT(batch.texAndTufts.x)], u_samplers[0]), v_uv, f.extraParams.y);
+        baseRgb = SampleGrassTex(batch.texAndTufts.x, smpIdx, v_uv, f.extraParams.y);
     }
 
     const float alphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
@@ -107,25 +123,28 @@ void main() {
     const float gamma = f.ambientColor.w;
     const float invGamma = f.fogParams.w;
 
-    const vec3 shadowNormal = isFarLod
-        ? vec3(0.0, 0.0, 1.0)
-        : (normalize(cross(dp1, dp2) + vec3(0.0, 0.0, 1.0e-7)) * (dot(cross(dp1, dp2), -v_worldPos) >= 0.0 ? 1.0 : -1.0));
     const float grassDistSq = dot(v_worldPos, v_worldPos);
+    const float grassDist = sqrt(grassDistSq);
+    const float detailFade = 1.0 - smoothstep(180.0, 340.0, grassDist);
 
-    vec4 normal = vec4(normalize(v_lightNormal + vec3(0.0, 0.0, 1.0e-7)), 1.0);
+    const vec3 baseN = normalize(v_lightNormal + vec3(0.0, 0.0, 1.0e-7));
+    vec4 normal = vec4(baseN, 1.0);
     float sunBase = v_amount.y;
-    if (needNormDeriv && grassDistSq < 62500.0) {
+    if (needNormDeriv && detailFade > 0.001) {
         const vec3 dp2perp = cross(dp2, normal.xyz);
         const vec3 dp1perp = cross(normal.xyz, dp1);
         const vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
         const vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
         const float frame = inversesqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
         const float mipScale = f.linAmbBase.w;
-        vec4 m = textureGrad(sampler2D(u_textures[nonuniformEXT(batch.texAndTufts.y)], u_samplers[0]), v_uv, duv1 * mipScale, duv2 * mipScale);
+        vec4 m = SampleGrassTexGrad(batch.texAndTufts.y, smpIdx, v_uv, duv1 * mipScale, duv2 * mipScale);
         m.xyz = m.xyz * 2.0 - 1.0;
-        normal = vec4(normalize(normal.xyz + (T * m.x + B * m.y) * (frame * f.materialParams.x)), m.a);
+        normal = vec4(normalize(normal.xyz + (T * m.x + B * m.y) * (frame * f.materialParams.x * detailFade)), m.a);
         sunBase = v_amount.z * (clamp(dot(f.sunDir.xyz, normal.xyz), 0.0, 1.0) + v_amount.w);
     }
+
+    const vec3 canopyMul = v_canopy.rgb;
+    const float rootAo = v_canopy.a;
 
     const float skyScale = (f.sunColor.w > 0.5) ? v_amount.x : 1.0;
     const vec3 fdSunBaseCol = f.linSunBase.xyz;
@@ -137,23 +156,20 @@ void main() {
         : dot(sunCol, vec3(0.2126, 0.7152, 0.0722));
     const float sunNightScale = mix(1.0, f.brightness.y, clamp(1.0 - sunLum * 2.5, 0.0, 1.0));
 
-    // Specular highlight
+    // Specular highlight (smooth radial fade + root canopy weighting; no hard 250-unit pop)
     vec3 fdSpec = vec3(0.0);
-    if (f.materialParams.y > 0.0 && grassDistSq < 62500.0) {
+    if (f.materialParams.y > 0.0 && detailFade > 0.001) {
         const vec3 fdL = f.sunDir.xyz;
-        const vec3 fdH = normalize(fdL - normalize(v_worldPos));
-        fdSpec = sunCol * (v_amount.z * pow(clamp(dot(normal.xyz, fdH), 0.0, 1.0), f.materialParams.z) * clamp(dot(normal.xyz, fdL), 0.0, 1.0) * f.materialParams.y * normal.w);
+        const vec3 fdH = normalize(fdL - v_worldPos * inversesqrt(max(grassDistSq, 1.0e-12)));
+        fdSpec = sunCol * (v_amount.z * pow(clamp(dot(normal.xyz, fdH), 0.0, 1.0), f.materialParams.z) * clamp(dot(normal.xyz, fdL), 0.0, 1.0) * f.materialParams.y * normal.w * detailFade * rootAo);
     }
 
-    // Ambient + Sky + GrassLamps (far LOD uses DC skySH[0] and skips near-player lamp loop)
+    // View-invariant SkyAmbient across ALL rings (no camera-flipped card normal or LOD2 DC snap)
     const vec3 linAmb = (v_bendDebug <= 0.0)
         ? f.linAmbBase.xyz
         : LinColor(mix(f.ambientColor.rgb, vec3(1.0, 0.0, 0.0), v_bendDebug) * f.pbrMisc.z, gamma);
-    const vec3 skyAmb = isFarLod
-        ? (((skyScale > 0.0 && f.pbrMisc.w > 0.0)
-            ? (((gamma > 1.0) ? pow(max(f.skySH[0].rgb, vec3(0.0)), vec3(0.5 * gamma)) : sqrt(max(f.skySH[0].rgb, vec3(0.0)))) * f.pbrMisc.w * skyScale)
-            : vec3(0.0)))
-        : SkyAmbient(shadowNormal, skyScale, gamma);
+    const vec3 skyN = normalize(mix(baseN, vec3(0.0, 0.0, 1.0), 0.35));
+    const vec3 skyAmb = SkyAmbient(skyN, skyScale, gamma);
     vec3 fdRest = (linAmb * v_amount.x + skyAmb) * f.brightness.y;
     if (!isFarLod && f.lightData.x > 0.0 && f.lightData.z < 0.5) {
         const int count = int(min(f.lightData.x, 8.0));
@@ -172,15 +188,31 @@ void main() {
         fdRest += lamps * f.lightData.y * v_amount.x;
     }
 
+    // View-invariant upward-biased world normal (no camera-vector tilt in OctEncode G-buffer)
+    vec3 grassN = baseN;
+    grassN.z = max(grassN.z, 0.15);
+    grassN = normalize(grassN);
+    const vec2 gOct = OctEncode(grassN);
+
     const vec3 fdSun = sunCol * (sunBase * sunNightScale);
     const vec3 fdBase = LinColor(baseRgb.rgb, gamma);
+    const vec3 fdBaseCanopy = fdBase * canopyMul;
     const float keepQ = floor(clamp(1.0 - v_fogAmt, 0.0, 1.0) * 127.0 + 0.5) / 127.0;
 
-    const vec3 litRest = fdRest * fdBase * f.brightness.x;
+    const vec3 litRest = fdRest * fdBaseCanopy * f.brightness.x;
+    const int dbgMode = int(f.lightData.w + 0.5);
     vec3 outColor;
-    if (int(f.lightData.w + 0.5) == 1) {
-        const vec3 dbgCol = vec3(0.20, 0.95, 0.35);
-        outColor = (f.pbrMisc.x > 0.5 && gamma > 1.0) ? pow(dbgCol, vec3(gamma)) : dbgCol;
+    if (dbgMode == 1 || dbgMode == 2 || dbgMode == 3) {
+        vec3 dbgCol = vec3(0.20, 0.95, 0.35);
+        if (dbgMode == 2) {
+            dbgCol = (ring == 0u) ? vec3(0.15, 0.95, 0.25)
+                   : (ring == 1u) ? vec3(0.15, 0.85, 0.95)
+                   : (ring == 2u) ? vec3(0.98, 0.88, 0.15)
+                                  : vec3(0.95, 0.20, 0.85);
+        } else if (dbgMode == 3) {
+            dbgCol = mix(vec3(0.05, 0.02, 0.02), grassN * 0.5 + 0.5, rootAo);
+        }
+        outColor = (f.pbrMisc.x > 0.5 && gamma > 1.0) ? pow(max(dbgCol, vec3(0.0)), vec3(gamma)) : dbgCol;
     } else if (f.pbrMisc.x > 0.5 && keepQ >= 0.9999) {
         outColor = max(litRest, vec3(0.0));
     } else {
@@ -196,15 +228,15 @@ void main() {
             ? clamp(sunCol / max(fdSunBaseCol, vec3(1.0e-6)), 0.0, 1.0)
             : vec3(1.0));
     const float grassShade = mix(v_amount.x, 1.0, clamp(f.brightness.z, 0.0, 1.0));
-    const vec3 fdAlbedo = clamp(fdBase * f.brightness.x * fdTint * grassShade, 0.0, 1.0);
+    const vec3 fdAlbedo = clamp(fdBaseCanopy * f.brightness.x * fdTint * grassShade, 0.0, 1.0);
 
     const vec3 sunBasis = fdAlbedo * fdHue;
     const float bbSun = dot(sunBasis, sunBasis);
-    const float sunW = (bbSun > 1.0e-12) ? max(dot(fdSun * fdBase * f.brightness.x, sunBasis), 0.0) / bbSun : 0.0;
+    const float sunW = (bbSun > 1.0e-12) ? max(dot(fdSun * fdBaseCanopy * f.brightness.x, sunBasis), 0.0) / bbSun : 0.0;
     const float sunCode = 2.0 + ((gamma > 1.0 && sunW > 0.0) ? pow(sunW, invGamma) : max(sunW, 0.0));
 
     float hiEnc = 0.0;
-    if (f.materialParams.y > 0.0 && grassDistSq < 62500.0) {
+    if (f.materialParams.y > 0.0 && detailFade > 0.001) {
         const float hiW = max(dot(fdSpec * (sunNightScale * f.brightness.x), fdHue), 0.0) * f.fdHue.w;
         if (hiW > 0.0) hiEnc = (gamma > 1.0) ? pow(min(hiW, 1.0), invGamma) : min(hiW, 1.0);
     }
@@ -215,14 +247,9 @@ void main() {
     const float grassCode = p2 * (1.0 + (codeI - 1024.0 * oct) / 1024.0);
 
     const float grassClass = (f.brightness.w > 0.5) ? f.brightness.w : 7.0;
-    vec3 grassN = v_lightNormal * inversesqrt(max(dot(v_lightNormal, v_lightNormal), 1.0e-12));
-    const vec3 grassV = -v_worldPos * inversesqrt(max(grassDistSq, 1.0e-12));
-    grassN += grassV * max(0.15 - dot(grassN, grassV), 0.0);
-    grassN = normalize(grassN);
-    const vec2 gOct = OctEncode(grassN);
 
     o_color    = vec4(outColor, 1.0);
     o_albedo   = vec4(fdAlbedo, 1.0);
     o_material = vec4(grassClass, grassCode, sunCode, 1.0);
-    o_normal   = vec4(gOct.x, gOct.y, sqrt(grassDistSq), 1.0);
+    o_normal   = vec4(gOct.x, gOct.y, grassDist, 1.0);
 }

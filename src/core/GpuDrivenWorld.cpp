@@ -75,9 +75,9 @@ namespace {
 	constexpr UInt32 kMaxBones            = 16384u;   // 768 KiB bone matrix buffer (3x4 camera-relative per bone)
 	constexpr UInt32 kMaxShadowInstances  = 98304u;   // 6 MiB shadow instance buffer across cube faces + sun cascades + outer ring per frame
 	constexpr UInt32 kMaxShadowBones      = 65536u;   // 3 MiB shadow bone matrix buffer across cube faces + sun cascades per frame
-	constexpr UInt32 kMaxGrassBatches     = 2048u;
-	constexpr UInt32 kMaxGrassTufts       = 1048576u; // 16 MiB persistent tuft SSBO
-	constexpr UInt32 kMaxGrassVisPerBucket = 65536u;  // 65k visible tufts per bucket (back-culled / two-sided)
+	constexpr UInt32 kMaxGrassBatches     = 4096u;
+	constexpr UInt32 kMaxGrassTufts       = 2097152u; // 32 MiB persistent tuft SSBO
+	constexpr UInt32 kMaxGrassVisPerBucket = 262144u; // 524k total visible tufts/frame across both buckets (32 MiB VRAM, 0 B 32-bit VA)
 	constexpr UInt32 kGrassRingCount      = 4u;       // 0=near LOD0, 1=mid LOD0, 2=LOD1, 3=LOD2
 	constexpr UInt32 kGrassStatsBytes     = 48u;      // 12 uint32 counters (vis/fade/frustum/hiz/thin/lod0..2)
 	constexpr UInt32 kMeshBudgetCount     = 32u;
@@ -865,9 +865,13 @@ namespace {
 		UInt32                      tuftCount  = 0;
 		float                       scaleMask[3] = {};
 		float                       tuftBoundRadius = 0.0f;
+		float                       patchRadius = 0.0f;
+		float                       bminZ = 0.0f;
+		float                       heightSpan = 32.0f;
 		float                       alphaRef = 0.4f;
 		float                       center[3] = {};
 		UInt8                       variant = 0;
+		UInt8                       smpIdx  = 3u; // (clampU ? 1 : 0) | (clampV ? 2 : 0); FNV TallGrassShader defaults to CLAMP
 		bool                        isStatic = false;
 		bool                        twoSided = false;
 		bool                        hasVColor = false;
@@ -3716,7 +3720,18 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 		sGrassTuftCpu.shrink_to_fit();
 	}
 	const float pixelsPerUnit = wantGrass ? (0.5f * (float)TheRenderManager->height * TheRenderManager->projMatrix._22) : 0.0f;
-	if (wantGrass && sGrassBatches.capacity() < 512u) sGrassBatches.reserve(512u);
+	if (wantGrass && sGrassBatches.capacity() < 2048u) sGrassBatches.reserve(2048u);
+
+	struct GrassCandidate {
+		const UInt8*     pass;
+		NiGeometry*      g;
+		NiSourceTexture* diffTex;
+		UInt32           passId;
+		float            distSq;
+	};
+	static std::vector<GrassCandidate> sGrassCandidates;
+	sGrassCandidates.clear();
+	if (wantGrass && sGrassCandidates.capacity() < 2048u) sGrassCandidates.reserve(2048u);
 
 	const UInt32 count = *(const UInt32*)(acc + 0x18C);
 	for (UInt32 r = 0; r < count && r < 2u; r++) {
@@ -3767,65 +3782,95 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 						continue;
 					}
 					if (patch.templateMesh) patch.templateMesh->lastUsedFrame = sInnerFrameSeq;
-					if (sGrassBatches.size() >= kMaxGrassBatches || sGrassTufts + patch.tuftCount > 2u * kMaxGrassVisPerBucket) { sGrassFallback++; continue; }
-
-					UINT diffSlot = 0u;
-					if (diffTex && !RegisterAlphaCoverageTexture(diffTex, patch.alphaRef, true, diffSlot)) { sGrassFallback++; continue; }
-					UINT normSlot = 0u;
-					if (grass->NormalMaps.Enabled && patch.normalTex)
-						RegisterRawTexture(patch.normalTex, normSlot);
-
-					float lodX = 0.0f, lodY = 0.0f;
-					if (grass->LOD.Enabled) {
-						const float detail = 1.0f + grass->LOD.DetailStrength * (std::min)((float)gd->m_usVertices / grass->LOD.DetailVertices, 1.0f);
-						lodX = (std::max)(gd->m_kBound.Radius, 0.0f) * pixelsPerUnit / grass->LOD.FadePixels;
-						lodY = grass->LOD.MinPixels * detail / grass->LOD.FadePixels;
-					}
-
-					GpuGrassBatch batch = {};
-					batch.scaleMask[0]   = patch.scaleMask[0];
-					batch.scaleMask[1]   = patch.scaleMask[1];
-					batch.scaleMask[2]   = patch.scaleMask[2];
-					batch.scaleMask[3]   = patch.tuftBoundRadius;
-					batch.lodBatch[0]    = lodX;
-					batch.lodBatch[1]    = lodY;
-					batch.lodBatch[2]    = patch.isStatic ? 1.0f : 0.0f;
-					batch.lodBatch[3]    = patch.alphaRef;
-					batch.geom[0]        = patch.firstIndex;
-					batch.geom[1]        = patch.indexCount;
-					batch.geom[2]        = patch.vertexOffset;
-					batch.geom[3]        = (UInt32)(patch.variant & 3u) | (patch.twoSided ? 4u : 0u) | (patch.hasVColor ? 8u : 0u);
-					batch.texAndTufts[0] = diffSlot;
-					batch.texAndTufts[1] = normSlot;
-					batch.texAndTufts[2] = patch.tuftOffset;
-					batch.texAndTufts[3] = patch.tuftCount;
-
 					const float dcx = patch.center[0] - (float)sCamOrigin[0];
 					const float dcy = patch.center[1] - (float)sCamOrigin[1];
 					const float dcz = patch.center[2] - (float)sCamOrigin[2];
-					sGrassBatches.push_back(batch);
-					sGrassBatchLods.push_back({
-						patch.lod1FirstIndex, patch.lod1IndexCount, patch.lod1VertexOffset,
-						patch.lod2FirstIndex, patch.lod2IndexCount, patch.lod2VertexOffset
-					});
-					sGrassBatchDistSq.push_back(dcx * dcx + dcy * dcy + dcz * dcz);
-					sClaimedGrassPasses.Insert(pass);
-					sGrassClaimed++;
-					sGrassTufts += patch.tuftCount;
-					sGrassMaxBatchTufts = (std::max)(sGrassMaxBatchTufts, patch.tuftCount);
-					if (wantRtGrass && p->id <= 0x283u && patch.hasCpuTufts && patch.vertsPerTuft > 0u &&
-						patch.tuftCount > 0u && patch.tuftOffset + patch.tuftCount <= sGrassTuftCpu.size()) {
-						NiDX9TextureData* rd = diffTex ? diffTex->GetDX9RendererData() : nullptr;
-						IDirect3DBaseTexture9* dTex = rd ? rd->dTexture : nullptr;
-						if (dTex) {
-							RtCore::NoteGrass(g, dTex,
-								(const float*)(sGrassTuftCpu.data() + patch.tuftOffset),
-								(std::min)((UINT)patch.tuftCount, (UINT)NewGrass::kTufts),
-								patch.vertsPerTuft, patch.scaleMask, patch.rawAlphaRef);
-						}
-					}
+					sGrassCandidates.push_back({ pass, g, diffTex, (UInt32)p->id, dcx * dcx + dcy * dcy + dcz * dcz });
 				}
 			}
+		}
+	}
+
+	if (wantGrass && !sGrassCandidates.empty()) {
+		// Sort grass candidates front-to-back BEFORE applying caps or forwarding to RtCore, so
+		// foreground grass never flips to D3D9 fallback or loses RT shadows when rotating the camera.
+		std::sort(sGrassCandidates.begin(), sGrassCandidates.end(),
+			[](const GrassCandidate& a, const GrassCandidate& b) { return a.distSq < b.distSq; });
+
+		for (const GrassCandidate& cand : sGrassCandidates) {
+			auto it = sGrassPatchCache.find(cand.g);
+			if (it == sGrassPatchCache.end()) { sGrassFallback++; continue; }
+			const CachedGrassPatch& patch = it->second;
+			const NiGeometryData* gd = cand.g->geomData;
+
+			if (wantRtGrass && cand.passId <= 0x283u && patch.hasCpuTufts && patch.vertsPerTuft > 0u &&
+				patch.tuftCount > 0u && patch.tuftOffset + patch.tuftCount <= sGrassTuftCpu.size()) {
+				NiDX9TextureData* rd = cand.diffTex ? cand.diffTex->GetDX9RendererData() : nullptr;
+				IDirect3DBaseTexture9* dTex = rd ? rd->dTexture : nullptr;
+				if (dTex) {
+					RtCore::NoteGrass(cand.g, dTex,
+						(const float*)(sGrassTuftCpu.data() + patch.tuftOffset),
+						(std::min)((UINT)patch.tuftCount, (UINT)NewGrass::kTufts),
+						patch.vertsPerTuft, patch.scaleMask, patch.rawAlphaRef);
+				}
+			}
+
+			// Coarse fade-distance pre-filter: patches completely past fadeStart+fadeRange+patchRadius
+			// are 100% invisible (distFade==0). Claim the pass so D3D9 skips it too without burning a GPU batch.
+			if (sGrassFadeStart > 100.0f) {
+				const float maxVis = sGrassFadeStart + sGrassFadeRange + patch.patchRadius + 128.0f;
+				if (cand.distSq > maxVis * maxVis) {
+					sClaimedGrassPasses.Insert(cand.pass);
+					continue;
+				}
+			}
+
+			if (sGrassBatches.size() >= kMaxGrassBatches || sGrassTufts + patch.tuftCount > 2u * kMaxGrassVisPerBucket) {
+				sGrassFallback++;
+				continue;
+			}
+
+			UINT diffSlot = 0u;
+			if (cand.diffTex && !RegisterAlphaCoverageTexture(cand.diffTex, patch.alphaRef, true, diffSlot)) { sGrassFallback++; continue; }
+			UINT normSlot = 0u;
+			if (grass->NormalMaps.Enabled && patch.normalTex)
+				RegisterRawTexture(patch.normalTex, normSlot);
+
+			float lodX = 0.0f, lodY = 0.0f;
+			if (grass->LOD.Enabled) {
+				const float detail = 1.0f + grass->LOD.DetailStrength * (std::min)((float)gd->m_usVertices / grass->LOD.DetailVertices, 1.0f);
+				lodX = (std::max)(gd->m_kBound.Radius, 0.0f) * pixelsPerUnit / grass->LOD.FadePixels;
+				lodY = grass->LOD.MinPixels * detail / grass->LOD.FadePixels;
+			}
+
+			GpuGrassBatch batch = {};
+			batch.scaleMask[0]   = patch.scaleMask[0];
+			batch.scaleMask[1]   = patch.scaleMask[1];
+			batch.scaleMask[2]   = patch.scaleMask[2];
+			batch.scaleMask[3]   = patch.tuftBoundRadius;
+			batch.lodBatch[0]    = lodX;
+			batch.lodBatch[1]    = lodY;
+			batch.lodBatch[2]    = GrassCardLod::PackHalf2x16Float(patch.bminZ, patch.heightSpan);
+			batch.lodBatch[3]    = patch.alphaRef;
+			batch.geom[0]        = patch.firstIndex;
+			batch.geom[1]        = patch.indexCount;
+			batch.geom[2]        = patch.vertexOffset;
+			batch.geom[3]        = (UInt32)(patch.variant & 3u) | (patch.twoSided ? 4u : 0u) | (patch.hasVColor ? 8u : 0u) | (patch.isStatic ? 16u : 0u) | (((UInt32)(patch.smpIdx & 3u)) << 5u);
+			batch.texAndTufts[0] = diffSlot;
+			batch.texAndTufts[1] = normSlot;
+			batch.texAndTufts[2] = patch.tuftOffset;
+			batch.texAndTufts[3] = patch.tuftCount;
+
+			sGrassBatches.push_back(batch);
+			sGrassBatchLods.push_back({
+				patch.lod1FirstIndex, patch.lod1IndexCount, patch.lod1VertexOffset,
+				patch.lod2FirstIndex, patch.lod2IndexCount, patch.lod2VertexOffset
+			});
+			sGrassBatchDistSq.push_back(cand.distSq);
+			sClaimedGrassPasses.Insert(cand.pass);
+			sGrassClaimed++;
+			sGrassTufts += patch.tuftCount;
+			sGrassMaxBatchTufts = (std::max)(sGrassMaxBatchTufts, patch.tuftCount);
 		}
 	}
 
@@ -6019,6 +6064,15 @@ void NotifyGrassSetup(IDirect3DDevice9* dev, NiGeometry* g, const NiSourceTextur
 	patch.scaleMask[1]    = scaleMask[1];
 	patch.scaleMask[2]    = scaleMask[2];
 	patch.tuftBoundRadius = tuftRadius;
+	const float rawHeightSpan = tm->bmax[2] - tm->bmin[2];
+	if (rawHeightSpan >= 4.0f) {
+		patch.bminZ      = tm->bmin[2];
+		patch.heightSpan = rawHeightSpan;
+	} else {
+		// Flat ground-hugging cards (clover/moss) skip root-to-tip darkening (hFrac -> 1.0)
+		patch.bminZ      = tm->bmin[2] - 100.0f;
+		patch.heightSpan = 12.0f;
+	}
 	patch.alphaRef        = alphaRef;
 	{
 		double cx = 0.0, cy = 0.0, cz = 0.0;
@@ -6031,8 +6085,23 @@ void NotifyGrassSetup(IDirect3DDevice9* dev, NiGeometry* g, const NiSourceTextur
 		patch.center[0] = (float)(cx * invT);
 		patch.center[1] = (float)(cy * invT);
 		patch.center[2] = (float)(cz * invT);
+		float maxDistSq = 0.0f;
+		for (UInt32 ti = 0u; ti < tuftCount; ti++) {
+			const float dx = tgs->pInstanceData[ti].x - patch.center[0];
+			const float dy = tgs->pInstanceData[ti].y - patch.center[1];
+			const float dz = tgs->pInstanceData[ti].z - patch.center[2];
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 > maxDistSq) maxDistSq = d2;
+		}
+		patch.patchRadius = sqrtf(maxDistSq) + tuftRadius;
 	}
+	DWORD addrU = D3DTADDRESS_CLAMP, addrV = D3DTADDRESS_CLAMP;
+	if (FAILED(dev->GetSamplerState(0, D3DSAMP_ADDRESSU, &addrU))) addrU = D3DTADDRESS_CLAMP;
+	if (FAILED(dev->GetSamplerState(0, D3DSAMP_ADDRESSV, &addrV))) addrV = D3DTADDRESS_CLAMP;
+	const UInt8 grassSmpIdx = ((addrU != D3DTADDRESS_WRAP) ? 1u : 0u) | ((addrV != D3DTADDRESS_WRAP) ? 2u : 0u);
+
 	patch.variant         = (UInt8)(NewGrass::LastVariant - '0');
+	patch.smpIdx          = grassSmpIdx;
 	patch.isStatic        = isStatic;
 	patch.twoSided        = twoSided;
 	patch.hasVColor       = tm->hasTangent;

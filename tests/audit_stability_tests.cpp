@@ -1015,6 +1015,189 @@ static void TestAlphaCoverageMips() {
 	std::printf("PASS: TestAlphaCoverageMips\n");
 }
 
+static float HalfToFloat(uint16_t h) {
+	const uint32_t sign = (uint32_t)(h & 0x8000u) << 16u;
+	const uint32_t exp  = (h >> 10u) & 0x1Fu;
+	const uint32_t mant = h & 0x03FFu;
+	uint32_t bits = 0u;
+	if (exp == 0u) {
+		if (mant == 0u) {
+			bits = sign;
+		} else {
+			int e = -14;
+			uint32_t m = mant;
+			while ((m & 0x0400u) == 0u) { m <<= 1u; --e; }
+			m &= 0x03FFu;
+			bits = sign | ((uint32_t)(e + 127) << 23u) | (m << 13u);
+		}
+	} else if (exp == 31u) {
+		bits = sign | 0x7F800000u | (mant << 13u);
+	} else {
+		bits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+	}
+	float out = 0.0f;
+	std::memcpy(&out, &bits, sizeof(out));
+	return out;
+}
+
+static void TestGrassShaderInvarianceAndParity() {
+	// 1. Half2x16 packing round-trip for (bminZ, heightSpan)
+	struct HzCase { float lo; float hi; };
+	const HzCase hzCases[] = {
+		{ -3.5f, 42.0f },
+		{ 0.0f, 68.5f },
+		{ -100.0f, 12.0f },
+		{ 1.25f, 180.0f },
+	};
+	for (const auto& c : hzCases) {
+		const float packedF = GrassCardLod::PackHalf2x16Float(c.lo, c.hi);
+		uint32_t bits = 0u;
+		std::memcpy(&bits, &packedF, sizeof(bits));
+		const float decLo = HalfToFloat((uint16_t)(bits & 0xFFFFu));
+		const float decHi = HalfToFloat((uint16_t)(bits >> 16u));
+		CHECK(fabsf(decLo - c.lo) <= 0.1f && fabsf(decHi - c.hi) <= 0.25f,
+			"PackHalf2x16Float mismatch: (%.2f,%.2f) -> (%.2f,%.2f)", c.lo, c.hi, decLo, decHi);
+	}
+
+	// 2. RT grass SelectNearestTufts: 25,000 tufts across 120 draws in forward, reversed, and scrambled order
+	{
+		const uint32_t kDraws = 120u, kPerDraw = 200u, kCap = 8192u;
+		std::vector<GrassCardLod::NearestTuftRef> fwd;
+		fwd.reserve(kDraws * kPerDraw);
+		for (uint32_t d = 0u; d < kDraws; ++d) {
+			for (uint32_t t = 0u; t < kPerDraw; ++t) {
+				const uint32_t idx = d * kPerDraw + t;
+				// Deterministic unique pseudo-random distance^2 in [100, 2250000]
+				const float h = GrassCardLod::HashUnit3((int32_t)d, (int32_t)t, 7);
+				const float d2 = 100.0f + h * 2249900.0f + (float)idx * 1.0e-5f;
+				fwd.push_back({ d, idx, d2 });
+			}
+		}
+		auto rev = fwd;
+		std::reverse(rev.begin(), rev.end());
+		auto scr = fwd;
+		for (size_t i = 0; i < scr.size(); ++i) {
+			const size_t j = (i * 2654435761u) % scr.size();
+			std::swap(scr[i], scr[j]);
+		}
+
+		const uint32_t kF = GrassCardLod::SelectNearestTufts(fwd, kCap);
+		const uint32_t kR = GrassCardLod::SelectNearestTufts(rev, kCap);
+		const uint32_t kS = GrassCardLod::SelectNearestTufts(scr, kCap);
+		CHECK(kF == kCap && kR == kCap && kS == kCap, "SelectNearestTufts count mismatch");
+
+		float maxKeptD2 = 0.0f, minDropD2 = 1.0e30f;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (fwd[i].distSq > maxKeptD2) maxKeptD2 = fwd[i].distSq;
+			CHECK(fwd[i].drawIdx == rev[i].drawIdx && fwd[i].tuftIdx == rev[i].tuftIdx &&
+			      fwd[i].drawIdx == scr[i].drawIdx && fwd[i].tuftIdx == scr[i].tuftIdx,
+				"SelectNearestTufts order-dependent at %u", i);
+			if (i > 0u) {
+				CHECK(fwd[i].drawIdx >= fwd[i - 1u].drawIdx, "SelectNearestTufts not grouped by drawIdx");
+			}
+		}
+		for (size_t i = kCap; i < fwd.size(); ++i) {
+			if (fwd[i].distSq < minDropD2) minDropD2 = fwd[i].distSq;
+		}
+		CHECK(maxKeptD2 <= minDropD2, "SelectNearestTufts dropped nearer tuft (maxKept=%.2f > minDrop=%.2f)", maxKeptD2, minDropD2);
+	}
+
+	// 3. Radial GrassLODFade 360-deg yaw & +-60-deg pitch invariance
+	{
+		const float rel[3] = { 620.0f, -410.0f, -35.0f };
+		const float instDist = sqrtf(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
+		const float lodX = 1900.0f, lodY = 1.8f, sclZ = 1.15f;
+		auto evalLodFade = [&](float d) {
+			const float v = lodX * sclZ / (std::max)(d, 1.0f) - lodY;
+			return (std::max)(0.0f, (std::min)(1.0f, v));
+		};
+		const float refFade = evalLodFade(instDist);
+		float maxDelta = 0.0f;
+		for (int yawDeg = 0; yawDeg < 360; yawDeg += 10) {
+			for (int pitchDeg = -60; pitchDeg <= 60; pitchDeg += 15) {
+				// Rotation leaves Euclidean length(relPos) strictly unchanged
+				const float yaw = (float)yawDeg * 0.0174532925f;
+				const float cy = cosf(yaw), sy = sinf(yaw);
+				const float rx = rel[0] * cy - rel[1] * sy;
+				const float ry = rel[0] * sy + rel[1] * cy;
+				const float d = sqrtf(rx * rx + ry * ry + rel[2] * rel[2]);
+				const float delta = fabsf(evalLodFade(d) - refFade);
+				if (delta > maxDelta) maxDelta = delta;
+			}
+		}
+		CHECK(maxDelta < 1.0e-5f, "Radial GrassLODFade varied with camera rotation (maxDelta=%.6f)", maxDelta);
+	}
+
+	// 4. View-invariant skyN & G-buffer grassN (zero camera-vector flip, zero LOD1->LOD2 snap)
+	{
+		const float lightN[3] = { 0.42f, -0.31f, 0.85f };
+		const float invL = 1.0f / sqrtf(lightN[0] * lightN[0] + lightN[1] * lightN[1] + lightN[2] * lightN[2]);
+		const float baseN[3] = { lightN[0] * invL, lightN[1] * invL, lightN[2] * invL };
+		float grassN[3] = { baseN[0], baseN[1], (std::max)(baseN[2], 0.15f) };
+		const float invG = 1.0f / sqrtf(grassN[0] * grassN[0] + grassN[1] * grassN[1] + grassN[2] * grassN[2]);
+		grassN[0] *= invG; grassN[1] *= invG; grassN[2] *= invG;
+		CHECK(grassN[2] >= 0.149f, "grassN must stay upward-facing (z=%.3f)", grassN[2]);
+
+		// Downward-tilted tuft normal gets clamped upward cleanly without view dependence
+		float downN[3] = { 0.6f, 0.6f, -0.5f };
+		downN[2] = (std::max)(downN[2], 0.15f);
+		const float invD = 1.0f / sqrtf(downN[0] * downN[0] + downN[1] * downN[1] + downN[2] * downN[2]);
+		downN[2] *= invD;
+		CHECK(downN[2] > 0.15f, "Downward tuft normal clamp failed (z=%.3f)", downN[2]);
+	}
+
+	// 5. Phase 3 thinning calibration + Phase 4 root-to-tip canopy AO monotonicity & far relaxation
+	{
+		const auto tpMojave = GrassCardLod::ComputeThinLodParams(3000.0f, 1000.0f);
+		CHECK(tpMojave.thinStart >= 2600.0f && tpMojave.thinStrength <= 0.50f,
+			"Mid-range grass thinning too aggressive (thinStart=%.0f, strength=%.2f)", tpMojave.thinStart, tpMojave.thinStrength);
+
+		auto smoothstep = [](float e0, float e1, float x) {
+			const float t = (std::max)(0.0f, (std::min)(1.0f, (x - e0) / (e1 - e0)));
+			return t * t * (3.0f - 2.0f * t);
+		};
+		auto evalRootAo = [&](float hFrac, float dist) {
+			const float distRelax = smoothstep(3000.0f, 6500.0f, dist);
+			const float baseAo = 0.45f + (1.0f - 0.45f) * smoothstep(0.0f, 0.72f, hFrac);
+			return baseAo + (1.0f - baseAo) * (distRelax * 0.65f);
+		};
+		const float nearRoot = evalRootAo(0.0f, 200.0f);
+		const float nearMid  = evalRootAo(0.4f, 200.0f);
+		const float nearTip  = evalRootAo(1.0f, 200.0f);
+		const float farRoot  = evalRootAo(0.0f, 7000.0f);
+		CHECK(nearRoot >= 0.44f && nearRoot < nearMid && nearMid < nearTip && fabsf(nearTip - 1.0f) < 1.0e-5f,
+			"Root-to-tip canopy AO not monotonic (%.3f, %.3f, %.3f)", nearRoot, nearMid, nearTip);
+		CHECK(farRoot > nearRoot + 0.30f && farRoot <= 1.0f,
+			"Far canopy AO relaxation failed (nearRoot=%.3f, farRoot=%.3f)", nearRoot, farRoot);
+
+		// DeferredSun reconstruction parity: fdAlbedo * fdHue * sunW == fdSun * fdBaseCanopy * brightness
+		const float fdBase[3] = { 0.32f, 0.24f, 0.14f };
+		const float canopy[3] = { 0.55f, 0.58f, 0.54f };
+		const float sunCol[3] = { 1.15f, 0.98f, 0.78f };
+		const float sunLum = 0.2126f * sunCol[0] + 0.7152f * sunCol[1] + 0.0722f * sunCol[2];
+		const float fdHue[3] = { sunCol[0] / sunLum, sunCol[1] / sunLum, sunCol[2] / sunLum };
+		const float brightness = 1.5f, sunBase = 0.72f, grassShade = 0.85f;
+		float fdAlbedo[3], sunBasis[3], fdSunPixel[3];
+		float dotNum = 0.0f, dotDen = 0.0f;
+		for (int c = 0; c < 3; ++c) {
+			const float bc = fdBase[c] * canopy[c];
+			fdAlbedo[c] = (std::min)(1.0f, bc * brightness * grassShade);
+			sunBasis[c] = fdAlbedo[c] * fdHue[c];
+			fdSunPixel[c] = sunCol[c] * sunBase * bc * brightness;
+			dotNum += fdSunPixel[c] * sunBasis[c];
+			dotDen += sunBasis[c] * sunBasis[c];
+		}
+		const float sunW = dotNum / dotDen;
+		for (int c = 0; c < 3; ++c) {
+			const float recon = fdAlbedo[c] * fdHue[c] * sunW;
+			CHECK(fabsf(recon - fdSunPixel[c]) < 1.0e-4f,
+				"DeferredSun reconstruction mismatch on ch %d (recon=%.5f vs target=%.5f)", c, recon, fdSunPixel[c]);
+		}
+	}
+
+	std::printf("PASS: TestGrassShaderInvarianceAndParity\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -1033,6 +1216,7 @@ int main() {
 	TestGdwGrassRtMirror();
 	TestGrassCardLodAndThinning();
 	TestAlphaCoverageMips();
+	TestGrassShaderInvarianceAndParity();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

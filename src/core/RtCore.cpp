@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "RtCore.h"
+#include "GrassCardLod.h"
 #include "TestTools.h"	// NVR_TEST_TOOLS (the helper's --dev)
 #include "RtPathTrace.h"	// UNOFFICIAL 2026-11-11: ReferenceOn (ReferencePT as honoured)
 bool RtMaterialRuleOf(NiGeometry* geometry, float* roughness, float* metal);	// UNOFFICIAL 2026-11-03 (NewVegas/Hooks/Render.cpp)
@@ -721,6 +722,7 @@ namespace {
 		UInt32		grassFrame = 0;						// TheFrameRateManager->FrameNumber + 1 of grassDraws (0: none)
 		std::vector<GrassDraw> grassDraws;
 		std::vector<float> grassTufts;
+		std::vector<GrassCardLod::NearestTuftRef> grassTuftRefs;
 		// grass by fate (exchanges 1-60): [0] draws noted, [1] duplicate draws, [2] tufts met, [3] tufts in reach, [4] over GrassMaxTufts,
 		// [5] draws not at the origin, [6] not described, [7] tuft layout not understood, [8] no alpha slot, [9] waited, [10] tufts taken,
 		// [11] draws from another frame
@@ -1429,6 +1431,7 @@ namespace {
 			Logger::Log("UNOFFICIAL Vegas Shaders DXVK: RT grass off: it needs [Main.Main.RayTracing] AlphaTested (the tufts are alpha-tested cards).");
 		grassDraws.clear();
 		grassTufts.clear();
+		grassTuftRefs.clear();
 		grassFrame = 0;
 		atlasImage = -1;
 		albedoAtlasImage = -1;
@@ -3316,9 +3319,13 @@ namespace {
 		const UInt32 now = TheFrameRateManager->FrameNumber + 1;
 		if (grassFrame != now) {
 			if (grassFrame && !grassDraws.empty() && sceneFrame <= 60) grassFate[11] += (UInt32)grassDraws.size();
-			grassDraws.clear(); grassTufts.clear(); grassFrame = 0;
+			grassDraws.clear(); grassTufts.clear(); grassTuftRefs.clear(); grassFrame = 0;
 			return;
 		}
+		const UInt32 totalInReach = (UInt32)grassTuftRefs.size();
+		const UInt32 keepTufts = GrassCardLod::SelectNearestTufts(grassTuftRefs, grassMax);
+		if (sceneFrame <= 60 && totalInReach > keepTufts)
+			grassFate[4] += (totalInReach - keepTufts);
 		const float camera[3] = { TheRenderManager->CameraPosition.x, TheRenderManager->CameraPosition.y, TheRenderManager->CameraPosition.z };
 		GrassShaders* grass = TheShaderManager ? TheShaderManager->Shaders.Grass : nullptr;
 		const bool hasBend = grass && grass->Have && grass->BendPush > 0.0f;
@@ -3327,8 +3334,15 @@ namespace {
 		const float bendInvRad = hasBend ? grass->Constants.Bend.w : 0.0f;
 		const float bendPush = hasBend ? grass->BendPush : 0.0f;
 		UInt32 fate[12] = {};
-		for (const GrassDraw& d : grassDraws) {
+		UInt32 refCursor = 0u;
+		while (refCursor < keepTufts) {
+			const UInt32 drawIdx = grassTuftRefs[refCursor].drawIdx;
+			UInt32 groupEnd = refCursor + 1u;
+			while (groupEnd < keepTufts && grassTuftRefs[groupEnd].drawIdx == drawIdx) groupEnd++;
 			if (record->instanceCount >= NVR_RT_MAX_INSTANCES) break;
+			const GrassDraw& d = grassDraws[drawIdx];
+			const UInt32 groupBegin = refCursor;
+			refCursor = groupEnd;
 			NiGeometryData* gd = d.geometry->geomData;
 			NiGeometryBufferData* bd = gd ? gd->m_pkBuffData : nullptr;
 			NVR_EXT_RT_GEOMETRY_DESC desc;
@@ -3408,8 +3422,8 @@ namespace {
 			if (found == albedoCache.end()) found = albedoCache.emplace(d.texture, ReadAlbedo(d.texture)).first;
 			const Albedo& albedo = found->second;
 			const bool staticGrass = hasBend && GrassShaders::IsStaticGeometry(d.geometry);
-			for (UInt32 i = 0; i < d.count && record->instanceCount < NVR_RT_MAX_INSTANCES; i++) {
-				const float* t = &grassTufts[4 * (d.first + i)];
+			for (UInt32 rIdx = groupBegin; rIdx < groupEnd && record->instanceCount < NVR_RT_MAX_INSTANCES; rIdx++) {
+				const float* t = &grassTufts[4 * grassTuftRefs[rIdx].tuftIdx];
 				NvrRtInstanceRecord& extra = record->records[record->instanceCount];
 				extra.albedo[0] = albedo.rgb[0]; extra.albedo[1] = albedo.rgb[1]; extra.albedo[2] = albedo.rgb[2]; extra.albedo[3] = 1.0f;
 				extra.flags = (albedo.known ? NVR_RT_RECORD_ALBEDO_KNOWN : 0u) | NVR_RT_RECORD_ALPHA_TESTED | ((d.alphaRef & 0xFFu) << 8) | ((UInt32)slot << 16) |
@@ -3442,6 +3456,7 @@ namespace {
 		}
 		grassDraws.clear();
 		grassTufts.clear();
+		grassTuftRefs.clear();
 		grassFrame = 0;
 		QueryPerformanceCounter(&t1);
 		QueryPerformanceFrequency(&freq);
@@ -4835,25 +4850,32 @@ void RtCore::NoteGrass(NiGeometry* Geometry, IDirect3DBaseTexture9* Texture, con
 	QueryPerformanceCounter(&t0);
 	const bool count60 = c.sceneFrame < 60;
 	const UInt32 now = TheFrameRateManager->FrameNumber + 1;
-	if (c.grassFrame != now) { c.grassDraws.clear(); c.grassTufts.clear(); c.grassFrame = now; }
+	if (c.grassFrame != now) { c.grassDraws.clear(); c.grassTufts.clear(); c.grassTuftRefs.clear(); c.grassFrame = now; }
 	if (count60) c.grassFate[0]++;
 	// the same pass again this frame (its fading tufts after the land, or the grass shadow redraw): already noted
 	for (const Core::GrassDraw& d : c.grassDraws)
 		if (d.geometry == Geometry && d.firstTuft[0] == Instances[0] && d.firstTuft[1] == Instances[1] && d.firstTuft[2] == Instances[2]) { if (count60) c.grassFate[1]++; return; }
 	const NiTransform& w = Geometry->m_worldTransform;	// the tufts are world positions with the model at the origin (GpuGrass's AtOrigin)
 	if (fabsf(w.pos.x) + fabsf(w.pos.y) + fabsf(w.pos.z) > 0.5f || fabsf(w.scale - 1.0f) > 1e-3f) { if (count60) c.grassFate[5]++; return; }
+	const UInt32 drawIdx = (UInt32)c.grassDraws.size();
 	Core::GrassDraw d = { Geometry, Texture, VertsPerTuft, AlphaRef ? AlphaRef : 128u, (UInt32)(c.grassTufts.size() / 4), 0,
 		{ ScaleMask[0], ScaleMask[1], ScaleMask[2] }, { Instances[0], Instances[1], Instances[2] } };
 	const float cx = TheRenderManager->CameraPosition.x, cy = TheRenderManager->CameraPosition.y, cz = TheRenderManager->CameraPosition.z;
 	const float r2 = c.grassRadius * c.grassRadius;
+	// Collect all tufts within GrassRadius (up to a generous 64k candidate cap) so Core::AddGrass
+	// always selects the exact nearest grassMax tufts regardless of frustum/pass traversal order.
+	const UInt32 candidateCap = (c.grassMax * 8u > 65536u) ? (c.grassMax * 8u) : 65536u;
 	UInt32 inReach = 0, over = 0;
 	for (UINT i = 0; i < Count; i++) {
 		const float* t = Instances + 4 * i;
 		const float dx = t[0] - cx, dy = t[1] - cy, dz = t[2] - cz;
-		if (dx * dx + dy * dy + dz * dz > r2) continue;
+		const float d2 = dx * dx + dy * dy + dz * dz;
+		if (d2 > r2) continue;
 		inReach++;
-		if (c.grassTufts.size() / 4 >= c.grassMax) { over++; continue; }
+		const UInt32 tuftIdx = (UInt32)(c.grassTufts.size() / 4);
+		if (tuftIdx >= candidateCap) { over++; continue; }
 		c.grassTufts.insert(c.grassTufts.end(), t, t + 4);
+		c.grassTuftRefs.push_back({ drawIdx, tuftIdx, d2 });
 		d.count++;
 	}
 	if (d.count) c.grassDraws.push_back(d);
