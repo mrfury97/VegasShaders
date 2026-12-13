@@ -273,7 +273,7 @@ void CoverMapEffect::SetFeetConstants() {
 	const float half = Settings.footShape == 1 ? -Settings.footSize : Settings.footSize;
 	if (any) {
 		const double cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY);
-		const double r = 0.5 * sqrt((maxX - minX) * (maxX - minX) + (maxY - minY) * (maxY - minY)) + 2.0 * half;
+		const double r = 0.5 * sqrt((maxX - minX) * (maxX - minX) + (maxY - minY) * (maxY - minY)) + 2.0 * fabs(half);
 		Constants.FeetData = D3DXVECTOR4((float)(cx - camera.x), (float)(cy - camera.y), (float)r, half);
 	}
 	else Constants.FeetData = D3DXVECTOR4(0.0f, 0.0f, -1.0f, half);

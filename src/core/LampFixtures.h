@@ -32,6 +32,7 @@ namespace LampFixtures {
 
 	inline std::vector<Glow> Glows;							// the cell's glowing meshes (world bound centre and radius)
 	inline const void* GlowCell = nullptr;					// the cell they were listed for
+	inline bool ResetAsked = false;							// (2026-12-09 audit, question 3) a save was loaded: list again (a load into the same cell keeps the pointer)
 	inline double GlowListed = -1.0e9, CellEntered = 0.0;	// when (seconds, QueryPerformanceCounter)
 	inline unsigned Generation = 0;							// bumped whenever the list changes
 	inline bool Ready = false;								// the last listing saw placed objects with 3D (else: no answer yet)
@@ -389,7 +390,7 @@ namespace LampFixtures {
 	inline void Update(TESObjectCELL* cell, bool log) {
 		if (!cell) return;
 		const double now = Now();
-		if (cell != GlowCell) { GlowCell = cell; CellEntered = now; GlowListed = -1.0e9; Answers.clear(); Ready = false; Models.clear(); ModelOf.clear(); ObjectRoots.clear();
+		if (ResetAsked || cell != GlowCell) { ResetAsked = false; GlowCell = cell; CellEntered = now; GlowListed = -1.0e9; Answers.clear(); Ready = false; Models.clear(); ModelOf.clear(); ObjectRoots.clear();
 			if (!Fixtures.empty()) { Fixtures.clear(); FixtureOf.clear(); FixtureRoots.clear(); FixtureHash = 0; FixtureGeneration++; } }	// UNOFFICIAL SkipOwnFixture
 		const double period = now - CellEntered < 10.0 ? 1.0 : 10.0;
 		if (now - GlowListed < period) return;

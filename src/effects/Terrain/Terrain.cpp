@@ -174,11 +174,12 @@ void TerrainShaders::UpdateSettings() {
 	// 2026-10-12 it was a cap applied every frame, so MaxDistance could not be raised while ParallaxLite was on.)
 	// SettingsVersion 65 does the same once for configs that already had ParallaxLite on (SettingManager.cpp).
 	{
-		static bool seen = false, wasLite = false;
+		static bool seen = false;
 		const bool lite = TheSettingManager->SettingsMain.Main.ParallaxLite;
-		const bool switchedOn = lite && (seen ? !wasLite : ParallaxLiteDistanceMigrationPending);
+		// (2026-12-09 audit) only the one-time migration of an old config writes the suggestion now. A later off/on in the menu
+		// rewrote the shipped 9392 to 1024 (768 at 1080p) and saved it, though the text above says MaxDistance is then the player's.
+		const bool switchedOn = lite && !seen && ParallaxLiteDistanceMigrationPending;
 		seen = true;
-		wasLite = lite;
 		ParallaxLiteDistanceMigrationPending = false;
 		if (switchedOn && TheRenderManager && TheRenderManager->height) {
 			const int suggested = (int)(1024.0f * TheRenderManager->height / 1440.0f + 0.5f);
