@@ -158,7 +158,7 @@ void main() {
         const vec2 texSz = vec2(textureSize(sampler2D(u_textures[nonuniformEXT(inst.tex.x)], u_samplers[0]), 0));
         const float cutAlpha = evalAlphaCutoutPreHash(f, inst, diffSample.a, v_color.a, mipBias, texSz, duv1, duv2, alphaRefVal);
         const float alphaFw = fwidth(cutAlpha);
-        cutDrop = evalAlphaCutoutDiscard(f, cutAlpha, alphaRefVal, alphaFw, vpos);
+        cutDrop = evalAlphaCutoutDiscard(f, flags, cutAlpha, alphaRefVal, alphaFw, vpos);
     }
     if (ditherDrop || cutDrop) discard;
 

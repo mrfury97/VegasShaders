@@ -299,6 +299,12 @@ bool evalOuterOrFadeDiscard(
     return false;
 }
 
+bool isFoliageCutout(uint instFlags) {
+    if ((instFlags & GW_FLAG_SKINNED) != 0u) return false;
+    const uint matCls = (instFlags >> 8u) & 0xFu;
+    return (matCls == 5u) || ((instFlags & (GW_FLAG_PLANT_WIND | GW_FLAG_OUTER_GRASS | GW_FLAG_OUTER_BUSH)) != 0u);
+}
+
 float evalAlphaCutoutPreHash(
     GpuWorldFrame f, GpuWorldInstance inst, float diffAlpha, float vColorAlpha,
     float mipBias, vec2 texSz, vec2 duv1, vec2 duv2, out float alphaRefVal
@@ -306,7 +312,7 @@ float evalAlphaCutoutPreHash(
     const bool hasVAlpha = inst.bmin.w < -1.0;
     alphaRefVal = hasVAlpha ? (-inst.bmin.w - 2.0) : inst.bmin.w;
     float cutAlpha = hasVAlpha ? (diffAlpha * vColorAlpha) : diffAlpha;
-    if (f.texParams.y > 0.5 && f.alphaHash.w > 0.0 && f.alphaHash.x < 1.5 && inst.tex.x != 0u) {
+    if (f.texParams.y > 0.5 && f.alphaHash.w > 0.0 && (f.alphaHash.x < 1.5 || isFoliageCutout(inst.geom.w)) && inst.tex.x != 0u) {
         const float q = floor(f.alphaHash.w * 0.5);
         const float scale = f.alphaHash.w - 2.0 * q;
         const vec2 dx = duv1 * texSz;
@@ -318,14 +324,26 @@ float evalAlphaCutoutPreHash(
     return cutAlpha;
 }
 
-bool evalAlphaCutoutDiscard(GpuWorldFrame f, float cutAlpha, float alphaRefVal, float alphaFw, vec2 vpos) {
+bool evalAlphaCutoutDiscard(GpuWorldFrame f, uint instFlags, float cutAlpha, float alphaRefVal, float alphaFw, vec2 vpos) {
     if (f.texParams.y > 0.5 && f.alphaHash.x > 0.5) {
         const float style = floor(f.alphaHash.z * (1.0 / 16.0));
-        const float width = max(alphaFw * (f.alphaHash.z - 16.0 * style), 1.0 / 255.0);
-        const float band = style > 5.5 ? 3.0 : style > 4.5 ? 1.5 : style > 2.5 ? 2.0 : 1.0;
+        const float edgeMul = max(f.alphaHash.z - 16.0 * style, 1.0 / 255.0);
         const float ref = alphaRefVal;
-        const float soft = clamp((cutAlpha - ref) * band + ref, 0.0, 1.0);
-        const float coverage = (f.alphaHash.x > 1.5) ? soft : clamp((cutAlpha - ref) / width + 0.5, 0.0, 1.0);
+        const bool foliage = isFoliageCutout(instFlags);
+        float coverage;
+        if (f.alphaHash.x > 1.5 && !foliage) {
+            const float band = style > 5.5 ? 3.0 : style > 4.5 ? 1.5 : style > 2.5 ? 2.0 : 1.0;
+            coverage = clamp((cutAlpha - ref) * band + ref, 0.0, 1.0);
+        } else {
+            // Mode 1 & World Foliage: keep solid leaf/needle cores 100% opaque (no Mode-2 screen-door sky bleed),
+            // smoothing only the narrow anti-aliased fringe centered at alphaRefVal (matches GpuGrassCard.frag).
+            const float width = max(alphaFw * edgeMul, foliage ? 0.06 : (1.0 / 255.0));
+            coverage = clamp((cutAlpha - ref) / width + 0.5, 0.0, 1.0);
+            if (foliage) {
+                if (coverage >= 0.996) return false;
+                if (coverage <= 0.004) return true;
+            }
+        }
         const vec2 p = vpos + (style < 0.5 ? f.alphaHash.y : 0.0);
         const float noise = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))) + (style < 0.5 ? 0.0 : f.alphaHash.y));
         cutAlpha = (coverage > noise) ? 1.0 : -1.0;

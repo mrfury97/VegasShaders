@@ -1964,6 +1964,9 @@ namespace detail {
 					}
 					if (mr.matClass > 0u && mr.matClass <= 15u)
 						fl = (fl & ~0x0F00u) | ((uint32_t)mr.matClass << 8u);
+					if ((fl & 0x0002u) != 0u && (((fl >> 8u) & 0xFu) == 1u) &&
+						AlphaCoverageMips::IsFoliageTexturePath(Textures[src.diffTexId].path.c_str()))
+						fl = (fl & ~0x0F00u) | (5u << 8u);
 				}
 				const UINT rmaosSlot = (!isOuterGrass && mr.rmaosOn) ? resolveSlot(src.extraTexId[0]) : 0u;
 

@@ -377,7 +377,9 @@ namespace AlphaCoverageMips {
 		uint32_t prevH = height;
 
 		std::vector<float> next;
+		std::vector<uint8_t> origMip;
 		std::vector<uint8_t> scaled;
+		uint32_t mipsModified = 0u;
 
 		for (uint32_t m = 1u; m < mipCount; ++m) {
 			const uint32_t cw = mips[m].w;
@@ -399,6 +401,10 @@ namespace AlphaCoverageMips {
 			prevW = cw;
 			prevH = ch;
 
+			// Decode authored mip m so we never downgrade healthy or pre-thickened tree/foliage mips
+			// (e.g. dilated binary 0/255 tree mips like Nordskog_.dds or Mojave Flora Project pine needles).
+			detail::DecodeAlphaPlane(fmt, ddsBytes + mips[m].off, cw, ch, origMip);
+
 			// Step 4: Coarsen region grid so every active region has >= 16x16 texels
 			uint32_t gx = gridX;
 			uint32_t gy = gridY;
@@ -407,8 +413,9 @@ namespace AlphaCoverageMips {
 			const uint32_t subX = gridX / gx;
 			const uint32_t subY = gridY / gy;
 
-			// Step 5: 14-step binary search for per-region alpha multiplier s in [0.5, 16.0]
-			scaled.resize((size_t)cw * (size_t)ch);
+			// Step 5: Per-region non-regression guard + 14-step binary search for s in [1.0, 16.0]
+			scaled = origMip;
+			bool mipModified = false;
 			for (uint32_t ry = 0u; ry < gy; ++ry) {
 				const uint32_t y0 = (uint32_t)(((uint64_t)ry * ch) / gy);
 				const uint32_t y1 = (uint32_t)(((uint64_t)(ry + 1u) * ch) / gy);
@@ -424,34 +431,46 @@ namespace AlphaCoverageMips {
 					tCov /= (float)(subX * subY);
 
 					const size_t nSub = (size_t)(x1 - x0) * (size_t)(y1 - y0);
-					float bestScale = 1.0f;
-					if (tCov > 0.0f && nSub > 0u) {
-						float lo = 0.5f;
-						float hi = 16.0f;
-						float bestErr = FLT_MAX;
-						for (int iter = 0; iter < 14; ++iter) {
-							const float mid = 0.5f * (lo + hi);
-							size_t hits = 0u;
-							for (uint32_t y = y0; y < y1; ++y) {
-								const float* row = cur.data() + (size_t)y * cw;
-								for (uint32_t x = x0; x < x1; ++x) {
-									const float v = std::clamp(row[x] * mid, 0.0f, 1.0f);
-									const int q = (int)floorf(v * 255.0f + 0.5f);
-									if (q >= (int)cutoffU8) ++hits;
-								}
-							}
-							const float cov = (float)((double)hits / (double)nSub);
-							const float err = fabsf(cov - tCov);
-							if (hits > 0u && err < bestErr) {
-								bestErr   = err;
-								bestScale = mid;
-							}
-							if (cov < tCov) lo = mid;
-							else            hi = mid;
+					if (tCov <= 0.005f || nSub == 0u) continue;
+
+					// Preserve authored region alpha whenever it already retains >= 92% of mip-0 coverage
+					size_t origHits = 0u;
+					for (uint32_t y = y0; y < y1; ++y) {
+						const uint8_t* oRow = origMip.data() + (size_t)y * cw;
+						for (uint32_t x = x0; x < x1; ++x) {
+							if (oRow[x] >= cutoffU8) ++origHits;
 						}
-						// Uniform-region cliff guard: keep coverage alive instead of snapping to 0
-						if (bestErr == FLT_MAX) bestScale = hi;
 					}
+					const float origCov = (float)((double)origHits / (double)nSub);
+					if (origCov >= tCov * 0.92f) continue;
+
+					// Region genuinely collapsed: rescue with scale >= 1.0 (never shrink alpha below box average)
+					float bestScale = 1.0f;
+					float lo = 1.0f;
+					float hi = 16.0f;
+					float bestErr = FLT_MAX;
+					for (int iter = 0; iter < 14; ++iter) {
+						const float mid = 0.5f * (lo + hi);
+						size_t hits = 0u;
+						for (uint32_t y = y0; y < y1; ++y) {
+							const float* row = cur.data() + (size_t)y * cw;
+							for (uint32_t x = x0; x < x1; ++x) {
+								const float v = std::clamp(row[x] * mid, 0.0f, 1.0f);
+								const int q = (int)floorf(v * 255.0f + 0.5f);
+								if (q >= (int)cutoffU8) ++hits;
+							}
+						}
+						const float cov = (float)((double)hits / (double)nSub);
+						const float err = fabsf(cov - tCov);
+						if (hits > 0u && err < bestErr) {
+							bestErr   = err;
+							bestScale = mid;
+						}
+						if (cov < tCov) lo = mid;
+						else            hi = mid;
+					}
+					// Uniform-region cliff guard: keep coverage alive instead of snapping to 0
+					if (bestErr == FLT_MAX) bestScale = hi;
 
 					for (uint32_t y = y0; y < y1; ++y) {
 						const float* srcRow = cur.data() + (size_t)y * cw;
@@ -461,11 +480,22 @@ namespace AlphaCoverageMips {
 							dstRow[x] = (uint8_t)std::clamp((int)floorf(v * 255.0f + 0.5f), 0, 255);
 						}
 					}
+					mipModified = true;
 				}
 			}
 
-			// Step 6: Re-encode alpha bytes in-place (RGB blocks stay bit-identical)
-			detail::EncodeAlphaPlaneInPlace(fmt, ddsBytes + mips[m].off, cw, ch, scaled.data());
+			// Step 6: Re-encode alpha bytes in-place only if at least one region needed rescue (RGB stays bit-identical)
+			if (mipModified) {
+				detail::EncodeAlphaPlaneInPlace(fmt, ddsBytes + mips[m].off, cw, ch, scaled.data());
+				++mipsModified;
+			}
+		}
+
+		if (mipsModified == 0u) {
+			res.deepestAfterCov = res.deepestBeforeCov;
+			res.rebuilt         = false;
+			res.mipsRebuilt     = 0u;
+			return res;
 		}
 
 		// Measure deepest mip's decoded coverage after re-encoding
@@ -476,7 +506,7 @@ namespace AlphaCoverageMips {
 			res.deepestAfterCov = detail::MeasureCoverage(newDeep, cutoffU8);
 		}
 		res.rebuilt     = true;
-		res.mipsRebuilt = mipCount - 1u;
+		res.mipsRebuilt = mipsModified;
 		return res;
 	}
 

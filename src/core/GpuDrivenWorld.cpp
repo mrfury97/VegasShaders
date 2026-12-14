@@ -3097,7 +3097,8 @@ namespace {
 		if (isParallax)      baseFlags |= kFlagParallax;
 		if (isStaticDecal)   baseFlags |= kFlagDecal;
 		if (isModelSpaceNorm)baseFlags |= kFlagModelSpaceNorm;
-		baseFlags |= ((UInt32)(matInfo.matClass & 0xFu) << 8u);
+		const UInt8 instMatClass = (useAlphaCovMip && matInfo.matClass == 1u) ? 5u : matInfo.matClass;
+		baseFlags |= ((UInt32)(instMatClass & 0xFu) << 8u);
 
 		GpuWorldInstance inst = {};
 		inst.bmin[3] = alphaRef;

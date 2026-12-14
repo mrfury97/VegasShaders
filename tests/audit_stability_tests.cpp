@@ -1012,6 +1012,98 @@ static void TestAlphaCoverageMips() {
 	CHECK(!AlphaCoverageMips::IsFoliageTexturePath("textures\\effects\\smoke01.dds"), "Smoke particle must be excluded");
 	CHECK(!AlphaCoverageMips::IsFoliageTexturePath("textures\\clutter\\fence01.dds"), "Fence must be excluded");
 
+	// 6. Authored pre-thickened binary tree mips (e.g. Nordskog_.dds / Mojave Flora Project):
+	//    left half foliage grows 25% -> 40% -> 55% solid alpha=255, right half solid bark=255.
+	//    Non-regression guard must leave EVERY mip 100% bit-identical and return rebuilt=false.
+	{
+		const uint32_t W = 64u, H = 64u, M = 4u;
+		auto dds = makeDds(W, H, M, 0x35545844u, 0u, false); // DXT5
+		size_t off = 128u;
+		uint32_t mw = W, mh = H;
+		const uint32_t thresholds[4] = { 2u, 3u, 4u, 5u }; // 25%, 37.5%, 50%, 62.5% binary solid on left half
+		for (uint32_t m = 0u; m < M; ++m) {
+			std::vector<uint8_t> a(mw * mh, 0u);
+			for (uint32_t y = 0u; y < mh; ++y) {
+				for (uint32_t x = 0u; x < mw; ++x) {
+					if (x >= mw / 2u) {
+						a[y * mw + x] = 255u; // solid trunk/bark half
+					} else {
+						a[y * mw + x] = ((x % 8u) < thresholds[m]) ? 255u : 0u;
+					}
+				}
+			}
+			AlphaCoverageMips::detail::EncodeBC3AlphaPlaneInPlace(dds.data() + off, mw, mh, a.data());
+			off += ((size_t)(mw + 3u) / 4u) * ((size_t)(mh + 3u) / 4u) * 16u;
+			mw = (std::max)(1u, mw >> 1u);
+			mh = (std::max)(1u, mh >> 1u);
+		}
+		const auto orig = dds;
+		const auto res = AlphaCoverageMips::RebuildDdsInPlace(dds, 0.5f);
+		CHECK(!res.rebuilt && res.mipsRebuilt == 0u && dds == orig,
+			"Pre-thickened binary tree mips must stay 100%% untouched (rebuilt=%d mips=%u)",
+			res.rebuilt ? 1 : 0, res.mipsRebuilt);
+	}
+
+	// 7. Mixed healthy + collapsed regions on the same mip:
+	//    left half authored healthy (50% solid 255 -> preserved), right half collapsed to 0 -> rescued.
+	{
+		const uint32_t W = 64u, H = 64u, M = 3u;
+		auto dds = makeDds(W, H, M, 0x35545844u, 0u, false);
+		std::vector<uint8_t> a0(W * H, 0u);
+		for (uint32_t y = 0u; y < H; ++y)
+			for (uint32_t x = 0u; x < W; ++x)
+				a0[y * W + x] = (x < W / 2u) ? (((x % 4u) < 2u) ? 255u : 0u) : (((x % 4u) == 0u) ? 255u : 0u);
+		AlphaCoverageMips::detail::EncodeBC3AlphaPlaneInPlace(dds.data() + 128u, W, H, a0.data());
+
+		// Mip 1 (32x32): left half pre-thickened to 75% solid 255, right half collapsed to 0
+		const size_t mip1Off = 128u + (W / 4u) * (H / 4u) * 16u;
+		std::vector<uint8_t> a1(32u * 32u, 0u);
+		for (uint32_t y = 0u; y < 32u; ++y)
+			for (uint32_t x = 0u; x < 16u; ++x)
+				a1[y * 32u + x] = ((x % 4u) < 3u) ? 255u : 0u;
+		AlphaCoverageMips::detail::EncodeBC3AlphaPlaneInPlace(dds.data() + mip1Off, 32u, 32u, a1.data());
+
+		const auto res = AlphaCoverageMips::RebuildDdsInPlace(dds, 0.5f);
+		CHECK(res.rebuilt && res.mipsRebuilt == 2u, "Mixed mip should rescue collapsed half");
+		std::vector<uint8_t> dec1;
+		AlphaCoverageMips::detail::DecodeBC3AlphaPlane(dds.data() + mip1Off, 32u, 32u, dec1);
+		size_t leftSolid255 = 0u, rightPass = 0u;
+		for (uint32_t y = 0u; y < 32u; ++y) {
+			for (uint32_t x = 0u; x < 32u; ++x) {
+				if (x < 16u && dec1[y * 32u + x] == 255u) ++leftSolid255;
+				if (x >= 16u && dec1[y * 32u + x] >= res.cutoffU8) ++rightPass;
+			}
+		}
+		const float leftCov = (float)leftSolid255 / (float)(16u * 32u);
+		const float rightCov = (float)rightPass / (float)(16u * 32u);
+		CHECK(leftCov >= 0.74f, "Healthy left half was downgraded (solid255=%.3f expected >=0.75)", leftCov);
+		CHECK(rightCov >= 0.15f, "Collapsed right half was not rescued (cov=%.3f)", rightCov);
+	}
+
+	// 8. World foliage cutout parity under SmoothCutouts Mode 2 (matches GpuWorldCommon.glsl):
+	//    Foliage (matClass==5 or PLANT_WIND/OUTER_BUSH) keeps solid cores opaque (coverage>=0.996 -> 0% discard)
+	//    even on soft alpha=0.58..0.85, while non-foliage skinned hair cards still get Mode-2 soft hashing.
+	{
+		auto evalMode2Coverage = [](uint32_t flags, float cutAlpha, float ref, float alphaFw) -> float {
+			const bool skinned = (flags & 0x00010000u) != 0u;
+			const uint32_t matCls = (flags >> 8u) & 0xFu;
+			const bool foliage = !skinned && (matCls == 5u || (flags & (0x40000000u | 0x00020000u | 0x00040000u)) != 0u);
+			if (!foliage) {
+				return (std::max)(0.0f, (std::min)(1.0f, cutAlpha)); // Mode-2 HashStyle=0 (band=1)
+			}
+			const float width = (std::max)(alphaFw, 0.06f);
+			return (std::max)(0.0f, (std::min)(1.0f, (cutAlpha - ref) / width + 0.5f));
+		};
+		const uint32_t kTreeFlags = (5u << 8u) | 0x0002u;
+		const uint32_t kHairFlags = 0x00010000u | (2u << 8u) | 0x0002u;
+		CHECK(evalMode2Coverage(kTreeFlags, 0.58f, 0.50f, 0.02f) >= 0.996f,
+			"World tree core (a=0.58 > ref=0.50) leaked into Mode-2 screen-door translucency");
+		CHECK(evalMode2Coverage(kTreeFlags, 0.75f, 0.50f, 0.05f) >= 0.996f,
+			"World tree core (a=0.75 > ref=0.50) leaked into Mode-2 screen-door translucency");
+		const float hairCov = evalMode2Coverage(kHairFlags, 0.58f, 0.50f, 0.02f);
+		CHECK(fabsf(hairCov - 0.58f) < 1.0e-5f, "Skinned hair card lost Mode-2 soft coverage (%.3f)", hairCov);
+	}
+
 	std::printf("PASS: TestAlphaCoverageMips\n");
 }
 
