@@ -130,4 +130,12 @@ namespace Upscaler {
 	// The per-effect RT denoisers hand RR their raw signals this frame: RR ran last frame, Wanted, KeepDenoisers off. False: every
 	// effect runs exactly its old path.
 	bool		RayReconstructionWantsRaw();
+
+	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (protocol 4): evaluates NGX feature 15 (nvngx_latewarp.dll) via NvrDlssHelper.exe
+	// on the finished hudless RenderTarget right before HUD drawing. Works alongside DLSS/RR or standalone when DLSS is off.
+	void		WarmupLatewarp(IDirect3DSurface9* RenderTarget, bool DlssWanted);
+	void		OnDlssDisabled(bool FrameWarpWanted);
+	bool		EvaluateLatewarp(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget,
+					IDirect3DTexture9* ViewModelDepth, UINT ViewModelActiveW, UINT ViewModelActiveH,
+					bool ReversedDepth, bool MaskFirstPerson, const float M[16], const float InvM[16]);
 }

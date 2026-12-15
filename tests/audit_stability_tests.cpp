@@ -14,6 +14,8 @@
 #include "../src/core/MaterialPayload.h"
 #include "../src/core/GrassCardLod.h"
 #include "../src/core/AlphaCoverageMips.h"
+#include "../src/core/FrameWarpMath.h"
+#include "../tools/nvr-dlss-helper/NvrDlssProtocol.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1290,6 +1292,120 @@ static void TestGrassShaderInvarianceAndParity() {
 	std::printf("PASS: TestGrassShaderInvarianceAndParity\n");
 }
 
+static void TestFrameWarpMathAndProtocol() {
+	using namespace FrameWarpMath;
+
+	// 1. Protocol v4 struct & layout invariants
+	static_assert(NVR_DLSS_PROTOCOL_VERSION == 4u, "Protocol version must be 4");
+	static_assert(sizeof(NvrDlssShared) == 4728u, "NvrDlssShared size mismatch");
+	static_assert(NVR_DLSS_MODE_LATEWARP_ONLY == 2u, "NVR_DLSS_MODE_LATEWARP_ONLY must be 2");
+	static_assert(NVR_DLSS_FEATURE_LATEWARP == 4u, "NVR_DLSS_FEATURE_LATEWARP must be 4");
+	static_assert(NVR_DLSS_FRAME_LATEWARP == 4u && NVR_DLSS_FRAME_LATEWARP_MASK == 8u, "Latewarp frame flags mismatch");
+
+	// 2. Zero turn cleanly returns false (skips redundant GPU dispatch)
+	{
+		const float fx = 1.0f / (16.0f / 9.0f), fy = 1.0f;
+		float M[16] = {}, invM[16] = {};
+		CHECK(!BuildWarpMatrices(fx, fy, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.12f, M, invM), "Zero turn should return false");
+	}
+
+	// 3. Yaw right (+0.05 rad) on 1920x1080: M * InvM == I, M maps new center -> old +27.02 px, InvM maps old center -> new -27.02 px
+	{
+		const float aspect = 1920.0f / 1080.0f;
+		const float fx = 1.0f / aspect, fy = 1.0f; // 90 deg vertical FOV (matches standalone Vulkan probe)
+		float M[16] = {}, invM[16] = {};
+		CHECK(BuildWarpMatrices(fx, fy, 0.0f, 1.0f, 0.0f, 0.05f, 0.0f, 0.12f, M, invM), "Yaw BuildWarpMatrices failed");
+
+		Mat4 mMat = {}, invMat = {};
+		std::memcpy(mMat.m, M, 64);
+		std::memcpy(invMat.m, invM, 64);
+		const Mat4 prod = Mul(mMat, invMat);
+		for (int r = 0; r < 4; ++r) {
+			for (int c = 0; c < 4; ++c) {
+				const float want = (r == c) ? 1.0f : 0.0f;
+				CHECK(fabsf(prod.m[r][c] - want) < 1.0e-5f, "M * InvM not identity at (%d,%d)=%.6f", r, c, prod.m[r][c]);
+			}
+		}
+
+		// Clip-space row-vector projection of center pixel (0, 0, 0.5, 1) * invM (old -> new)
+		const float v[4] = { 0.0f, 0.0f, 0.5f, 1.0f };
+		float outNew[4] = {}, outOld[4] = {};
+		for (int c = 0; c < 4; ++c) {
+			outNew[c] = v[0] * invM[c] + v[1] * invM[4 + c] + v[2] * invM[8 + c] + v[3] * invM[12 + c];
+			outOld[c] = v[0] * M[c]    + v[1] * M[4 + c]    + v[2] * M[8 + c]    + v[3] * M[12 + c];
+		}
+		const float pxShiftNew = (outNew[0] / outNew[3]) * 960.0f;
+		const float pxSampleOld = (outOld[0] / outOld[3]) * 960.0f;
+		const float expectedMag = 960.0f * fx * tanf(0.05f); // ~ 27.02 px
+		CHECK(fabsf(pxShiftNew - (-expectedMag)) < 0.05f, "Old->New shift %.3f px != -%.3f px", pxShiftNew, expectedMag);
+		CHECK(fabsf(pxSampleOld - (+expectedMag)) < 0.05f, "New->Old sample %.3f px != +%.3f px", pxSampleOld, expectedMag);
+	}
+
+	// 4. World-Z-up yaw while pitched 45 deg up preserves M * InvM == I and angle clamp holds
+	{
+		const float fx = 1.0f, fy = 1.0f;
+		const float s45 = 0.70710678f;
+		float M[16] = {}, invM[16] = {};
+		CHECK(BuildWarpMatrices(fx, fy, 0.0f, s45, s45, 0.50f, 0.0f, 0.12f, M, invM), "Clamped pitched yaw failed");
+		Mat4 mMat = {}, invMat = {};
+		std::memcpy(mMat.m, M, 64);
+		std::memcpy(invMat.m, invM, 64);
+		const Mat4 prod = Mul(mMat, invMat);
+		for (int r = 0; r < 4; ++r) {
+			for (int c = 0; c < 4; ++c) {
+				const float want = (r == c) ? 1.0f : 0.0f;
+				CHECK(fabsf(prod.m[r][c] - want) < 1.0e-5f, "Pitched M * InvM not identity at (%d,%d)", r, c);
+			}
+		}
+		// Clamped shift of center (0,0,0.5,1) * M must not exceed tan(0.12 rad)
+		const float ox = 0.5f * M[8] + M[12];
+		const float ow = 0.5f * M[11] + M[15];
+		CHECK(fabsf(ox / ow) <= tanf(0.121f), "Clamped shift %.4f exceeded maxAngleRad", fabsf(ox / ow));
+	}
+
+	// 5. Degenerate projection rejection
+	{
+		float M[16] = {}, invM[16] = {};
+		CHECK(!BuildWarpMatrices(0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.02f, 0.0f, 0.12f, M, invM), "Zero fx must fail");
+		CHECK(!BuildWarpMatrices(NAN, 1.0f, 0.0f, 1.0f, 0.0f, 0.02f, 0.0f, 0.12f, M, invM), "NaN fx must fail");
+	}
+
+	// 6. MeasureCameraTurn + MouseCalibrator convergence & camera-lock freeze detection
+	{
+		const float r0[3] = { 1.0f, 0.0f, 0.0f }, u0[3] = { 0.0f, 0.0f, 1.0f }, f0[3] = { 0.0f, 1.0f, 0.0f };
+		const float f1[3] = { sinf(0.04f), cosf(0.04f), 0.0f };
+		float dy = 0.0f, dp = 0.0f;
+		MeasureCameraTurn(r0, u0, f0, f1, dy, dp);
+		CHECK(fabsf(dy - 0.04f) < 1.0e-4f && fabsf(dp) < 1.0e-4f, "MeasureCameraTurn wrong (dy=%.5f, dp=%.5f)", dy, dp);
+
+		MouseCalibrator cal;
+		const float trueSensX = 0.0020f;
+		const float trueSensY = -0.0020f; // inverted Y test
+		for (int i = 0; i < 12; ++i) {
+			cal.Observe(20, 10, 20 * trueSensX, 10 * trueSensY, true);
+		}
+		CHECK(cal.samplesX >= 10 && cal.samplesY >= 10 && cal.cameraDriven, "Calibrator must converge after 12 samples");
+		CHECK(fabsf(cal.radPerCountX - trueSensX) < 1.0e-4f, "radPerCountX=%.6f != %.6f", cal.radPerCountX, trueSensX);
+		CHECK(fabsf(cal.radPerCountY - trueSensY) < 1.0e-4f, "radPerCountY=%.6f != %.6f", cal.radPerCountY, trueSensY);
+
+		float predYaw = 0.0f, predPitch = 0.0f;
+		CHECK(cal.PredictTurn(15, -5, predYaw, predPitch), "PredictTurn should succeed on nonzero late delta");
+		CHECK(fabsf(predYaw - 15 * trueSensX) < 1.0e-4f && fabsf(predPitch - (-5) * trueSensY) < 1.0e-4f, "PredictTurn value mismatch");
+		CHECK(!cal.PredictTurn(0, 0, predYaw, predPitch), "PredictTurn must return false on zero mouse delta");
+
+		// Camera-lock freeze detection: mouse input with 0 camera motion immediately drops cameraDriven
+		cal.Observe(25, 0, 0.0f, 0.0f, true);
+		CHECK(!cal.cameraDriven && cal.frozenFrames >= 1, "Camera freeze detector must trip when camera ignores mouse");
+		CHECK(!cal.PredictTurn(20, 0, predYaw, predPitch), "PredictTurn must stay quiet while camera is not mouse-driven");
+
+		// Resuming camera movement restores cameraDriven immediately
+		cal.Observe(20, 0, 20 * trueSensX, 0.0f, true);
+		CHECK(cal.cameraDriven && cal.PredictTurn(10, 0, predYaw, predPitch), "Camera movement must unfreeze calibrator");
+	}
+
+	std::printf("PASS: TestFrameWarpMathAndProtocol\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -1309,6 +1425,7 @@ int main() {
 	TestGrassCardLodAndThinning();
 	TestAlphaCoverageMips();
 	TestGrassShaderInvarianceAndParity();
+	TestFrameWarpMathAndProtocol();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

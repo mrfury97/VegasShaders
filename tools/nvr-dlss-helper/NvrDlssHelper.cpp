@@ -249,6 +249,7 @@ namespace {
 		uint32_t			timestampBits = 0;
 		bool				ngxExtensions = false;	// every device extension NGX asked for is enabled
 		bool				rrExtensions = false;	// UNOFFICIAL 2026-10-30: and every one NGX asked for Ray Reconstruction (only with wantRr)
+		bool				latewarpExtensions = false;	// UNOFFICIAL 2026-12-16: and every one NGX asked for Reflex 2 Frame Warp (feature 15)
 		PFN_vkGetMemoryWin32HandleKHR		getMemoryWin32Handle = nullptr;
 		PFN_vkGetSemaphoreWin32HandleKHR	getSemaphoreWin32Handle = nullptr;
 		PFN_vkImportSemaphoreWin32HandleKHR	importSemaphoreWin32Handle = nullptr;
@@ -387,7 +388,7 @@ namespace {
 	// match: LUID (8 bytes, when valid) or device UUID; null = the first NVIDIA GPU (probe / self-test exporter).
 	// UNOFFICIAL 2026-10-30 wantRr (with wantNgx): the instance and the device also get the extensions NGX asks for Ray
 	// Reconstruction (the union with DLSS SR's). Only when NVR wants RR, so a helper without it makes the same device as before.
-	bool CreateVulkanDevice(VulkanDevice& vk, const uint8_t* luid, bool luidValid, const uint8_t* uuid, bool wantNgx, bool wantRr = false) {
+	bool CreateVulkanDevice(VulkanDevice& vk, const uint8_t* luid, bool luidValid, const uint8_t* uuid, bool wantNgx, bool wantRr = false, bool wantLatewarp = false) {
 		// UNOFFICIAL 2026-10-30 (review): NGX's extension names are copied here before they are listed: with Ray Reconstruction a second
 		// NGX query runs before vkCreateInstance / vkCreateDevice read the list, and NGX does not say how long its returned array stays
 		// valid (the device one comes from the driver). A deque: growing it never moves the strings the list points to.
@@ -431,9 +432,22 @@ namespace {
 				else Log("NGX wants the instance extension %s for Ray Reconstruction, which the loader does not have", ngxExts[i].extensionName);
 			}
 		}
+		if (wantNgx && wantLatewarp) {
+			// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (NGX feature 15) instance extensions.
+			NVSDK_NGX_FeatureDiscoveryInfo discovery = NgxDiscoveryInfo(NVSDK_NGX_Feature_Reserved15);
+			uint32_t ngxCount = 0;
+			VkExtensionProperties* ngxExts = nullptr;
+			NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&discovery, &ngxCount, &ngxExts);
+			if (NVSDK_NGX_FAILED(r)) Log("NGX: Frame Warp's instance extension query failed: %s", NgxResultString(r).c_str());
+			for (uint32_t i = 0; i < ngxCount && ngxExts; i++) {
+				if (HasExtension(instanceExts, ngxExts[i].extensionName)) AddUnique(enabledInstance, owned(ngxExts[i].extensionName));
+				else Log("NGX wants the instance extension %s for Frame Warp, which the loader does not have", ngxExts[i].extensionName);
+			}
+		}
 #else
 		(void)wantNgx;
 		(void)wantRr;
+		(void)wantLatewarp;
 #endif
 
 		VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
@@ -539,6 +553,24 @@ namespace {
 				for (uint32_t i = 0; i < ngxCount && ngxExts; i++) {
 					if (HasExtension(deviceExts, ngxExts[i].extensionName)) AddUnique(enabled, owned(ngxExts[i].extensionName));
 					else { vk.rrExtensions = false; Log("NGX wants the device extension %s for Ray Reconstruction, which the driver does not have", ngxExts[i].extensionName); }
+				}
+			}
+		}
+		vk.latewarpExtensions = false;
+		if (wantNgx && wantLatewarp) {
+			// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (NGX feature 15) device extensions.
+			vk.latewarpExtensions = true;
+			NVSDK_NGX_FeatureDiscoveryInfo discovery = NgxDiscoveryInfo(NVSDK_NGX_Feature_Reserved15);
+			uint32_t ngxCount = 0;
+			VkExtensionProperties* ngxExts = nullptr;
+			NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(vk.instance, vk.physical, &discovery, &ngxCount, &ngxExts);
+			if (NVSDK_NGX_FAILED(r)) {
+				vk.latewarpExtensions = false;
+				Log("NGX: Frame Warp's device extension query failed: %s", NgxResultString(r).c_str());
+			} else {
+				for (uint32_t i = 0; i < ngxCount && ngxExts; i++) {
+					if (HasExtension(deviceExts, ngxExts[i].extensionName)) AddUnique(enabled, owned(ngxExts[i].extensionName));
+					else { vk.latewarpExtensions = false; Log("NGX wants the device extension %s for Frame Warp, which the driver does not have", ngxExts[i].extensionName); }
 				}
 			}
 		}
@@ -722,6 +754,17 @@ namespace {
 		SharedImage		biasMask;
 		bool			hasBiasMask = false;
 		bool			loggedFirstMask = false;
+		// UNOFFICIAL 2026-12-16 protocol 4: Reflex 2 Frame Warp (NGX feature 15) shared images + local flat depth + per-slot matrix buffer ring
+		bool			latewarpWanted = false;
+		SharedImage		latewarpColor;
+		SharedImage		latewarpOutput;
+		SharedImage		latewarpMask;
+		SharedImage		latewarpDepth;				// local display-size R32F filled once with 0.5f (pure camera turn needs no real depth)
+		VkBuffer		latewarpMatBuf[kCmdRing] = {};
+		VkDeviceMemory	latewarpMatMem[kCmdRing] = {};
+		void*			latewarpMatMapped[kCmdRing] = {};
+		bool			latewarpResReady = false;
+		bool			loggedFirstLatewarp = false;
 		bool			exactFailed = false;
 		bool			failTestDone = false;	// --fail-test report: the failure was reported
 		bool			subrectFailed = false;	// UNOFFICIAL 2026-10-31: the pass-through test's render subrect check failed (reported once)
@@ -745,12 +788,19 @@ namespace {
 		uint32_t		dlssdKey[7] = {};		// render, display, quality mode, RR preset, depth option
 		bool			rrFailed = false;
 		float			rrWorldToView[16] = {}, rrViewToClip[16] = {};	// the frame's matrices; NGX gets pointers to these
+		// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (NGX feature 15)
+		bool			latewarpAvailable = false;
+		bool			latewarpFailed = false;
+		NVSDK_NGX_Parameter* latewarpParams = nullptr;
+		NVSDK_NGX_Handle* latewarp = nullptr;
+		uint32_t		latewarpKey[2] = {};	// output width, height
 #endif
 	};
 
 	bool CreateMarker(Helper& h) {
 		// Two boxes in the output's format (RGBA16F): magenta, which moves along 8 places with the frame number (frame order),
 		// and green, which stays (the helper is in the loop). Values above 1 so they stay visible after tonemapping.
+		if (h.mode == NVR_DLSS_MODE_LATEWARP_ONLY) return true;
 		if (h.images[NVR_DLSS_IMAGE_OUTPUT].format != VK_FORMAT_R16G16B16A16_SFLOAT) {
 			Log("the output is not RGBA16F: no marker in the pass-through test");
 			return true;
@@ -779,6 +829,122 @@ namespace {
 		h.markerReady = true;
 		return true;
 	}
+
+	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (NGX feature 15): local flat R32F depth (0.5f) at display size + 16-slot 128-byte matrix VkBuffer ring.
+	bool InitLatewarpResources(Helper& h) {
+		if (!h.latewarpWanted || !h.latewarpOutput.width || !h.latewarpOutput.height) return true;
+		const uint32_t w = h.latewarpOutput.width, ht = h.latewarpOutput.height;
+
+		// 1. Local flat R32F depth image (pure camera-turn warp needs no real depth; eliminates size/stale-depth hazards).
+		VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+		ici.imageType = VK_IMAGE_TYPE_2D;
+		ici.format = VK_FORMAT_R32_SFLOAT;
+		ici.extent = { w, ht, 1 };
+		ici.mipLevels = 1;
+		ici.arrayLayers = 1;
+		ici.samples = VK_SAMPLE_COUNT_1_BIT;
+		ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+		ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		VK_CHECK(vkCreateImage(h.vk.device, &ici, nullptr, &h.latewarpDepth.image), "vkCreateImage (latewarp depth)");
+		VkMemoryRequirements mr = {};
+		vkGetImageMemoryRequirements(h.vk.device, h.latewarpDepth.image, &mr);
+		int32_t devType = FindMemoryType(h.vk, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		if (devType < 0) { Status("Vulkan: no device-local memory for latewarp depth"); return false; }
+		VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+		mai.allocationSize = mr.size;
+		mai.memoryTypeIndex = (uint32_t)devType;
+		VK_CHECK(vkAllocateMemory(h.vk.device, &mai, nullptr, &h.latewarpDepth.memory), "vkAllocateMemory (latewarp depth)");
+		VK_CHECK(vkBindImageMemory(h.vk.device, h.latewarpDepth.image, h.latewarpDepth.memory, 0), "vkBindImageMemory (latewarp depth)");
+		VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+		vi.image = h.latewarpDepth.image;
+		vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		vi.format = VK_FORMAT_R32_SFLOAT;
+		vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		VK_CHECK(vkCreateImageView(h.vk.device, &vi, nullptr, &h.latewarpDepth.view), "vkCreateImageView (latewarp depth)");
+		h.latewarpDepth.format = VK_FORMAT_R32_SFLOAT;
+		h.latewarpDepth.width = w;
+		h.latewarpDepth.height = ht;
+
+		// Fill flat depth = 0.5f once via a one-shot clear + transition to GENERAL.
+		VkCommandBuffer cmd = h.cmd[0];
+		vkResetCommandBuffer(cmd, 0);
+		VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		VK_CHECK(vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer (latewarp depth)");
+		VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = h.latewarpDepth.image;
+		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+		VkClearColorValue cv = {};
+		cv.float32[0] = 0.5f;
+		vkCmdClearColorImage(cmd, h.latewarpDepth.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &b.subresourceRange);
+		b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+		VK_CHECK(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (latewarp depth)");
+		VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+		si.commandBufferCount = 1;
+		si.pCommandBuffers = &cmd;
+		VK_CHECK(vkQueueSubmit(h.vk.queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit (latewarp depth)");
+		VK_CHECK(vkQueueWaitIdle(h.vk.queue), "vkQueueWaitIdle (latewarp depth)");
+
+		// 2. Per-command-slot 128-byte matrix buffer ring (M + inv(M), never overwritten while GPU reads).
+		for (uint32_t s = 0; s < kCmdRing; ++s) {
+			VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+			bci.size = 128;
+			bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+			VK_CHECK(vkCreateBuffer(h.vk.device, &bci, nullptr, &h.latewarpMatBuf[s]), "vkCreateBuffer (latewarp mat)");
+			VkMemoryRequirements bmr = {};
+			vkGetBufferMemoryRequirements(h.vk.device, h.latewarpMatBuf[s], &bmr);
+			int32_t hostType = FindMemoryType(h.vk, bmr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+			if (hostType < 0) { Status("Vulkan: no host-visible memory for latewarp matrix buffer"); return false; }
+			VkMemoryAllocateInfo bmai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+			bmai.allocationSize = bmr.size;
+			bmai.memoryTypeIndex = (uint32_t)hostType;
+			VK_CHECK(vkAllocateMemory(h.vk.device, &bmai, nullptr, &h.latewarpMatMem[s]), "vkAllocateMemory (latewarp mat)");
+			VK_CHECK(vkBindBufferMemory(h.vk.device, h.latewarpMatBuf[s], h.latewarpMatMem[s], 0), "vkBindBufferMemory (latewarp mat)");
+			VK_CHECK(vkMapMemory(h.vk.device, h.latewarpMatMem[s], 0, 128, 0, &h.latewarpMatMapped[s]), "vkMapMemory (latewarp mat)");
+		}
+		h.latewarpResReady = true;
+		return true;
+	}
+
+#ifndef NVR_DLSS_NO_SDK
+	bool LatewarpCapability(Helper& h, std::string& why) {
+		const bool dll = FileNextToHelper(L"nvngx_latewarp.dll");
+		if (!dll) {
+			why = "nvngx_latewarp.dll is not next to NvrDlssHelper.exe";
+			return false;
+		}
+		if (!h.vk.latewarpExtensions) {
+			why = "the driver lacks a Vulkan extension NGX asked for Frame Warp";
+			return false;
+		}
+		NVSDK_NGX_FeatureDiscoveryInfo discovery = NgxDiscoveryInfo(NVSDK_NGX_Feature_Reserved15);
+		NVSDK_NGX_FeatureRequirement requirement = {};
+		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureRequirements(h.vk.instance, h.vk.physical, &discovery, &requirement);
+		if (g_shared) g_shared->latewarpResult = (int32_t)r;
+		if (NVSDK_NGX_FAILED(r)) {
+			why = "GetFeatureRequirements(15) failed: " + NgxResultString(r);
+			return false;
+		}
+		if (requirement.FeatureSupported != 0) {
+			char text[192];
+			snprintf(text, sizeof(text), "FeatureSupported=0x%X (MinHWArch 0x%X)", (unsigned)requirement.FeatureSupported, (unsigned)requirement.MinHWArchitecture);
+			why = text;
+			return false;
+		}
+		return true;
+	}
+#endif
 
 #ifndef NVR_DLSS_NO_SDK
 	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction (DLSS-D): the NGX string keys the helper uses that have no #define in the local
@@ -885,75 +1051,104 @@ namespace {
 
 	// NGX init and the capability check. Not available (any GTX card, an old driver, no nvngx_dlss.dll): logged, false.
 	bool InitNgx(Helper& h) {
-		NVSDK_NGX_FeatureDiscoveryInfo discovery = NgxDiscoveryInfo();
-		NVSDK_NGX_FeatureRequirement requirement = {};
-		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureRequirements(h.vk.instance, h.vk.physical, &discovery, &requirement);
-		if (g_shared) g_shared->ngxResult = (int32_t)r;
-		if (r == NVSDK_NGX_Result_FAIL_FeatureNotSupported) {
-			// What NGX answers on a GPU without DLSS (any GTX card: no tensor cores).
-			Status("NGX: DLSS not available on this GPU (%s: NGX says DLSS is not supported here; it needs a GeForce RTX 20 series or newer)",
-				h.vk.properties.deviceName);
-			return false;
+		const bool needDlss = (h.mode == NVR_DLSS_MODE_DLSS);
+		if (needDlss) {
+			NVSDK_NGX_FeatureDiscoveryInfo discovery = NgxDiscoveryInfo();
+			NVSDK_NGX_FeatureRequirement requirement = {};
+			NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureRequirements(h.vk.instance, h.vk.physical, &discovery, &requirement);
+			if (g_shared) g_shared->ngxResult = (int32_t)r;
+			if (r == NVSDK_NGX_Result_FAIL_FeatureNotSupported) {
+				// What NGX answers on a GPU without DLSS (any GTX card: no tensor cores).
+				Status("NGX: DLSS not available on this GPU (%s: NGX says DLSS is not supported here; it needs a GeForce RTX 20 series or newer)",
+					h.vk.properties.deviceName);
+				return false;
+			}
+			if (NVSDK_NGX_FAILED(r)) Log("NGX: feature requirement query failed: %s", NgxResultString(r).c_str());
+			else if (requirement.FeatureSupported != 0) {
+				const unsigned s = (unsigned)requirement.FeatureSupported;
+				Status("NGX: DLSS not available on this GPU (%s%s%s%s%s; minimum GPU architecture 0x%X)",
+					(s & NVSDK_NGX_FeatureSupportResult_AdapterUnsupported) ? "the GPU has no DLSS support (RTX 20 series or newer needed) " : "",
+					(s & NVSDK_NGX_FeatureSupportResult_DriverVersionUnsupported) ? "the driver is too old " : "",
+					(s & NVSDK_NGX_FeatureSupportResult_OSVersionBelowMinimumSupported) ? "Windows is too old " : "",
+					(s & NVSDK_NGX_FeatureSupportResult_CheckNotPresent) ? "no check present " : "",
+					(s & NVSDK_NGX_FeatureSupportResult_NotImplemented) ? "not implemented " : "", requirement.MinHWArchitecture);
+				return false;
+			}
+			if (!h.vk.ngxExtensions) {
+				Status("NGX: DLSS not available on this GPU (NGX refused this GPU's Vulkan device, or the driver lacks an extension NGX needs)");
+				return false;
+			}
 		}
-		if (NVSDK_NGX_FAILED(r)) Log("NGX: feature requirement query failed: %s", NgxResultString(r).c_str());
-		else if (requirement.FeatureSupported != 0) {
-			const unsigned s = (unsigned)requirement.FeatureSupported;
-			Status("NGX: DLSS not available on this GPU (%s%s%s%s%s; minimum GPU architecture 0x%X)",
-				(s & NVSDK_NGX_FeatureSupportResult_AdapterUnsupported) ? "the GPU has no DLSS support (RTX 20 series or newer needed) " : "",
-				(s & NVSDK_NGX_FeatureSupportResult_DriverVersionUnsupported) ? "the driver is too old " : "",
-				(s & NVSDK_NGX_FeatureSupportResult_OSVersionBelowMinimumSupported) ? "Windows is too old " : "",
-				(s & NVSDK_NGX_FeatureSupportResult_CheckNotPresent) ? "no check present " : "",
-				(s & NVSDK_NGX_FeatureSupportResult_NotImplemented) ? "not implemented " : "", requirement.MinHWArchitecture);
-			return false;
+		else if (h.mode == NVR_DLSS_MODE_LATEWARP_ONLY) {
+			std::string lwWhy;
+			if (!LatewarpCapability(h, lwWhy)) {
+				Status("NGX: Reflex 2 Frame Warp not available (%s)", lwWhy.c_str());
+				return false;
+			}
 		}
-		if (!h.vk.ngxExtensions) {
-			Status("NGX: DLSS not available on this GPU (NGX refused this GPU's Vulkan device, or the driver lacks an extension NGX needs)");
-			return false;
-		}
-		r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kNgxProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, kNgxEngineVersion, g_ngxDataPath.c_str(),
+		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kNgxProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, kNgxEngineVersion, g_ngxDataPath.c_str(),
 			h.vk.instance, h.vk.physical, h.vk.device, vkGetInstanceProcAddr, vkGetDeviceProcAddr, &g_ngxFeatureInfo, NVSDK_NGX_Version_API);
 		if (g_shared) g_shared->ngxResult = (int32_t)r;
 		if (NVSDK_NGX_FAILED(r)) {
-			Status("NGX: DLSS not available on this GPU (NGX init failed: %s)", NgxResultString(r).c_str());
+			Status("NGX: init failed: %s", NgxResultString(r).c_str());
 			return false;
 		}
 		h.ngxInit = true;
-		r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&h.ngxParams);
-		if (NVSDK_NGX_FAILED(r) || !h.ngxParams) {
-			Status("NGX: DLSS not available on this GPU (no capability parameters: %s)", NgxResultString(r).c_str());
-			return false;
+		if (needDlss) {
+			r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&h.ngxParams);
+			if (NVSDK_NGX_FAILED(r) || !h.ngxParams) {
+				Status("NGX: DLSS not available on this GPU (no capability parameters: %s)", NgxResultString(r).c_str());
+				return false;
+			}
+			int available = 0, needsDriver = 0;
+			unsigned int minMajor = 0, minMinor = 0;
+			int initResult = 0;
+			NVSDK_NGX_Parameter_GetI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+			NVSDK_NGX_Parameter_GetI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needsDriver);
+			NVSDK_NGX_Parameter_GetUI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &minMajor);
+			NVSDK_NGX_Parameter_GetUI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minMinor);
+			NVSDK_NGX_Parameter_GetI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &initResult);
+			if (!available) {
+				if (needsDriver) Status("NGX: DLSS not available on this GPU (the driver is too old: %u.%u or newer needed)", minMajor, minMinor);
+				else Status("NGX: DLSS not available on this GPU (SuperSampling not available, init result %s)", NgxResultString((NVSDK_NGX_Result)initResult).c_str());
+				return false;
+			}
+			h.dlssAvailable = true;
+			Status("NGX: DLSS available on %s", h.vk.properties.deviceName);
+			if (h.rrWanted && g_shared) {
+				// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction, only when NVR made the RR images: available or not, DLSS SR runs on (this
+				// never returns false). RR's own parameter map is made here, so a failure shows before the first frame.
+				std::string why;
+				bool rr = RayReconstructionCapability(h, why);
+				if (rr) {
+					r = NVSDK_NGX_VULKAN_AllocateParameters(&h.rrParams);
+					if (NVSDK_NGX_FAILED(r) || !h.rrParams) {
+						rr = false;
+						h.rrParams = nullptr;
+						why = "no parameter map of its own: " + NgxResultString(r);
+					}
+				}
+				g_shared->rrAvailable = rr ? 1u : 0u;
+				if (rr) Status("NGX: Ray Reconstruction available on %s", h.vk.properties.deviceName);
+				else Status("NGX: Ray Reconstruction not available (%s); DLSS SR goes on", why.c_str());
+			}
 		}
-		int available = 0, needsDriver = 0;
-		unsigned int minMajor = 0, minMinor = 0;
-		int initResult = 0;
-		NVSDK_NGX_Parameter_GetI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
-		NVSDK_NGX_Parameter_GetI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needsDriver);
-		NVSDK_NGX_Parameter_GetUI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &minMajor);
-		NVSDK_NGX_Parameter_GetUI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minMinor);
-		NVSDK_NGX_Parameter_GetI(h.ngxParams, NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &initResult);
-		if (!available) {
-			if (needsDriver) Status("NGX: DLSS not available on this GPU (the driver is too old: %u.%u or newer needed)", minMajor, minMinor);
-			else Status("NGX: DLSS not available on this GPU (SuperSampling not available, init result %s)", NgxResultString((NVSDK_NGX_Result)initResult).c_str());
-			return false;
-		}
-		h.dlssAvailable = true;
-		Status("NGX: DLSS available on %s", h.vk.properties.deviceName);
-		if (h.mode == NVR_DLSS_MODE_DLSS && h.rrWanted && g_shared) {
-			// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction, only when NVR made the RR images: available or not, DLSS SR runs on (this
-			// never returns false). RR's own parameter map is made here, so a failure shows before the first frame.
+		if (h.latewarpWanted && g_shared) {
 			std::string why;
-			bool rr = RayReconstructionCapability(h, why);
-			if (rr) {
-				r = NVSDK_NGX_VULKAN_AllocateParameters(&h.rrParams);
-				if (NVSDK_NGX_FAILED(r) || !h.rrParams) {
-					rr = false;
-					h.rrParams = nullptr;
-					why = "no parameter map of its own: " + NgxResultString(r);
+			bool lw = LatewarpCapability(h, why);
+			if (lw) {
+				r = NVSDK_NGX_VULKAN_AllocateParameters(&h.latewarpParams);
+				if (NVSDK_NGX_FAILED(r) || !h.latewarpParams) {
+					lw = false;
+					h.latewarpParams = nullptr;
+					why = "AllocateParameters failed: " + NgxResultString(r);
 				}
 			}
-			g_shared->rrAvailable = rr ? 1u : 0u;
-			if (rr) Status("NGX: Ray Reconstruction available on %s", h.vk.properties.deviceName);
-			else Status("NGX: Ray Reconstruction not available (%s); DLSS SR goes on", why.c_str());
+			h.latewarpAvailable = lw;
+			g_shared->latewarpAvailable = lw ? 1u : 0u;
+			if (lw) Status("NGX: Reflex 2 Frame Warp (Latewarp) available on %s", h.vk.properties.deviceName);
+			else Status("NGX: Reflex 2 Frame Warp not available (%s)", why.c_str());
+			if (h.mode == NVR_DLSS_MODE_LATEWARP_ONLY && !lw) return false;
 		}
 		return true;
 	}
@@ -1561,7 +1756,115 @@ namespace {
 		}
 		return true;
 	}
+
+	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (NGX feature 15) feature creation and evaluation.
+	bool EnsureLatewarp(Helper& h, VkCommandBuffer cmd) {
+		const uint32_t w = h.latewarpOutput.width, ht = h.latewarpOutput.height;
+		const uint32_t key[2] = { w, ht };
+		if (h.latewarp && !memcmp(key, h.latewarpKey, sizeof(key))) return true;
+		if (h.latewarp) {
+			vkDeviceWaitIdle(h.vk.device);
+			NVSDK_NGX_VULKAN_ReleaseFeature(h.latewarp);
+			h.latewarp = nullptr;
+		}
+		NVSDK_NGX_Parameter* p = h.latewarpParams;
+		NVSDK_NGX_Parameter_SetUI(p, "Latewarp.Output.Width", w);
+		NVSDK_NGX_Parameter_SetUI(p, "Latewarp.Output.Height", ht);
+		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_CreateFeature1(h.vk.device, cmd, NVSDK_NGX_Feature_Reserved15, p, &h.latewarp);
+		if (g_shared) g_shared->latewarpResult = (int32_t)r;
+		if (NVSDK_NGX_FAILED(r) || !h.latewarp) {
+			Status("NGX: Reflex 2 Frame Warp CreateFeature(15, %ux%u) failed: %s", w, ht, NgxResultString(r).c_str());
+			h.latewarp = nullptr;
+			return false;
+		}
+		memcpy(h.latewarpKey, key, sizeof(key));
+		Log("NGX: Reflex 2 Frame Warp feature created (%ux%u)", w, ht);
+		return true;
+	}
+
+	bool RecordLatewarp(Helper& h, VkCommandBuffer cmd, uint32_t slot, uint64_t frame, const NvrDlssFrame& f) {
+		if (!h.latewarpResReady || !h.latewarpParams || !EnsureLatewarp(h, cmd)) return false;
+		const uint32_t w = h.latewarpOutput.width, ht = h.latewarpOutput.height;
+		const bool useMask = (f.flags & NVR_DLSS_FRAME_LATEWARP_MASK) != 0 && h.latewarpMask.view != VK_NULL_HANDLE;
+
+		// Write M (64B) and inv(M) (64B) into this command slot's host-coherent VkBuffer.
+		uint8_t* dstMat = (uint8_t*)h.latewarpMatMapped[slot];
+		memcpy(dstMat + 0, f.worldToView, 64);
+		memcpy(dstMat + 64, f.viewToClip, 64);
+
+		const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		NVSDK_NGX_Resource_VK rCol = NVSDK_NGX_Create_ImageView_Resource_VK(
+			h.latewarpColor.view, h.latewarpColor.image, range, h.latewarpColor.format, h.latewarpColor.width, h.latewarpColor.height, false);
+		NVSDK_NGX_Resource_VK rDep = NVSDK_NGX_Create_ImageView_Resource_VK(
+			h.latewarpDepth.view, h.latewarpDepth.image, range, h.latewarpDepth.format, h.latewarpDepth.width, h.latewarpDepth.height, false);
+		NVSDK_NGX_Resource_VK rOut = NVSDK_NGX_Create_ImageView_Resource_VK(
+			h.latewarpOutput.view, h.latewarpOutput.image, range, h.latewarpOutput.format, h.latewarpOutput.width, h.latewarpOutput.height, true);
+		NVSDK_NGX_Resource_VK rMask = {};
+		if (useMask) {
+			rMask = NVSDK_NGX_Create_ImageView_Resource_VK(
+				h.latewarpMask.view, h.latewarpMask.image, range, h.latewarpMask.format, h.latewarpMask.width, h.latewarpMask.height, false);
+		}
+		NVSDK_NGX_Resource_VK rMat = {};
+		rMat.Type = NVSDK_NGX_RESOURCE_VK_TYPE_VK_BUFFER;
+		rMat.ReadWrite = false;
+		rMat.Resource.BufferInfo.Buffer = h.latewarpMatBuf[slot];
+		rMat.Resource.BufferInfo.SizeInBytes = 128;
+
+		NVSDK_NGX_Parameter* p = h.latewarpParams;
+		auto setSubrect = [&](const char* prefix) {
+			char k[64];
+			snprintf(k, sizeof(k), "%s.Subrect.Base.X", prefix); NVSDK_NGX_Parameter_SetUI(p, k, 0u);
+			snprintf(k, sizeof(k), "%s.Subrect.Base.Y", prefix); NVSDK_NGX_Parameter_SetUI(p, k, 0u);
+			snprintf(k, sizeof(k), "%s.Subrect.Width", prefix);  NVSDK_NGX_Parameter_SetUI(p, k, w);
+			snprintf(k, sizeof(k), "%s.Subrect.Height", prefix); NVSDK_NGX_Parameter_SetUI(p, k, ht);
+		};
+		NVSDK_NGX_Parameter_SetVoidPointer(p, "Latewarp.HudlessColor", &rCol);
+		NVSDK_NGX_Parameter_SetVoidPointer(p, NVSDK_NGX_Parameter_Depth, &rDep);
+		NVSDK_NGX_Parameter_SetVoidPointer(p, NVSDK_NGX_Parameter_Output, &rOut);
+		NVSDK_NGX_Parameter_SetVoidPointer(p, "Latewarp.MatrixBuffer", &rMat);
+		NVSDK_NGX_Parameter_SetVoidPointer(p, "Latewarp.NoWarpMask", useMask ? (void*)&rMask : nullptr);
+		NVSDK_NGX_Parameter_SetI(p, "Latewarp.DepthInverted", 0);
+		NVSDK_NGX_Parameter_SetUI(p, "Latewarp.FrameID", (unsigned int)frame);
+		setSubrect("Latewarp.HudlessColor");
+		setSubrect("Latewarp.Depth");
+		setSubrect("Latewarp.Output");
+		if (useMask) setSubrect("Latewarp.NoWarpMask");
+
+		Barrier(cmd, h.latewarpColor.image, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+		if (useMask) {
+			Barrier(cmd, h.latewarpMask.image, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+				VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+		}
+		Barrier(cmd, h.latewarpOutput.image, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_EvaluateFeature_C(cmd, h.latewarp, p, nullptr);
+		if (g_shared) g_shared->latewarpResult = (int32_t)r;
+		Barrier(cmd, h.latewarpOutput.image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+		if (NVSDK_NGX_FAILED(r)) {
+			Status("NGX: Reflex 2 Frame Warp evaluate failed: %s", NgxResultString(r).c_str());
+			return false;
+		}
+		return true;
+	}
 #endif
+
+	void RecordLatewarpCopyFallback(Helper& h, VkCommandBuffer cmd) {
+		if (!h.latewarpColor.image || !h.latewarpOutput.image) return;
+		Barrier(cmd, h.latewarpColor.image, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+		Barrier(cmd, h.latewarpOutput.image, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+		VkImageCopy region = {};
+		region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+		region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+		region.extent = { h.latewarpOutput.width, h.latewarpOutput.height, 1 };
+		vkCmdCopyImage(cmd, h.latewarpColor.image, VK_IMAGE_LAYOUT_GENERAL, h.latewarpOutput.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+		Barrier(cmd, h.latewarpOutput.image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+	}
 
 	uint32_t Average(const uint64_t* values, uint32_t count) {
 		const uint32_t n = std::min(count, 64u);
@@ -1638,53 +1941,71 @@ namespace {
 			vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, h.queries, slot * 2);
 		}
 		bool dlssRan = false;
-		// UNOFFICIAL 2026-10-30 --inputs exact: the render rectangle into images of its own size, read by DLSS SR and the pass-through
-		// (RR frames come at render size = input size only: nothing to copy then)
-		const bool exact = RecordExactInputs(h, cmd, use.renderWidth, use.renderHeight);
-		// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction: an RR frame (only possible with the eight images) goes to DLSS-D while RR is
-		// available, else to DLSS SR on the same colour (the picture stays whole; NVR stops sending RR frames once it sees
-		// rrAvailable 0). In the pass-through test it is the stretch plus the guide thumbnails. Either way the frame is submitted.
-		const bool rrFrame = (use.flags & NVR_DLSS_FRAME_RR) != 0 && h.rrWanted;
 		bool rrRan = false;
+		bool latewarpRan = false;
+		bool exact = false;
+		const bool latewarpFrame = (use.flags & NVR_DLSS_FRAME_LATEWARP) != 0 && h.latewarpWanted;
+		if (latewarpFrame) {
 #ifndef NVR_DLSS_NO_SDK
-		if (h.mode == NVR_DLSS_MODE_DLSS && h.dlssAvailable && !h.dlssFailed && f.frame == frame) {
-			if (rrFrame && g_shared->rrAvailable && !h.rrFailed) {
-				rrRan = RecordDlssd(h, cmd, use);
-				if (!rrRan) {
-					h.rrFailed = true;
+			if (h.latewarpAvailable && !h.latewarpFailed && f.frame == frame) {
+				latewarpRan = RecordLatewarp(h, cmd, slot, frame, use);
+				if (!latewarpRan) {
+					h.latewarpFailed = true;
 					MemoryBarrier();
-					g_shared->rrAvailable = 0;	// never FAILED: that would end DLSS SR too
+					g_shared->latewarpAvailable = 0;
 					if (g_statusEvent) SetEvent(g_statusEvent);
 				}
 			}
-			if (!rrRan) {
-				dlssRan = RecordDlss(h, cmd, use, exact);
-				if (!dlssRan) {
-					h.dlssFailed = true;
-					SetState(NVR_DLSS_STATE_FAILED);	// NVR goes back to FSR 2; this and the frames in flight are stretched
+#endif
+			if (!latewarpRan) RecordLatewarpCopyFallback(h, cmd);
+		} else {
+			// UNOFFICIAL 2026-10-30 --inputs exact: the render rectangle into images of its own size, read by DLSS SR and the pass-through
+			// (RR frames come at render size = input size only: nothing to copy then)
+			exact = RecordExactInputs(h, cmd, use.renderWidth, use.renderHeight);
+			// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction: an RR frame (only possible with the eight images) goes to DLSS-D while RR is
+			// available, else to DLSS SR on the same colour (the picture stays whole; NVR stops sending RR frames once it sees
+			// rrAvailable 0). In the pass-through test it is the stretch plus the guide thumbnails. Either way the frame is submitted.
+			const bool rrFrame = (use.flags & NVR_DLSS_FRAME_RR) != 0 && h.rrWanted;
+#ifndef NVR_DLSS_NO_SDK
+			if (h.mode == NVR_DLSS_MODE_DLSS && h.dlssAvailable && !h.dlssFailed && f.frame == frame) {
+				if (rrFrame && g_shared->rrAvailable && !h.rrFailed) {
+					rrRan = RecordDlssd(h, cmd, use);
+					if (!rrRan) {
+						h.rrFailed = true;
+						MemoryBarrier();
+						g_shared->rrAvailable = 0;	// never FAILED: that would end DLSS SR too
+						if (g_statusEvent) SetEvent(g_statusEvent);
+					}
+				}
+				if (!rrRan) {
+					dlssRan = RecordDlss(h, cmd, use, exact);
+					if (!dlssRan) {
+						h.dlssFailed = true;
+						SetState(NVR_DLSS_STATE_FAILED);	// NVR goes back to FSR 2; this and the frames in flight are stretched
+					}
 				}
 			}
-		}
 #endif
-		// UNOFFICIAL 2026-10-31 the pass-through test (no NGX) checks the render subrect a real evaluate of this frame would be given
-		// (DlssSubrectFor, SubrectProblem; NGX's dynamic range is not known here). A problem is reported once, as a failed DLSS evaluation
-		// reports one (NVR goes to FSR 2): on a GTX card the test fails where DLSS would. This frame and the next are still stretched.
-		if (h.mode == NVR_DLSS_MODE_PASSTHROUGH && !h.subrectFailed) {
-			char why[256];
-			const char* problem = SubrectProblem(h, use, DlssSubrectFor(use, exact), exact, nullptr, why, sizeof(why));
-			if (!problem && rrFrame) problem = SubrectProblem(h, use, DlssSubrectFor(use, false), false, nullptr, why, sizeof(why));
-			if (problem) {
-				h.subrectFailed = true;
-				Status("pass-through test: DLSS would not evaluate frame %llu: %s", (unsigned long long)frame, problem);
-				SetState(NVR_DLSS_STATE_FAILED);
+			// UNOFFICIAL 2026-10-31 the pass-through test (no NGX) checks the render subrect a real evaluate of this frame would be given
+			// (DlssSubrectFor, SubrectProblem; NGX's dynamic range is not known here). A problem is reported once, as a failed DLSS evaluation
+			// reports one (NVR goes to FSR 2): on a GTX card the test fails where DLSS would. This frame and the next are still stretched.
+			if (h.mode == NVR_DLSS_MODE_PASSTHROUGH && !h.subrectFailed) {
+				char why[256];
+				const char* problem = SubrectProblem(h, use, DlssSubrectFor(use, exact), exact, nullptr, why, sizeof(why));
+				if (!problem && rrFrame) problem = SubrectProblem(h, use, DlssSubrectFor(use, false), false, nullptr, why, sizeof(why));
+				if (problem) {
+					h.subrectFailed = true;
+					Status("pass-through test: DLSS would not evaluate frame %llu: %s", (unsigned long long)frame, problem);
+					SetState(NVR_DLSS_STATE_FAILED);
+				}
 			}
-		}
-		if (!dlssRan && !rrRan) {
-			if (rrFrame && h.mode == NVR_DLSS_MODE_PASSTHROUGH) {
-				RecordPassThroughRR(h, cmd, use, frame, exact);
-				rrRan = true;
+			if (!dlssRan && !rrRan) {
+				if (rrFrame && h.mode == NVR_DLSS_MODE_PASSTHROUGH) {
+					RecordPassThroughRR(h, cmd, use, frame, exact);
+					rrRan = true;
+				}
+				else RecordPassThrough(h, cmd, use, frame, exact);
 			}
-			else RecordPassThrough(h, cmd, use, frame, exact);
 		}
 		if (h.queries) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, h.queries, slot * 2 + 1);
 		VK_CHECK(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
@@ -1754,9 +2075,17 @@ namespace {
 		}
 		if (dlssRan) g_shared->dlssEvaluated++;
 		if (rrRan) g_shared->rrEvaluated++;
+		if (latewarpRan) {
+			g_shared->latewarpEvaluated++;
+			if (!h.loggedFirstLatewarp) {
+				h.loggedFirstLatewarp = true;
+				Log("first Reflex 2 Frame Warp frame evaluated: %llu (mask=%s)", (unsigned long long)frame,
+					(use.flags & NVR_DLSS_FRAME_LATEWARP_MASK) ? "on" : "off");
+			}
+		}
 		// UNOFFICIAL 2026-11-01 protocol 3: a DLSS SR frame given the bias mask, or a pass-through frame that had it (imported and copied:
 		// the pass-through draws nothing from it)
-		const bool maskUsed = h.hasBiasMask && (use.flags & NVR_DLSS_FRAME_BIAS_MASK) && !rrRan && (dlssRan || h.mode == NVR_DLSS_MODE_PASSTHROUGH);
+		const bool maskUsed = !latewarpFrame && h.hasBiasMask && (use.flags & NVR_DLSS_FRAME_BIAS_MASK) && !rrRan && (dlssRan || h.mode == NVR_DLSS_MODE_PASSTHROUGH);
 		if (maskUsed) g_shared->biasMaskFrames++;
 		if (maskUsed && !h.loggedFirstMask) {
 			h.loggedFirstMask = true;
@@ -1765,11 +2094,14 @@ namespace {
 		g_shared->framesSubmitted++;
 		MemoryBarrier();
 		g_shared->submittedFrame = (int64_t)frame;
-		const char* const work = rrRan ? (h.mode == NVR_DLSS_MODE_DLSS ? "DLSS Ray Reconstruction" : "pass-through RR") : dlssRan ? "DLSS" : "pass-through";
+		const char* const work = latewarpFrame ? (latewarpRan ? "Reflex 2 Frame Warp" : "Frame Warp copy fallback") :
+			rrRan ? (h.mode == NVR_DLSS_MODE_DLSS ? "DLSS Ray Reconstruction" : "pass-through RR") : dlssRan ? "DLSS" : "pass-through";
 		if (!h.loggedFirst) {
 			h.loggedFirst = true;
+			const uint32_t outW = latewarpFrame ? h.latewarpOutput.width : h.images[NVR_DLSS_IMAGE_OUTPUT].width;
+			const uint32_t outH = latewarpFrame ? h.latewarpOutput.height : h.images[NVR_DLSS_IMAGE_OUTPUT].height;
 			Log("first frame %llu submitted (%s, render %ux%u -> %ux%u, %s, %s)", (unsigned long long)frame, work,
-				use.renderWidth, use.renderHeight, h.images[NVR_DLSS_IMAGE_OUTPUT].width, h.images[NVR_DLSS_IMAGE_OUTPUT].height, use.hdr ? "HDR" : "LDR",
+				use.renderWidth, use.renderHeight, outW, outH, use.hdr ? "HDR" : "LDR",
 				exact ? "inputs copied at the render size" : "inputs read in place");
 		}
 		if (rrRan && !h.loggedFirstRr) {
@@ -1785,11 +2117,17 @@ namespace {
 			h.inputsWaitCount = 0;
 		}
 		if ((frame % 600) == 0) {
-			char rr[64] = "";
-			if (h.rrWanted) snprintf(rr, sizeof(rr), ", %u RR (%s)", g_shared->rrEvaluated, g_shared->rrAvailable ? "available" : "off");
+			char extra[128] = "";
+			if (h.rrWanted && h.latewarpWanted)
+				snprintf(extra, sizeof(extra), ", %u RR (%s), %u FrameWarp (%s)", g_shared->rrEvaluated, g_shared->rrAvailable ? "available" : "off",
+					g_shared->latewarpEvaluated, g_shared->latewarpAvailable ? "available" : "off");
+			else if (h.rrWanted)
+				snprintf(extra, sizeof(extra), ", %u RR (%s)", g_shared->rrEvaluated, g_shared->rrAvailable ? "available" : "off");
+			else if (h.latewarpWanted)
+				snprintf(extra, sizeof(extra), ", %u FrameWarp (%s)", g_shared->latewarpEvaluated, g_shared->latewarpAvailable ? "available" : "off");
 			Log("frame %llu: %llu submitted, helper GPU %.3f ms avg, response %.3f ms avg (max %.3f), %u overwritten, %u DLSS%s",
 				(unsigned long long)frame, (unsigned long long)g_shared->framesSubmitted, g_shared->gpuTimeUsAvg / 1000.0,
-				g_shared->responseUsAvg / 1000.0, g_shared->responseUsMax / 1000.0, g_shared->paramMismatches, g_shared->dlssEvaluated, rr);
+				g_shared->responseUsAvg / 1000.0, g_shared->responseUsMax / 1000.0, g_shared->paramMismatches, g_shared->dlssEvaluated, extra);
 		}
 		return true;
 	}
@@ -1846,15 +2184,22 @@ namespace {
 
 		Helper h;
 		h.mode = shared->mode;
-		Log("mode: %s, display %ux%u, inputs %ux%u", h.mode == NVR_DLSS_MODE_DLSS ? "DLSS" : "pass-through test", shared->displayWidth,
+		const char* modeName = h.mode == NVR_DLSS_MODE_DLSS ? "DLSS" : (h.mode == NVR_DLSS_MODE_LATEWARP_ONLY ? "FrameWarp-only" : "pass-through test");
+		Log("mode: %s, display %ux%u, inputs %ux%u", modeName, shared->displayWidth,
 			shared->displayHeight, shared->inputWidth, shared->inputHeight);
 		auto fail = [&](const char* why) { if (why) Status("%s", why); SetState(NVR_DLSS_STATE_FAILED); return 3; };
 		if (shared->vendorId != kNvidiaVendor) return fail("not an NVIDIA GPU: the helper runs on NVIDIA GPUs only (NVIDIA's DLSS SDK licence)");
-		// UNOFFICIAL 2026-10-30 protocol 2: four images, or eight (the RR guides) only together with NVR_DLSS_FEATURE_RR. The RR bit
-		// without the guides only means no RR (DLSS SR as before).
+		// UNOFFICIAL 2026-10-30 protocol 2: four images, or eight (the RR guides) only together with NVR_DLSS_FEATURE_RR.
+		// UNOFFICIAL 2026-12-16 protocol 4: NVR_DLSS_MODE_LATEWARP_ONLY uses imageCount = 0 with NVR_DLSS_FEATURE_LATEWARP.
 		shared->rrAvailable = 0;
+		shared->latewarpAvailable = 0;
 		h.imageCount = shared->imageCount;
-		if (h.imageCount != NVR_DLSS_IMAGE_COUNT_SR && h.imageCount != NVR_DLSS_IMAGE_COUNT) {
+		h.latewarpWanted = (shared->features & NVR_DLSS_FEATURE_LATEWARP) != 0;
+		if (h.mode == NVR_DLSS_MODE_LATEWARP_ONLY) {
+			if (!h.latewarpWanted) return fail("Latewarp-only mode requested without NVR_DLSS_FEATURE_LATEWARP");
+			if (h.imageCount != 0) return fail("Latewarp-only mode expects imageCount == 0");
+		}
+		else if (h.imageCount != NVR_DLSS_IMAGE_COUNT_SR && h.imageCount != NVR_DLSS_IMAGE_COUNT) {
 			char why[160];
 			snprintf(why, sizeof(why), "the shared block names %u images (%u or %u expected)", h.imageCount, (unsigned)NVR_DLSS_IMAGE_COUNT_SR,
 				(unsigned)NVR_DLSS_IMAGE_COUNT);
@@ -1865,9 +2210,11 @@ namespace {
 		h.rrWanted = rrFeature && h.imageCount == NVR_DLSS_IMAGE_COUNT;
 		if (rrFeature && !h.rrWanted) Log("NVR wants Ray Reconstruction but made no RR guide images: no Ray Reconstruction (DLSS SR as before)");
 		if (h.rrWanted) Log("Ray Reconstruction wanted: %u images (the colour, depth, motion and output, plus %u RR guides)", h.imageCount, kGuideCount);
-		// (RR's extensions only for real DLSS-D: the pass-through test's RR frames need no NGX.)
-		if (!CreateVulkanDevice(h.vk, shared->deviceLuid, shared->deviceLuidValid != 0, shared->deviceUuid, true,
-			h.rrWanted && h.mode == NVR_DLSS_MODE_DLSS)) return fail(nullptr);
+		if (h.latewarpWanted) Log("Reflex 2 Frame Warp wanted (%ux%u)", shared->displayWidth, shared->displayHeight);
+		// (RR's & Latewarp's extensions only for real NGX runs: the pass-through test needs no NGX.)
+		const bool wantNgx = (h.mode == NVR_DLSS_MODE_DLSS || h.mode == NVR_DLSS_MODE_LATEWARP_ONLY);
+		if (!CreateVulkanDevice(h.vk, shared->deviceLuid, shared->deviceLuidValid != 0, shared->deviceUuid, wantNgx,
+			h.rrWanted && h.mode == NVR_DLSS_MODE_DLSS, h.latewarpWanted && wantNgx)) return fail(nullptr);
 		if (memcmp(h.vk.ids.driverUUID, shared->driverUuid, VK_UUID_SIZE))
 			return fail("the helper's Vulkan driver is not the game's (driver UUIDs differ): images cannot be shared");
 		for (uint32_t i = 0; i < h.imageCount; i++)
@@ -1877,7 +2224,15 @@ namespace {
 			if (!ImportImage(h.vk, shared->biasMask, "bias mask", h.biasMask)) return fail(nullptr);
 			h.hasBiasMask = true;
 		}
-		else Log("no bias current colour mask from NVR (WeaponMask 0, or its pass could not be made): DLSS SR gets none");
+		else if (h.mode != NVR_DLSS_MODE_LATEWARP_ONLY) Log("no bias current colour mask from NVR (WeaponMask 0, or its pass could not be made): DLSS SR gets none");
+		// UNOFFICIAL 2026-12-16 protocol 4: Reflex 2 Frame Warp shared images (color, output, optional 1st-person mask)
+		if (h.latewarpWanted) {
+			if (!ImportImage(h.vk, shared->latewarpColor, "latewarp color", h.latewarpColor) ||
+				!ImportImage(h.vk, shared->latewarpOutput, "latewarp output", h.latewarpOutput)) return fail(nullptr);
+			if (shared->latewarpMask.handle) {
+				if (!ImportImage(h.vk, shared->latewarpMask, "latewarp mask", h.latewarpMask)) return fail(nullptr);
+			}
+		}
 		if (!ImportTimeline(h.vk, shared->semInputsReady, "inputs-ready", h.inputsReady) ||
 			!ImportTimeline(h.vk, shared->semOutputReady, "output-ready", h.outputReady)) return fail(nullptr);
 
@@ -1897,21 +2252,31 @@ namespace {
 			if (vkCreateQueryPool(h.vk.device, &queryInfo, nullptr, &h.queries) != VK_SUCCESS) h.queries = VK_NULL_HANDLE;
 		}
 		if (!CreateMarker(h)) return fail(nullptr);
+		if (h.latewarpWanted && !InitLatewarpResources(h)) return fail(nullptr);
 
 #ifndef NVR_DLSS_NO_SDK
-		shared->ngxAvailable = InitNgx(h) ? 1u : 0u;
-		if (h.mode == NVR_DLSS_MODE_DLSS && !h.dlssAvailable) return fail(nullptr);	// NVR logs the reason and runs FSR 2
+		if (wantNgx) {
+			const bool ngxOk = InitNgx(h);
+			shared->ngxAvailable = h.dlssAvailable ? 1u : 0u;
+			if (!ngxOk) return fail(nullptr);
+		}
 #else
 		shared->ngxAvailable = 0;
-		if (h.mode == NVR_DLSS_MODE_DLSS) return fail("NGX: this helper was built without NVIDIA's DLSS SDK (pass-through test only)");
+		if (wantNgx) return fail("NGX: this helper was built without NVIDIA's DLSS SDK (pass-through test only)");
 		Status("NGX: not built in (pass-through test only)");
 #endif
 		// UNOFFICIAL 2026-10-30 the pass-through test takes RR frames on any NVIDIA GPU (no NGX: the stretch plus the guide thumbnails).
 		if (h.mode == NVR_DLSS_MODE_PASSTHROUGH && h.rrWanted) shared->rrAvailable = 1;
-		char rrNote[64] = "";
-		if (h.rrWanted) snprintf(rrNote, sizeof(rrNote), ", Ray Reconstruction %s", shared->rrAvailable ? "available" : "not available");
-		Status("ready: %s on %s (%ux%u -> %ux%u)%s", h.mode == NVR_DLSS_MODE_DLSS ? "DLSS" : "pass-through test", h.vk.properties.deviceName,
-			shared->inputWidth, shared->inputHeight, shared->displayWidth, shared->displayHeight, rrNote);
+		char extraNote[128] = "";
+		if (h.rrWanted && h.latewarpWanted)
+			snprintf(extraNote, sizeof(extraNote), ", Ray Reconstruction %s, Frame Warp %s",
+				shared->rrAvailable ? "available" : "not available", shared->latewarpAvailable ? "available" : "not available");
+		else if (h.rrWanted)
+			snprintf(extraNote, sizeof(extraNote), ", Ray Reconstruction %s", shared->rrAvailable ? "available" : "not available");
+		else if (h.latewarpWanted)
+			snprintf(extraNote, sizeof(extraNote), ", Frame Warp %s", shared->latewarpAvailable ? "available" : "not available");
+		Status("ready: %s on %s (%ux%u -> %ux%u)%s", modeName, h.vk.properties.deviceName,
+			shared->inputWidth, shared->inputHeight, shared->displayWidth, shared->displayHeight, extraNote);
 		SetState(NVR_DLSS_STATE_READY);
 
 		uint64_t next = 1;
@@ -1950,6 +2315,7 @@ namespace {
 		// (CPU memory, no GPU work) is destroyed by hand.
 #ifndef NVR_DLSS_NO_SDK
 		if (h.rrParams) { NVSDK_NGX_VULKAN_DestroyParameters(h.rrParams); h.rrParams = nullptr; }
+		if (h.latewarpParams) { NVSDK_NGX_VULKAN_DestroyParameters(h.latewarpParams); h.latewarpParams = nullptr; }
 #endif
 		if (g_log) fclose(g_log);
 		ExitProcess(0);
@@ -2048,8 +2414,8 @@ namespace {
 #endif
 		);
 		Helper h;
-		// UNOFFICIAL 2026-10-30: with Ray Reconstruction's extension needs too (logged), so its line below sees the same device.
-		if (!CreateVulkanDevice(h.vk, nullptr, false, nullptr, true, true)) { Log("probe: no usable NVIDIA Vulkan device"); return 1; }
+		// UNOFFICIAL 2026-10-30: with Ray Reconstruction's & Frame Warp's extension needs too (logged), so its lines below see the same device.
+		if (!CreateVulkanDevice(h.vk, nullptr, false, nullptr, true, true, true)) { Log("probe: no usable NVIDIA Vulkan device"); return 1; }
 		Log("probe: %s, Vulkan %u.%u, external memory + semaphores (Win32): yes, timeline semaphores: yes", h.vk.properties.deviceName,
 			VK_VERSION_MAJOR(h.vk.properties.apiVersion), VK_VERSION_MINOR(h.vk.properties.apiVersion));
 		{
@@ -2100,16 +2466,22 @@ namespace {
 		// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction: NVIDIA's runtime next to the helper, and NGX's own answer (only asked when
 		// DLSS SR is available: RR needs it).
 		const bool dlssdHere = FileNextToHelper(L"nvngx_dlssd.dll");
+		const bool latewarpHere = FileNextToHelper(L"nvngx_latewarp.dll");
 #ifndef NVR_DLSS_NO_SDK
+		h.mode = NVR_DLSS_MODE_DLSS;
 		const bool dlss = InitNgx(h);
 		Log("probe: DLSS %s", dlss ? "AVAILABLE" : "not available (see the line above)");
 		std::string rrWhy = "DLSS is not available";
 		const bool rr = dlss && RayReconstructionCapability(h, rrWhy);
 		Log("probe: Ray Reconstruction (SuperSamplingDenoising.Available) %s%s%s; nvngx_dlssd.dll next to the helper: %s", rr ? "AVAILABLE" : "not available",
 			rr ? "" : ": ", rr ? "" : rrWhy.c_str(), dlssdHere ? "yes" : "no");
+		std::string lwWhy;
+		const bool lw = LatewarpCapability(h, lwWhy);
+		Log("probe: Reflex 2 Frame Warp (Latewarp, NGX feature 15) %s%s%s; nvngx_latewarp.dll next to the helper: %s", lw ? "AVAILABLE" : "not available",
+			lw ? "" : ": ", lw ? "" : lwWhy.c_str(), latewarpHere ? "yes" : "no");
 		if (h.ngxInit) NVSDK_NGX_VULKAN_Shutdown1(h.vk.device);
 #else
-		Log("probe: Ray Reconstruction not built in; nvngx_dlssd.dll next to the helper: %s", dlssdHere ? "yes" : "no");
+		Log("probe: Ray Reconstruction not built in; nvngx_dlssd.dll next to the helper: %s; nvngx_latewarp.dll: %s", dlssdHere ? "yes" : "no", latewarpHere ? "yes" : "no");
 #endif
 		{
 			// UNOFFICIAL 2026-11-15 (DLSS-RR-MODEL.md): what [Shaders.TAA.DLSS] RRPreset 4 (auto) and 3 would send on this GPU and driver

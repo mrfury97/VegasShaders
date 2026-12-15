@@ -36,6 +36,7 @@
 #include "ManyLamps.h"
 #include "NewGrass.h"
 #include "Upscaler.h"
+#include "FrameWarp.h"
 #include "../effects/Reflections/Reflections.h"
 #include "../effects/AmbientOcclusion/AmbientOcclusion.h"
 #include "../effects/AmbientLight/AmbientLight.h"
@@ -143,10 +144,14 @@ static GetDeviceStateFn RealGetDeviceState = nullptr;
 static HRESULT WINAPI MouseStateHook(IDirectInputDevice8* device, DWORD size, LPVOID data) {
 	const HRESULT result = RealGetDeviceState(device, size, data);
 	const bool menuHasMouse = ImGuiManager::IsVisible() && !MenuTools::ScreenshotMode;
-	if (SUCCEEDED(result) && size == sizeof(DIMOUSESTATE2) && menuHasMouse) {
+	if (SUCCEEDED(result) && size == sizeof(DIMOUSESTATE2)) {
 		DIMOUSESTATE2* state = static_cast<DIMOUSESTATE2*>(data);
-		gMenu.wheel += state->lZ / (float)WHEEL_DELTA;
-		memset(data, 0, size);
+		if (menuHasMouse) {
+			gMenu.wheel += state->lZ / (float)WHEEL_DELTA;
+			memset(data, 0, size);
+		} else {
+			FrameWarp::OnGameMousePoll(state->lX, state->lY);
+		}
 	}
 	return result;
 }
@@ -313,6 +318,7 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 	// ExitGame messages: the RT helper's shutdown first (RtCore::Shutdown; nothing when RT never ran, ~5 s at most). These arrive
 	// through the game's message pump on its main thread, outside a frame. (A WM_CLOSE the game then ignored leaves RT off.)
 	if (msg == WM_CLOSE || msg == WM_DESTROY || (msg == WM_ENDSESSION && wParam)) {
+		FrameWarp::Shutdown();
 		RtCore::Shutdown(msg == WM_CLOSE ? "the game window is closing (WM_CLOSE)" : msg == WM_DESTROY ? "the game window is closing (WM_DESTROY)" : "Windows is ending the session");
 		if (Upscaler::IUpscaler* dlss = Upscaler::Dlss()) dlss->ReleaseResources();
 		AssetBank::Shutdown();
@@ -424,7 +430,10 @@ static void ReleaseDeviceResources(bool shutdown) {
 	}
 }
 
+void ImGuiManager::EnsureMouseHook() { HookMouseOnce(); }
+
 void ImGuiManager::Shutdown() {
+	FrameWarp::Shutdown();
 	ReleaseDeviceResources(true);
 	CompileProgress::Finish();
 	if (!gOverlay.ready) return;

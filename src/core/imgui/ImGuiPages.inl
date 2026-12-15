@@ -1745,6 +1745,7 @@ static const DebugViewKey kDebugViews[] = {
 	{ "Shaders.TAA.Main", "DebugView", "TAA" },
 	{ "Shaders.TAA.FSR", "ReactiveDebug", "FSR reactive mask" },
 	{ "Shaders.TAA.FSR", "DebugView", "FSR" },
+	{ "Shaders.TAA.FrameWarp", "DebugForceYawDeg", "Reflex 2 Frame Warp (forced yaw)" },
 	{ "Shaders.PBR.Metal", "DebugView", "Metal" },
 	{ "Shaders.PBR.MaterialRules", "DebugView", "Material rules" },
 	{ "Shaders.PBR.Rmaos", "DebugView", "Material maps" },

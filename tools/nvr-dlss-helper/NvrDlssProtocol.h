@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 #define NVR_DLSS_MAGIC            0x53534C44u   // 'DLSS'
-#define NVR_DLSS_PROTOCOL_VERSION 3u   // 2026-10-30 (2): RR guides, presets, matrices; 2026-11-01 (3): the bias current colour mask
+#define NVR_DLSS_PROTOCOL_VERSION 4u   // 2026-10-30 (2): RR; 2026-11-01 (3): bias mask; 2026-12-16 (4): Reflex 2 Frame Warp (Latewarp)
 #define NVR_DLSS_FRAME_RING       16u           // per-frame values kept; NVR never runs more than a few frames ahead
 
 // File mapping and event names: <base> is passed to the helper as "--shm <base>"; the events are <base>-frame (auto-reset,
@@ -36,8 +36,9 @@
 #define NVR_DLSS_EVENT_STATUS_SUFFIX L"-status"
 
 enum NvrDlssMode : uint32_t {
-	NVR_DLSS_MODE_DLSS        = 0,   // NVIDIA DLSS (needs an RTX GPU and nvngx_dlss.dll next to the helper)
-	NVR_DLSS_MODE_PASSTHROUGH = 1,   // test: the colour input stretched to the output plus a frame marker (any NVIDIA GPU)
+	NVR_DLSS_MODE_DLSS          = 0,   // NVIDIA DLSS (needs an RTX GPU and nvngx_dlss.dll next to the helper)
+	NVR_DLSS_MODE_PASSTHROUGH   = 1,   // test: the colour input stretched to the output plus a frame marker (any NVIDIA GPU)
+	NVR_DLSS_MODE_LATEWARP_ONLY = 2,   // UNOFFICIAL 2026-12-16 protocol 4: Reflex 2 Frame Warp alone when DLSS upscaling is off
 };
 
 enum NvrDlssState : uint32_t {
@@ -64,11 +65,14 @@ enum NvrDlssImage : uint32_t {
 };
 
 // NvrDlssShared::features (NVR, setup)
-#define NVR_DLSS_FEATURE_RR       1u     // the RR images exist and NVR may send RR frames: the helper checks RR at start
-#define NVR_DLSS_FEATURE_BIAS_MASK 2u    // UNOFFICIAL 2026-11-01 protocol 3: NvrDlssShared::biasMask exists
+#define NVR_DLSS_FEATURE_RR          1u  // the RR images exist and NVR may send RR frames: the helper checks RR at start
+#define NVR_DLSS_FEATURE_BIAS_MASK   2u  // UNOFFICIAL 2026-11-01 protocol 3: NvrDlssShared::biasMask exists
+#define NVR_DLSS_FEATURE_LATEWARP    4u  // UNOFFICIAL 2026-12-16 protocol 4: latewarpColor/Output/Mask exist; helper checks NGX feature 15
 // NvrDlssFrame::flags (NVR, per frame)
-#define NVR_DLSS_FRAME_RR         1u     // evaluate DLSS-D (Ray Reconstruction) with the guides and the matrices, not DLSS SR
-#define NVR_DLSS_FRAME_BIAS_MASK  2u     // UNOFFICIAL 2026-11-01 protocol 3: this frame's bias mask is written: DLSS SR gets it (else no mask)
+#define NVR_DLSS_FRAME_RR            1u  // evaluate DLSS-D (Ray Reconstruction) with the guides and the matrices, not DLSS SR
+#define NVR_DLSS_FRAME_BIAS_MASK     2u  // UNOFFICIAL 2026-11-01 protocol 3: this frame's bias mask is written: DLSS SR gets it (else no mask)
+#define NVR_DLSS_FRAME_LATEWARP      4u  // UNOFFICIAL 2026-12-16 protocol 4: evaluate Reflex 2 Frame Warp (worldToView=M, viewToClip=invM)
+#define NVR_DLSS_FRAME_LATEWARP_MASK 8u  // UNOFFICIAL 2026-12-16 protocol 4: latewarpMask is valid this frame (1st-person NoWarpMask)
 // NvrDlssFrame::rrOptions (NVR, per frame; unverified NGX conventions a tester can flip, docs/next/FORK2-DLSS-RR.md)
 #define NVR_DLSS_RR_NORMALS_VIEW  1u     // the normals are in view space (else camera-relative world space)
 #define NVR_DLSS_RR_DEPTH_LINEAR  2u     // tell DLSS-D the depth is not hardware depth (DLSS.Use.HW.Depth 0; else 1)
@@ -146,6 +150,9 @@ struct NvrDlssShared {
 	uint8_t		driverUuid[16];
 	NvrDlssImageDesc images[NVR_DLSS_IMAGE_COUNT];
 	NvrDlssImageDesc biasMask;       // UNOFFICIAL 2026-11-01 protocol 3: NVR_DLSS_IMAGE_BIAS_MASK, with NVR_DLSS_FEATURE_BIAS_MASK
+	NvrDlssImageDesc latewarpColor;  // UNOFFICIAL 2026-12-16 protocol 4: display-size hudless color input (NVR_DLSS_FEATURE_LATEWARP)
+	NvrDlssImageDesc latewarpOutput; // UNOFFICIAL 2026-12-16 protocol 4: display-size warped output
+	NvrDlssImageDesc latewarpMask;   // UNOFFICIAL 2026-12-16 protocol 4: display-size NoWarpMask (r > 0 = do not warp, 1st-person rig)
 	uint64_t	semInputsReady;      // HANDLE values valid in the helper's process (timeline semaphores, OPAQUE_WIN32)
 	uint64_t	semOutputReady;
 	uint32_t	displayWidth, displayHeight;
@@ -175,6 +182,11 @@ struct NvrDlssShared {
 	volatile uint32_t	rrEvaluated;         // RR frames the helper evaluated (pass-through ones included)
 	volatile int32_t	rrResult;            // the last DLSS-D NGX result code (0 = none)
 	volatile uint32_t	biasMaskFrames;      // UNOFFICIAL 2026-11-01 protocol 3: frames whose bias mask the helper used (pass-through: imported and copied)
+	// ---- protocol 4 (2026-12-16), written by the helper
+	volatile uint32_t	latewarpAvailable;   // 1: Reflex 2 Frame Warp (NGX feature 15) ready on this GPU; 0: unavailable
+	volatile uint32_t	latewarpEvaluated;   // Frame Warp frames evaluated by the helper
+	volatile int32_t	latewarpResult;      // last Latewarp NGX result code (0 = none)
+	uint32_t			latewarpPad;
 	char				message[512];        // the last status line, NUL-terminated (the helper's log has them all)
 
 	// ---- written by NVR
@@ -185,5 +197,5 @@ struct NvrDlssShared {
 #ifdef __cplusplus
 static_assert(sizeof(NvrDlssImageDesc) == 56, "NvrDlssImageDesc layout");
 static_assert(sizeof(NvrDlssFrame) == 208, "NvrDlssFrame layout");
-static_assert(sizeof(NvrDlssShared) == 4544, "NvrDlssShared layout (the same in the 32-bit and the 64-bit build)");
+static_assert(sizeof(NvrDlssShared) == 4728, "NvrDlssShared layout (the same in the 32-bit and the 64-bit build)");
 #endif

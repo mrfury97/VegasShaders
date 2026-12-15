@@ -39,6 +39,7 @@
 #include "RtCore.h"	// UNOFFICIAL 2026-10-28 (NVR DXVK) the ray tracing core
 #include "RtSunShadows.h"	// UNOFFICIAL 2026-10-28 RT sun shadows
 #include "Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction (RayReconstructionFrameBegin)
+#include "FrameWarp.h"	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (post-tonemap, pre-HUD)
 #include "EffectChain.h"	// UNOFFICIAL 2026-11-02 the post-process chain as step tables
 #include "ScopeOverlay.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] (its settings, read below)
 #include "ScopeCamera.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] the picture-in-picture scope (its settings; BeginExtraCamera below)
@@ -3352,15 +3353,20 @@ void ShaderManager::RenderEffects(IDirect3DSurface9* RenderTarget) {
 
 	static GpuTimer imageAdjustTimer("Image adjust + debug");
 	// UNOFFICIAL 2026-11-02 the chain itself: the step table in core/EffectChain.cpp (one place for the order). The context carries
-	// what the steps share (the locals that were here) and ends the frame chain when this returns.
-	ChainContext ctx;
-	ctx.Manager = this;
-	ctx.Device = TheRenderManager->device;
-	ctx.RenderTarget = RenderTarget;
-	ctx.SourceSurface = TheTextureManager->SourceSurface;
-	ctx.RenderedSurface = TheTextureManager->RenderedSurface;
-	ctx.imageAdjustTimer = &imageAdjustTimer;
-	EffectChain::Run(this, EffectChain::PostTonemap, ctx);
+	// what the steps share (the locals that were here) and ends the frame chain when this scope exits.
+	{
+		ChainContext ctx;
+		ctx.Manager = this;
+		ctx.Device = TheRenderManager->device;
+		ctx.RenderTarget = RenderTarget;
+		ctx.SourceSurface = TheTextureManager->SourceSurface;
+		ctx.RenderedSurface = TheTextureManager->RenderedSurface;
+		ctx.imageAdjustTimer = &imageAdjustTimer;
+		EffectChain::Run(this, EffectChain::PostTonemap, ctx);
+	}
+
+	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp: runs on the finished hudless RenderTarget right before FNV draws the HUD.
+	FrameWarp::Render(TheRenderManager->device, RenderTarget);
 
 	chainClock.LogTime("ShaderManager::RenderEffects");
 }

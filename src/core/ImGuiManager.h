@@ -8,6 +8,7 @@ public:
 	static void		NewFrame();			// input (polled: see CLAUDE.md, DXVK), the menu key, then ImGui's new frame
 	static void		Render();			// the menu while it is open, the main-menu hint and markers always; then to the screen
 	static void		Shutdown();			// the window hook removed and ImGui freed
+	static void		EnsureMouseHook();	// UNOFFICIAL 2026-12-16: install DirectInput8 mouse hook once (for FrameWarp before menu opens)
 
 	static bool		IsVisible();		// the menu is open
 	static void		SetVisible(bool visible);	// the flag alone (opening and closing properly is the menu key's job)
