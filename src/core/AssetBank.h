@@ -255,6 +255,54 @@ namespace AssetBank {
 		return outBudgetBytes > 0ull;
 	}
 
+	// Central VRAM Governor: single pressure classification shared by RmaosDraw, OuterRingLod, and TextureOffload.
+	enum class VramPressure : uint32_t {
+		Normal     = 0, // < 80% of OS budget
+		Elevated   = 1, // 80%..92% of OS budget: proactively evict stale unseen caches
+		Critical   = 2, // 92%..100% of OS budget: aggressive trim + cap streaming texture resolution
+		OverBudget = 3, // >= 100% of OS budget: Windows VRAM paging risk — pause non-essential allocs + aggressive trim
+	};
+
+	struct VramGovernorState {
+		uint64_t     budgetBytes     = 0;
+		uint64_t     usageBytes      = 0;
+		uint64_t     softTargetBytes = 0; // 85% of budgetBytes
+		double       usageFrac       = 0.0;
+		VramPressure pressure        = VramPressure::Normal;
+		bool         valid           = false;
+	};
+
+	inline const char* VramPressureName(VramPressure p) {
+		switch (p) {
+			case VramPressure::Normal:     return "normal";
+			case VramPressure::Elevated:   return "elevated";
+			case VramPressure::Critical:   return "critical";
+			case VramPressure::OverBudget: return "OVER_BUDGET";
+			default:                       return "normal";
+		}
+	}
+
+	inline VramGovernorState ClassifyVramPressure(uint64_t budgetBytes, uint64_t usageBytes) {
+		VramGovernorState st = {};
+		st.budgetBytes = budgetBytes;
+		st.usageBytes  = usageBytes;
+		if (budgetBytes == 0ull) return st;
+		st.valid           = true;
+		st.softTargetBytes = (budgetBytes * 85ull) / 100ull;
+		st.usageFrac       = (double)usageBytes / (double)budgetBytes;
+		if (st.usageFrac >= 1.00)      st.pressure = VramPressure::OverBudget;
+		else if (st.usageFrac >= 0.92) st.pressure = VramPressure::Critical;
+		else if (st.usageFrac >= 0.80) st.pressure = VramPressure::Elevated;
+		else                           st.pressure = VramPressure::Normal;
+		return st;
+	}
+
+	inline VramGovernorState GetVramGovernor() {
+		uint64_t b = 0ull, u = 0ull;
+		if (!GetVramBudget(b, u)) return {};
+		return ClassifyVramPressure(b, u);
+	}
+
 	inline void RegisterShutdownCallback(void (*fn)()) {
 		if (!fn) return;
 		if (std::find(detail::ShutdownCallbacks.begin(), detail::ShutdownCallbacks.end(), fn) == detail::ShutdownCallbacks.end())
@@ -398,8 +446,8 @@ namespace AssetBank {
 					CloseHandle(h);
 					if (SUCCEEDED(hr) && mem) {
 						detail::ImportedSlabs[(uint32_t)c.resourceId] = mem;
-						Logger::Log("UNOFFICIAL AssetBank: imported 64 MiB shared slab #%llu (memType=%u, totalSlabs=%u)",
-							(unsigned long long)c.resourceId, c.memoryTypeIndex, (unsigned)detail::ImportedSlabs.size());
+						Logger::Log("UNOFFICIAL AssetBank: imported %llu MiB shared slab #%llu (%s, totalSlabs=%u)",
+							(unsigned long long)(c.allocationSize >> 20), (unsigned long long)c.resourceId, c.detail, (unsigned)detail::ImportedSlabs.size());
 					} else {
 						Logger::Log("[WARNING] AssetBank: ImportSharedMemory slab #%llu failed (hr=0x%08lX)",
 							(unsigned long long)c.resourceId, hr);
@@ -414,8 +462,8 @@ namespace AssetBank {
 				if (sit != detail::ImportedSlabs.end()) {
 					if (sit->second) sit->second->Release();
 					detail::ImportedSlabs.erase(sit);
-					Logger::Log("UNOFFICIAL AssetBank: released empty 64 MiB shared slab #%llu (remainingSlabs=%u)",
-						(unsigned long long)c.resourceId, (unsigned)detail::ImportedSlabs.size());
+					Logger::Log("UNOFFICIAL AssetBank: released empty %llu MiB shared slab #%llu (%s, remainingSlabs=%u)",
+						(unsigned long long)(c.allocationSize ? (c.allocationSize >> 20) : 32ull), (unsigned long long)c.resourceId, c.detail, (unsigned)detail::ImportedSlabs.size());
 				}
 				continue;
 			}
@@ -931,17 +979,16 @@ namespace AssetBank {
 				detail::LastTelemetryLogMs = nowMs;
 			} else if (nowMs - detail::LastTelemetryLogMs >= 10000ull) {
 				detail::LastTelemetryLogMs = nowMs;
-				uint64_t gameBudget = 0ull, gameUsage = 0ull;
-				GetVramBudget(gameBudget, gameUsage);
+				const VramGovernorState gov = GetVramGovernor();
 				HelperTelemetry ht = {};
 				GetHelperTelemetry(ht);
 				const double mb = 1.0 / (1024.0 * 1024.0);
-				const double gamePct = gameBudget > 0ull ? (100.0 * (double)gameUsage / (double)gameBudget) : 0.0;
+				const double gamePct = gov.valid ? (100.0 * gov.usageFrac) : 0.0;
 				const double helpPct = ht.vramBudgetBytes > 0ull ? (100.0 * (double)ht.vramUsageBytes / (double)ht.vramBudgetBytes) : 0.0;
 				const double slackMB = ht.slabTotalBytes > ht.slabUsedBytes ? (double)(ht.slabTotalBytes - ht.slabUsedBytes) * mb : 0.0;
 				Logger::Log(
-					"UNOFFICIAL AssetBank VRAM [10s]: game=%.1f/%.1f MB (%.1f%%) | helper=%.1f/%.1f MB (%.1f%%) | slabs=%u (used=%.1f/%.1f MB, slack=%.1f MB) | dedicated=%u (%.1f MB)",
-					(double)gameUsage * mb, (double)gameBudget * mb, gamePct,
+					"UNOFFICIAL AssetBank VRAM [10s]: game=%.1f/%.1f MB (%.1f%% %s) | helper=%.1f/%.1f MB (%.1f%%) | slabs=%u (used=%.1f/%.1f MB, slack=%.1f MB) | dedicated=%u (%.1f MB)",
+					(double)gov.usageBytes * mb, (double)gov.budgetBytes * mb, gamePct, VramPressureName(gov.pressure),
 					(double)ht.vramUsageBytes * mb, (double)ht.vramBudgetBytes * mb, helpPct,
 					ht.slabCount, (double)ht.slabUsedBytes * mb, (double)ht.slabTotalBytes * mb, slackMB,
 					ht.dedicatedCount, (double)ht.dedicatedBytes * mb);

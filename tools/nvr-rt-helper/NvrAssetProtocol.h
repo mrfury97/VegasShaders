@@ -56,7 +56,17 @@ enum NvrAssetTexFlags : uint32_t {
 	NVR_ASSET_TEX_PREFER_LOOSE  = 1u << 2,
 	NVR_ASSET_TEX_HIGH_PRIORITY = 1u << 3,
 	NVR_ASSET_TEX_ALPHA_MIPS    = 1u << 4, // Rebuild mips 1..N alpha coverage in-place (cutoff u8 in req.extra & 0xFF)
+	NVR_ASSET_TEX_POOL_SHIFT    = 5u,
+	NVR_ASSET_TEX_POOL_MASK     = 0x3u << 5u, // Lifetime-segregated slab pool tag (bits 5..6)
+	NVR_ASSET_TEX_POOL_WORLD    = 0u << 5u,   // OuterRingLod / worldspace-scoped textures
+	NVR_ASSET_TEX_POOL_RMAOS    = 1u << 5u,   // PBR _rmaos / _coat sidecar textures
+	NVR_ASSET_TEX_POOL_OFFLOAD  = 2u << 5u,   // TextureOffload streaming high-res textures
+	NVR_ASSET_TEX_POOL_MIPTAIL  = 3u << 5u,   // Persistent low-mip tail textures (Tier 3)
 };
+
+static inline uint32_t NvrAssetTexPool(uint32_t flags) {
+	return (flags & NVR_ASSET_TEX_POOL_MASK) >> NVR_ASSET_TEX_POOL_SHIFT;
+}
 
 struct NvrAssetRequest {
 	uint64_t reqId;

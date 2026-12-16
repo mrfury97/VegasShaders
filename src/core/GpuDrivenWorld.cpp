@@ -1103,9 +1103,10 @@ namespace {
 		return evicted;
 	}
 
-	void ResetPools() {
-		Logger::Log("UNOFFICIAL GpuDrivenWorld: ResetPools (verts=%u/%u idx=%u/%u tex=%u meshes=%u tufts=%u)",
-			sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices, sTextureSlots, (unsigned)sMeshCache.size(), sGrassTuftCursor);
+	void ResetPools(bool clearAlphaMips = false) {
+		Logger::Log("UNOFFICIAL GpuDrivenWorld: ResetPools (verts=%u/%u idx=%u/%u tex=%u meshes=%u tufts=%u alphaMips=%u%s)",
+			sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices, sTextureSlots, (unsigned)sMeshCache.size(), sGrassTuftCursor,
+			(unsigned)sAlphaMipByKey.size(), clearAlphaMips ? " [clearing]" : "");
 		sMeshCache.clear();
 		sPendingPayload = {};
 		sFrameShadowSkinCache.Clear();
@@ -1136,6 +1137,17 @@ namespace {
 		InitMatDefault(sOuterMatDescs, sOuterMatMap);
 		sOuterMatDirty = true;
 		if (sBindless) sBindless->ResetTextures();
+		if (clearAlphaMips && !sAlphaMipByKey.empty()) {
+			for (auto& kv : sAlphaMipByKey) {
+				if (kv.second.tex) {
+					kv.second.tex->Release();
+					kv.second.tex = nullptr;
+				}
+			}
+			sAlphaMipByKey.clear();
+			sAlphaMipFastCache.clear();
+			sAlphaMipRebuiltCount = 0u;
+		}
 		const bool isInteriorNow = (Player && Player->parentCell)
 			? Player->parentCell->IsInterior()
 			: (TheShaderManager && !TheShaderManager->GameState.isExterior);
@@ -3547,7 +3559,7 @@ namespace {
 				(cell->worldSpace != sLastWorldSpace || cell->IsInterior() != sLastInterior);
 			if (wsChanged || sTextureSlots > 6000u) {
 				if (wsChanged) OuterRingLod::OnWorldSpaceChanging(cell->worldSpace);
-				ResetPools();
+				ResetPools(wsChanged);
 			} else if (sGrassTuftCursor > (kMaxGrassTufts * 80u) / 100u) {
 				ResetGrassTuftPool();
 			}

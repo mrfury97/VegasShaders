@@ -205,6 +205,8 @@ namespace {
 		bool				hasRt = false;
 		bool				hasBda = false;
 		bool				hasMemoryBudget = false;
+		bool				hasMemoryPriority = false;
+		bool				hasPageableMemory = false;
 		float				anisotropy = 1.0f;		// samplerAnisotropy: the device's max, 1 = off	// how the game's GPU was found: "adapter LUID" / "device UUID" / "first RT GPU (probe)"
 		PFN_vkImportSemaphoreWin32HandleKHR			importSemaphoreWin32Handle = nullptr;
 		PFN_vkCreateAccelerationStructureKHR		createAs = nullptr;
@@ -359,7 +361,22 @@ namespace {
 			sync2Ext = HasExtension(exts, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
 		}
 
-		VkPhysicalDeviceVulkan12Features supported12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, (requireRt && ommExt) ? &ommSupported : nullptr };
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+		VkPhysicalDeviceMemoryPriorityFeaturesEXT memPrioSupported = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT };
+#endif
+#ifdef VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME
+		VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageableSupported = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT };
+#endif
+		void* supportedChain = (requireRt && ommExt) ? (void*)&ommSupported : nullptr;
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+		memPrioSupported.pNext = supportedChain;
+		supportedChain = &memPrioSupported;
+#endif
+#ifdef VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME
+		pageableSupported.pNext = supportedChain;
+		supportedChain = &pageableSupported;
+#endif
+		VkPhysicalDeviceVulkan12Features supported12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, supportedChain };
 		VkPhysicalDeviceFeatures2 supported = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supported12 };
 		vkGetPhysicalDeviceFeatures2(vk.physical, &supported);
 		vk.hasRt = requireRt;
@@ -434,6 +451,42 @@ namespace {
 				enabled.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 				vk.hasMemoryBudget = true;
 			}
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+			if (HasExtension(exts, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME) && memPrioSupported.memoryPriority == VK_TRUE) {
+				enabled.push_back(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
+				vk.hasMemoryPriority = true;
+			}
+#endif
+#ifdef VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME
+			if (vk.hasMemoryPriority &&
+				HasExtension(exts, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME) &&
+				pageableSupported.pageableDeviceLocalMemory == VK_TRUE) {
+				enabled.push_back(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
+				vk.hasPageableMemory = true;
+			}
+#endif
+		}
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+		VkPhysicalDeviceMemoryPriorityFeaturesEXT memPrioEnable = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT };
+		memPrioEnable.memoryPriority = VK_TRUE;
+		if (vk.hasMemoryPriority) {
+			memPrioEnable.pNext = features12.pNext;
+			features12.pNext = &memPrioEnable;
+		}
+#endif
+#ifdef VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME
+		VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageableEnable = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT };
+		pageableEnable.pageableDeviceLocalMemory = VK_TRUE;
+		if (vk.hasPageableMemory) {
+			pageableEnable.pNext = features12.pNext;
+			features12.pNext = &pageableEnable;
+		}
+#endif
+		if (vk.hasMemoryBudget || vk.hasMemoryPriority || vk.hasPageableMemory) {
+			Log("VRAM extensions: budget=%s priority=%s pageable=%s",
+				vk.hasMemoryBudget ? "yes" : "no",
+				vk.hasMemoryPriority ? "yes" : "no",
+				vk.hasPageableMemory ? "yes" : "no");
 		}
 		VkDeviceCreateInfo deviceInfo = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features };
 		deviceInfo.queueCreateInfoCount = 1;

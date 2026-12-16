@@ -16,6 +16,7 @@
 #include "../src/core/AlphaCoverageMips.h"
 #include "../src/core/FrameWarpMath.h"
 #include "../tools/nvr-dlss-helper/NvrDlssProtocol.h"
+#include "../tools/nvr-rt-helper/NvrAssetProtocol.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1406,6 +1407,77 @@ static void TestFrameWarpMathAndProtocol() {
 	std::printf("PASS: TestFrameWarpMathAndProtocol\n");
 }
 
+static void TestVramGovernorAndSlabPools() {
+	// 1. NvrAssetProtocol pool tag bits do not collide with existing flags & POD sizes remain ABI-stable
+	static_assert(sizeof(NvrAssetRequest) == 312u, "NvrAssetRequest ABI size");
+	static_assert(sizeof(NvrAssetCompletion) == 176u, "NvrAssetCompletion ABI size");
+	const uint32_t baseFlags = NVR_ASSET_TEX_SRGB | NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE |
+		NVR_ASSET_TEX_HIGH_PRIORITY | NVR_ASSET_TEX_ALPHA_MIPS;
+	static_assert(((NVR_ASSET_TEX_SRGB | NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE |
+		NVR_ASSET_TEX_HIGH_PRIORITY | NVR_ASSET_TEX_ALPHA_MIPS) & NVR_ASSET_TEX_POOL_MASK) == 0u,
+		"Pool tag mask collides with existing tex flags");
+	CHECK(NvrAssetTexPool(baseFlags | NVR_ASSET_TEX_POOL_WORLD)   == 0u, "WORLD pool tag mismatch");
+	CHECK(NvrAssetTexPool(baseFlags | NVR_ASSET_TEX_POOL_RMAOS)   == 1u, "RMAOS pool tag mismatch");
+	CHECK(NvrAssetTexPool(baseFlags | NVR_ASSET_TEX_POOL_OFFLOAD) == 2u, "OFFLOAD pool tag mismatch");
+	CHECK(NvrAssetTexPool(baseFlags | NVR_ASSET_TEX_POOL_MIPTAIL) == 3u, "MIPTAIL pool tag mismatch");
+
+	// 2. VramGovernor pressure tier thresholds (mirrors AssetBank::ClassifyVramPressure)
+	auto classify = [](uint64_t budget, uint64_t usage) -> uint32_t {
+		if (budget == 0ull) return 0u;
+		const double f = (double)usage / (double)budget;
+		if (f >= 1.00) return 3u;
+		if (f >= 0.92) return 2u;
+		if (f >= 0.80) return 1u;
+		return 0u;
+	};
+	const uint64_t B = 10000ull << 20;
+	CHECK(classify(0ull, 5000ull << 20) == 0u, "Zero budget must stay Normal");
+	CHECK(classify(B, (B * 79ull) / 100ull) == 0u, "79 pct must be Normal");
+	CHECK(classify(B, (B * 80ull) / 100ull) == 1u, "80 pct must be Elevated");
+	CHECK(classify(B, (B * 92ull) / 100ull) == 2u, "92 pct must be Critical");
+	CHECK(classify(B, (B * 100ull) / 100ull) == 3u, "100 pct must be OverBudget");
+	CHECK(classify(12390ull << 20, 14710ull << 20) == 3u, "14710/12390 MB must be OverBudget");
+
+	// 3. Lifetime-segregated 32 MiB slab simulation: interleaved World + Rmaos allocations never pin World slabs after worldspace exit
+	struct SimSlab { uint32_t poolTag; uint32_t liveAllocs; uint64_t usedBytes; };
+	constexpr uint64_t kSlabBytes = 32ull << 20;
+	std::vector<SimSlab> slabs;
+	auto simAlloc = [&](uint32_t poolTag, uint64_t sz) -> size_t {
+		for (size_t i = 0; i < slabs.size(); ++i) {
+			if (slabs[i].poolTag == poolTag && slabs[i].usedBytes + sz <= kSlabBytes) {
+				slabs[i].usedBytes += sz;
+				slabs[i].liveAllocs++;
+				return i;
+			}
+		}
+		slabs.push_back({ poolTag, 1u, sz });
+		return slabs.size() - 1u;
+	};
+	std::vector<std::pair<size_t, uint64_t>> worldAllocs, rmaosAllocs;
+	for (int i = 0; i < 60; ++i) {
+		worldAllocs.push_back({ simAlloc(0u, 5ull << 20), 5ull << 20 });
+		if (i % 5 == 0) rmaosAllocs.push_back({ simAlloc(1u, 5ull << 20), 5ull << 20 });
+	}
+	// Simulate leaving MetroTaiga: free all World allocs while Rmaos stays resident
+	for (const auto& a : worldAllocs) {
+		slabs[a.first].liveAllocs--;
+		slabs[a.first].usedBytes -= a.second;
+	}
+	uint32_t worldEmptySlabs = 0u, worldPinnedSlabs = 0u, rmaosLiveSlabs = 0u;
+	for (const auto& s : slabs) {
+		if (s.poolTag == 0u) {
+			if (s.liveAllocs == 0u) worldEmptySlabs++;
+			else worldPinnedSlabs++;
+		} else if (s.poolTag == 1u && s.liveAllocs > 0u) {
+			rmaosLiveSlabs++;
+		}
+	}
+	CHECK(worldPinnedSlabs == 0u && worldEmptySlabs >= 8u, "World slabs must completely empty without Rmaos pinning (empty=%u pinned=%u)", worldEmptySlabs, worldPinnedSlabs);
+	CHECK(rmaosLiveSlabs >= 2u, "Rmaos slabs must remain segregated (rmaosLive=%u)", rmaosLiveSlabs);
+
+	std::printf("PASS: TestVramGovernorAndSlabPools\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -1426,6 +1498,7 @@ int main() {
 	TestAlphaCoverageMips();
 	TestGrassShaderInvarianceAndParity();
 	TestFrameWarpMathAndProtocol();
+	TestVramGovernorAndSlabPools();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

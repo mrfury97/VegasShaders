@@ -462,15 +462,13 @@ namespace detail {
 			return;
 		}
 
-		uint64_t vramBudget = 0ull, vramUsage = 0ull;
-		double vramFrac = 0.0;
-		if (AssetBank::GetVramBudget(vramBudget, vramUsage) && vramBudget > 0ull)
-			vramFrac = (double)vramUsage / (double)vramBudget;
-		if (vramFrac >= 1.00) {
+		const AssetBank::VramGovernorState gov = AssetBank::GetVramGovernor();
+		if (gov.valid && gov.pressure >= AssetBank::VramPressure::OverBudget) {
 			if (!detail::LoggedBudgetCap) {
 				detail::LoggedBudgetCap = true;
-				Logger::Log("UNOFFICIAL TextureOffload: VRAM usage %.1f%% >= 100%% (%.0f/%.0f MB) - pausing new offloads",
-					vramFrac * 100.0, (double)vramUsage / (1024.0 * 1024.0), (double)vramBudget / (1024.0 * 1024.0));
+				Logger::Log("UNOFFICIAL TextureOffload: VRAM governor %s (%.1f%%: %.0f/%.0f MB) - pausing new offloads",
+					AssetBank::VramPressureName(gov.pressure), gov.usageFrac * 100.0,
+					(double)gov.usageBytes / (1024.0 * 1024.0), (double)gov.budgetBytes / (1024.0 * 1024.0));
 			}
 			return;
 		}
@@ -481,7 +479,8 @@ namespace detail {
 		const uint64_t liveBytes = detail::LiveOffloadedBytes.load(std::memory_order_relaxed);
 		const uint32_t liveCount = detail::LiveOffloadedCount.load(std::memory_order_relaxed)
 			+ (uint32_t)detail::ReadyByPath.size() + (uint32_t)detail::InFlight.size();
-		if (liveBytes < (maxBytes * 85ull) / 100ull && liveCount < (maxLiveCount * 85u) / 100u && vramFrac < 0.94)
+		if (liveBytes < (maxBytes * 85ull) / 100ull && liveCount < (maxLiveCount * 85u) / 100u &&
+			(!gov.valid || gov.pressure <= AssetBank::VramPressure::Elevated))
 			detail::LoggedBudgetCap = false;
 		if (liveBytes >= maxBytes || liveCount >= maxLiveCount) {
 			if (!detail::LoggedBudgetCap) {
@@ -501,7 +500,7 @@ namespace detail {
 
 		NvrAssetRequest req = {};
 		req.op     = NVR_ASSET_OP_LOAD_TEXTURE;
-		req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE;
+		req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_POOL_OFFLOAD;
 		req.maxDim = 0u; // full resolution (e.g. 2K/4K modded texture)
 		strncpy_s(req.relPath, sizeof(req.relPath), normPath.c_str(), _TRUNCATE);
 		const uint64_t reqId = AssetBank::SubmitRequest(req);

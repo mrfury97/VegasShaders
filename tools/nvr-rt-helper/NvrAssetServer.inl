@@ -33,12 +33,33 @@ struct UploadSlot {
 struct TextureSlab {
 	uint32_t       slabId = 0;
 	uint32_t       memTypeIndex = 0;
+	uint32_t       poolTag = 0; // NvrAssetTexPool(flags): 0=World, 1=Rmaos, 2=Offload, 3=MipTail
 	VkDeviceMemory memory = VK_NULL_HANDLE;
 	VkDeviceSize   size = 0;
 	std::vector<std::pair<uint64_t, uint64_t>> freeSpans;
 	uint32_t       liveAllocs = 0;
 	uint64_t       emptySinceMs = 0;
 };
+
+static inline const char* PoolTagName(uint32_t poolTag) {
+	switch (poolTag & 3u) {
+		case 0u: return "world";
+		case 1u: return "rmaos";
+		case 2u: return "offload";
+		case 3u: return "miptail";
+		default: return "world";
+	}
+}
+
+static inline float PoolTagPriority(uint32_t poolTag) {
+	switch (poolTag & 3u) {
+		case 0u: return 0.35f; // OuterRingLod world textures
+		case 1u: return 0.25f; // PBR _rmaos / _coat sidecars (evictable under OS paging)
+		case 2u: return 0.40f; // TextureOffload streaming textures
+		case 3u: return 0.75f; // Mip-tails (always resident fallback)
+		default: return 0.35f;
+	}
+}
 
 struct SpanAllocator {
 	struct Span { uint32_t off; uint32_t cnt; };
@@ -524,17 +545,19 @@ inline void PushCompletion(AssetServerCtx& ctx, const NvrAssetCompletion& c);
 inline bool DuplicateExportedMemoryHandle(AssetServerCtx& ctx, VkDeviceMemory mem, HANDLE& outParentHandle, char* errBuf, size_t errCap);
 
 inline bool AllocFromTextureSlabs(
-	AssetServerCtx& ctx, uint64_t size, uint64_t align, uint32_t memType,
+	AssetServerCtx& ctx, uint64_t size, uint64_t align, uint32_t memType, uint32_t poolTag,
 	uint32_t& outSlabId, uint64_t& outOff, VkDeviceMemory& outMem)
 {
-	constexpr uint64_t kSlabBytes = 64ull << 20;
+	// 32 MiB lifetime-segregated slabs halve worst-case straggler slack vs 64 MiB while staying well below driver alloc limits.
+	constexpr uint64_t kSlabBytes = 32ull << 20;
 	const size_t maxSlabs = (ctx.shared && ctx.shared->deviceLocalVramMB > 0u)
-		? std::clamp<size_t>((size_t)(ctx.shared->deviceLocalVramMB / 64u) / 3u, 16u, 48u)
-		: 32u;
+		? std::clamp<size_t>((size_t)(ctx.shared->deviceLocalVramMB / 32u) / 3u, 32u, 96u)
+		: 64u;
 	if (!ctx.useTextureSlabs || !size || size > (16ull << 20)) return false;
 
+	poolTag &= 3u;
 	for (TextureSlab& slab : ctx.slabs) {
-		if (slab.memTypeIndex != memType) continue;
+		if (slab.memTypeIndex != memType || slab.poolTag != poolTag) continue;
 		if (AllocFromSlab(slab, size, align, outOff)) {
 			outSlabId = slab.slabId;
 			outMem    = slab.memory;
@@ -545,6 +568,11 @@ inline bool AllocFromTextureSlabs(
 
 	VkExportMemoryAllocateInfo exportInfo = { VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO };
 	exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+	VkMemoryPriorityAllocateInfoEXT prioInfo = { VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT };
+	prioInfo.priority = PoolTagPriority(poolTag);
+	if (ctx.vk.hasMemoryPriority) exportInfo.pNext = &prioInfo;
+#endif
 	VkMemoryAllocateInfo allocInfo = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &exportInfo };
 	allocInfo.allocationSize  = kSlabBytes;
 	allocInfo.memoryTypeIndex = memType;
@@ -563,6 +591,7 @@ inline bool AllocFromTextureSlabs(
 	TextureSlab slab = {};
 	slab.slabId       = ctx.nextSlabId++;
 	slab.memTypeIndex = memType;
+	slab.poolTag      = poolTag;
 	slab.memory       = slabMem;
 	slab.size         = kSlabBytes;
 	slab.freeSpans.push_back({ 0ull, kSlabBytes });
@@ -581,10 +610,10 @@ inline bool AllocFromTextureSlabs(
 	sc.handleToParent  = (uint64_t)(uintptr_t)parentHandle;
 	sc.allocationSize  = kSlabBytes;
 	sc.memoryTypeIndex = memType;
-	snprintf(sc.detail, sizeof(sc.detail), "slab=%u size=64MB memType=%u", outSlabId, memType);
+	snprintf(sc.detail, sizeof(sc.detail), "slab=%u size=32MB pool=%s memType=%u", outSlabId, PoolTagName(poolTag), memType);
 	PushCompletion(ctx, sc);
-	Log("AssetServer: created 64 MiB shared slab #%u (memType=%u, totalSlabs=%u)",
-		outSlabId, memType, (unsigned)ctx.slabs.size());
+	Log("AssetServer: created 32 MiB shared slab #%u (pool=%s, memType=%u, totalSlabs=%u)",
+		outSlabId, PoolTagName(poolTag), memType, (unsigned)ctx.slabs.size());
 	return true;
 }
 
@@ -709,9 +738,9 @@ inline void DrainReleases(AssetServerCtx& ctx, bool forceWait) {
 		}
 	}
 
-	// Reclaim empty 64 MiB slabs beyond 2 warm slabs per memory type (after 5s grace period)
+	// Reclaim empty 32 MiB slabs beyond 1 warm slab per (memoryType, poolTag) after 5s grace period
 	if (!ctx.slabs.empty()) {
-		std::unordered_map<uint32_t, uint32_t> emptyCountByType;
+		std::unordered_map<uint64_t, uint32_t> emptyCountByKey;
 		for (size_t i = 0; i < ctx.slabs.size(); ) {
 			TextureSlab& slab = ctx.slabs[i];
 			if (slab.liveAllocs == 0u) {
@@ -720,22 +749,26 @@ inline void DrainReleases(AssetServerCtx& ctx, bool forceWait) {
 					if (dr.slabId == slab.slabId) { hasPendingRel = true; break; }
 				}
 				if (hasPendingRel) { i++; continue; }
-				uint32_t& cnt = emptyCountByType[slab.memTypeIndex];
+				const uint64_t key = ((uint64_t)slab.memTypeIndex << 4) | (uint64_t)(slab.poolTag & 3u);
+				uint32_t& cnt = emptyCountByKey[key];
 				cnt++;
-				if (forceWait || (cnt > 2u && slab.emptySinceMs != 0ull && nowMs >= slab.emptySinceMs + 5000ull)) {
+				if (forceWait || (cnt > 1u && slab.emptySinceMs != 0ull && nowMs >= slab.emptySinceMs + 5000ull)) {
 					const uint32_t freedId = slab.slabId;
+					const uint32_t freedPool = slab.poolTag;
+					const uint64_t freedSize = slab.size;
 					if (slab.memory) vkFreeMemory(ctx.vk.device, slab.memory, nullptr);
 					if (!forceWait) {
 						NvrAssetCompletion sc = {};
-						sc.op         = NVR_ASSET_OP_SLAB_FREED;
-						sc.status     = 0;
-						sc.resourceId = freedId;
-						snprintf(sc.detail, sizeof(sc.detail), "slab=%u freed", freedId);
+						sc.op             = NVR_ASSET_OP_SLAB_FREED;
+						sc.status         = 0;
+						sc.resourceId     = freedId;
+						sc.allocationSize = freedSize;
+						snprintf(sc.detail, sizeof(sc.detail), "slab=%u pool=%s freed", freedId, PoolTagName(freedPool));
 						PushCompletion(ctx, sc);
 					}
 					ctx.slabs.erase(ctx.slabs.begin() + i);
-					Log("AssetServer: freed empty 64 MiB shared slab #%u (remainingSlabs=%u)",
-						freedId, (unsigned)ctx.slabs.size());
+					Log("AssetServer: freed empty %llu MiB shared slab #%u (pool=%s, remainingSlabs=%u)",
+						(unsigned long long)(freedSize >> 20), freedId, PoolTagName(freedPool), (unsigned)ctx.slabs.size());
 					continue;
 				}
 			}
@@ -972,8 +1005,9 @@ inline void HandleLoadTextureBatch(AssetServerCtx& ctx, std::deque<NvrAssetReque
 		bi.memType   = (uint32_t)memType;
 		bi.allocSize = memReq.size;
 
+		const uint32_t poolTag = NvrAssetTexPool(bi.req.flags);
 		VkDeviceMemory slabMem = VK_NULL_HANDLE;
-		if (AllocFromTextureSlabs(ctx, memReq.size, memReq.alignment, bi.memType, bi.slabId, bi.slabOffset, slabMem)) {
+		if (AllocFromTextureSlabs(ctx, memReq.size, memReq.alignment, bi.memType, poolTag, bi.slabId, bi.slabOffset, slabMem)) {
 			vr = vkBindImageMemory(ctx.vk.device, bi.image, slabMem, bi.slabOffset);
 			if (vr != VK_SUCCESS) {
 				FreeToTextureSlab(ctx, bi.slabId, bi.slabOffset, bi.allocSize);
@@ -985,6 +1019,11 @@ inline void HandleLoadTextureBatch(AssetServerCtx& ctx, std::deque<NvrAssetReque
 		} else {
 			VkExportMemoryAllocateInfo exportInfo = { VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO };
 			exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+			VkMemoryPriorityAllocateInfoEXT prioInfo = { VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT };
+			prioInfo.priority = PoolTagPriority(poolTag);
+			if (ctx.vk.hasMemoryPriority) exportInfo.pNext = &prioInfo;
+#endif
 			VkMemoryDedicatedAllocateInfo dedicatedInfo = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, &exportInfo };
 			dedicatedInfo.image = bi.image;
 			VkMemoryAllocateInfo allocInfo = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &dedicatedInfo };
@@ -1160,6 +1199,11 @@ inline bool CreateExportableBuffer(
 
 	VkExportMemoryAllocateInfo exportInfo = { VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO };
 	exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#ifdef VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME
+	VkMemoryPriorityAllocateInfoEXT prioInfo = { VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT };
+	prioInfo.priority = 0.60f; // Persistent geometry mega-buffers
+	if (ctx.vk.hasMemoryPriority) exportInfo.pNext = &prioInfo;
+#endif
 
 	VkMemoryDedicatedAllocateInfo dedicatedInfo = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, &exportInfo };
 	dedicatedInfo.buffer = outBuf;

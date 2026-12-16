@@ -264,11 +264,12 @@ namespace detail {
 			}
 			maxDim = 512u;
 		}
-		uint64_t vramBudget = 0ull, vramUsage = 0ull;
-		if (AssetBank::GetVramBudget(vramBudget, vramUsage) && vramBudget > 0ull) {
-			const double vramFrac = (double)vramUsage / (double)vramBudget;
-			if (vramFrac >= 1.00 && maxDim > 256u)
+		const AssetBank::VramGovernorState gov = AssetBank::GetVramGovernor();
+		if (gov.valid) {
+			if (gov.pressure >= AssetBank::VramPressure::OverBudget && maxDim > 256u)
 				maxDim = 256u;
+			else if (gov.pressure >= AssetBank::VramPressure::Critical && maxDim > 512u)
+				maxDim = 512u;
 		}
 		return maxDim;
 	}
@@ -460,7 +461,7 @@ namespace detail {
 		// Request async via AssetBank with HIGH PRIORITY ahead of TextureOffload
 		NvrAssetRequest req = {};
 		req.op     = NVR_ASSET_OP_LOAD_TEXTURE;
-		req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY;
+		req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY | NVR_ASSET_TEX_POOL_WORLD;
 		if (alphaCutoffU8 > 0u) {
 			req.flags |= NVR_ASSET_TEX_ALPHA_MIPS;
 			req.extra  = (uint32_t)alphaCutoffU8;
@@ -487,7 +488,7 @@ namespace detail {
 				TexEntry& te = Textures[id];
 				NvrAssetRequest req = {};
 				req.op     = NVR_ASSET_OP_LOAD_TEXTURE;
-				req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY;
+				req.flags  = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY | NVR_ASSET_TEX_POOL_WORLD;
 				if (te.alphaCutoffU8 > 0u) {
 					req.flags |= NVR_ASSET_TEX_ALPHA_MIPS;
 					req.extra  = (uint32_t)te.alphaCutoffU8;

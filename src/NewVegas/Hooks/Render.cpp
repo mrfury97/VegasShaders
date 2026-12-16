@@ -2169,6 +2169,15 @@ namespace RmaosDraw {
 	static int EffectiveBudgetMB = 512;			// UNOFFICIAL 2026-11-23: tightened dynamically when 32-bit VA is tight
 	static float EffectiveKeepSeconds = 30.0f;
 	static int VaPressureTier = 0;
+	static int VramPressureTier = 0;
+	static void* LastWorldSpace = nullptr;
+	static bool LastCellInit = false;
+	static bool LastIsInterior = false;
+	static bool WsPurgePending = false;
+	static double WsPurgeCutoffMs = 0.0;
+	static double WsPurgeReadyAtMs = 0.0;
+	static unsigned long long WsPurgeDropped = 0;
+	static unsigned long long WsPurgeDroppedBytes = 0;
 	static bool Trimming = false, ToldBudget = false, ToldAllInUse = false;
 	static int Converted = 0;	// UNOFFICIAL 2026-11-18 DdsTranscode: maps converted so far (a line each for the first 40)
 	static double SettingsAtMs = -1.0e30, ScanAtMs = 0.0, CountAtMs = 0.0;
@@ -2512,7 +2521,7 @@ namespace RmaosDraw {
 			std::string relPath = (file.size() > 5 && _strnicmp(file.c_str(), "Data\\", 5) == 0) ? file.substr(5) : file;
 			NvrAssetRequest req = {};
 			req.op    = NVR_ASSET_OP_LOAD_TEXTURE;
-			req.flags = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY;
+			req.flags = NVR_ASSET_TEX_ALLOW_BSA | NVR_ASSET_TEX_PREFER_LOOSE | NVR_ASSET_TEX_HIGH_PRIORITY | NVR_ASSET_TEX_POOL_RMAOS;
 			strncpy_s(req.relPath, sizeof(req.relPath), relPath.c_str(), _TRUNCATE);
 			const uint64_t reqId = AssetBank::SubmitRequest(req);
 			if (reqId) {
@@ -2552,9 +2561,29 @@ namespace RmaosDraw {
 			if (BudgetMB > 0) {
 				if (AssetBank::IsReady()) {
 					VaPressureTier = 0;
-					EffectiveBudgetMB = BudgetMB;
-					EffectiveKeepSeconds = KeepSeconds;
+					const AssetBank::VramGovernorState gov = AssetBank::GetVramGovernor();
+					const int nextVramTier = gov.valid ? (int)gov.pressure : 0;
+					int effBudget = BudgetMB;
+					float effKeep = KeepSeconds;
+					if (nextVramTier >= (int)AssetBank::VramPressure::Critical) {
+						effBudget = (std::max)(64, (std::min)(BudgetMB, BudgetMB / 4));
+						effKeep   = (std::min)(KeepSeconds, 8.0f);
+					} else if (nextVramTier >= (int)AssetBank::VramPressure::Elevated) {
+						effBudget = (std::max)(128, (std::min)(BudgetMB, BudgetMB / 2));
+						effKeep   = (std::min)(KeepSeconds, 20.0f);
+					}
+					if (nextVramTier != VramPressureTier) {
+						Logger::Log("UNOFFICIAL Rmaos VRAM governor: pressure %s (%.1f%% of %.0f MB) -> working set %d MB / %.0f s",
+							AssetBank::VramPressureName((AssetBank::VramPressure)nextVramTier),
+							gov.usageFrac * 100.0, (double)gov.budgetBytes / 1048576.0, effBudget, effKeep);
+						ToldAllInUse = false;
+						if (effBudget < EffectiveBudgetMB) { Trimming = false; ScanAtMs = 0.0; }
+						VramPressureTier = nextVramTier;
+					}
+					EffectiveBudgetMB = effBudget;
+					EffectiveKeepSeconds = effKeep;
 				} else {
+					VramPressureTier = 0;
 					MEMORYSTATUSEX ms = { sizeof(ms) };
 					const double usedMB = GlobalMemoryStatusEx(&ms) ? (ms.ullTotalVirtual - ms.ullAvailVirtual) / 1048576.0 : 0.0;
 					int nextTier = VaPressureTier;
@@ -2588,6 +2617,48 @@ namespace RmaosDraw {
 			}
 		}
 		const double mb = 1.0 / (1024.0 * 1024.0);
+		// Worldspace / interior-exterior transition flush: wait 2.5s so active player/1P/companion maps refresh LastDrawMs,
+		// then evict all maps not drawn since the transition so dead worldspace _rmaos.dds cannot pin shared slabs.
+		if (TESObjectCELL* cell = Player ? Player->parentCell : nullptr) {
+			void* curWs = (void*)cell->worldSpace;
+			const bool curInt = cell->IsInterior();
+			if (LastCellInit && (curWs != LastWorldSpace || curInt != LastIsInterior)) {
+				if (!Held.empty()) {
+					WsPurgePending = true;
+					WsPurgeCutoffMs = BudgetClockMs;
+					WsPurgeReadyAtMs = FrameNowMs + 2500.0;
+					WsPurgeDropped = 0;
+					WsPurgeDroppedBytes = 0;
+				}
+			}
+			LastWorldSpace = curWs;
+			LastIsInterior = curInt;
+			LastCellInit = true;
+		}
+		if (WsPurgePending && FrameNowMs >= WsPurgeReadyAtMs) {
+			static std::vector<Map*> wsStale;
+			wsStale.clear();
+			for (Map* map : Held) {
+				if (map && (map->Texture || map->CoatTexture) && map->LastDrawMs <= WsPurgeCutoffMs && !IsPreviewMap(map))
+					wsStale.push_back(map);
+			}
+			if (!wsStale.empty()) {
+				const size_t nDrop = (std::min)(wsStale.size(), (size_t)16);
+				const unsigned long long beforeBytes = HeldBytes;
+				Stages stages;
+				for (size_t i = 0; i < nDrop; i++) Drop(*wsStale[i], stages);
+				WsPurgeDropped += nDrop;
+				if (beforeBytes > HeldBytes) WsPurgeDroppedBytes += (beforeBytes - HeldBytes);
+				Held.erase(std::remove_if(Held.begin(), Held.end(), [](const Map* map) { return !map || (!map->Texture && !map->CoatTexture); }), Held.end());
+			}
+			if (wsStale.size() <= 16) {
+				WsPurgePending = false;
+				if (WsPurgeDropped > 0) {
+					Logger::Log("UNOFFICIAL Rmaos worldspace flush: released %llu stale maps (%.1f MB); now %u loaded, %.1f MB",
+						WsPurgeDropped, WsPurgeDroppedBytes * mb, (unsigned)Held.size(), HeldBytes * mb);
+				}
+			}
+		}
 		if (Released != ReleasedTold && FrameNowMs >= CountAtMs) {	// a count now and then, not a line per release
 			Logger::Log("UNOFFICIAL Rmaos budget: %llu maps released so far (%llu since the last line, %.0f MB in all); now %u loaded, %.0f of %d MB",
 				Released, Released - ReleasedTold, ReleasedBytes * mb, (unsigned)Held.size(), HeldBytes * mb, EffectiveBudgetMB);
@@ -2622,7 +2693,7 @@ namespace RmaosDraw {
 			}
 			return;
 		}
-		const size_t count = (std::min)(unseen.size(), VaPressureTier >= 2 ? (size_t)16 : kPerFrame);
+		const size_t count = (std::min)(unseen.size(), (VaPressureTier >= 2 || VramPressureTier >= (int)AssetBank::VramPressure::Critical) ? (size_t)16 : kPerFrame);
 		std::partial_sort(unseen.begin(), unseen.begin() + count, unseen.end(), [](const Map* a, const Map* b) { return a->LastDrawMs < b->LastDrawMs; });
 		Stages stages;
 		for (size_t i = 0; i < count && HeldBytes > target; i++) Drop(*unseen[i], stages);
