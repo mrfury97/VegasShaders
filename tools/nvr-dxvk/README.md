@@ -86,6 +86,11 @@ Only d3d9.dll is built and shipped; NVR's own DLL, menu, settings and presets st
                             in `DrawBindlessIndirectCount` post-barrier, advances bindless slot retirement `m_presentEpoch`
                             once per `Present` (>= 6 frames instead of per draw call), and tracks `m_csActiveSlots` once per
                             Vulkan command list (`DxvkContext::nvrCmdListSeq()`) + newly registered pending slots.
+                 0044       (2026-12-17, Tier 2 VRAM) "1.10-vram-trim": replaces permanent bindless `stableGpuAddress` pinning
+                            with ref-counted reversible `DxvkImage::incBindlessPin/decBindlessPin` + chunk `canMove` recomputation
+                            on unpin and free; adds `ID3D9NvrExtAsset3` (`GetDxvkMemoryStats`, `TrimMemory` with empty-chunk
+                            reclamation and multi-pass `DEVICE_LOCAL` defragmentation); adds empty-chunk flush retry on external
+                            memory import OOM.
                GetInfo reports 1.6. The "1.5-<feature>" parts are separate interfaces found with QueryInterface (or, for sm6,
                by MaxSlots), not by the minor version: NVR checks each one itself and keeps its D3D9 path without it.
 - `debug/`     dxvk.conf templates for debugging (`dxvk.conf.pipelinelog`: the 0017 measurement): `dxvk.conf.markers` (RenderDoc captures with NVR's named groups),

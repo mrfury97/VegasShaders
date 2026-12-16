@@ -21,6 +21,8 @@
 #include "Paths.h"
 #include "../../tools/nvr-rt-helper/NvrAssetProtocol.h"
 
+namespace GpuDrivenWorld { void ResetBindlessForTrim(); }
+
 namespace AssetBank {
 
 	struct CompletionItem {
@@ -51,6 +53,7 @@ namespace AssetBank {
 		inline ID3D9NvrExtShare*         Share = nullptr;
 		inline ID3D9NvrExtAsset*         Asset = nullptr;
 		inline ID3D9NvrExtAsset2*        Asset2 = nullptr;
+		inline ID3D9NvrExtAsset3*        Asset3 = nullptr;
 		inline ID3D9NvrExtSharedFence*   SemDone = nullptr;
 		inline uint64_t                  NextReqId = 1;
 		inline uint64_t                  LastWaitedTimeline = 0;
@@ -68,6 +71,8 @@ namespace AssetBank {
 		inline uint64_t                  CachedUsageBytes = 0ull;
 		inline uint64_t                  CachedBudgetMs = 0ull;
 		inline uint64_t                  LastTelemetryLogMs = 0ull;
+		inline uint64_t                  PendingWsTrimAtMs = 0ull;
+		inline uint64_t                  LastPressureTrimMs = 0ull;
 		inline uint32_t                  InitFailCount = 0u;
 		inline uint64_t                  NextInitRetryMs = 0ull;
 
@@ -210,6 +215,57 @@ namespace AssetBank {
 
 	inline ID3D9NvrExtAsset* GetExtAsset() { return detail::Asset; }
 	inline ID3D9NvrExtAsset2* GetExtAsset2() { return detail::Asset2; }
+	inline ID3D9NvrExtAsset3* GetExtAsset3() { return detail::Asset3; }
+
+	inline bool GetDxvkMemoryStats(NVR_EXT_VRAM_STATS& out) {
+		out = {};
+		if (!detail::Asset3) return false;
+		return SUCCEEDED(detail::Asset3->GetDxvkMemoryStats(&out));
+	}
+
+	inline void NotifyWorldSpaceChanged() {
+		// Schedule a Gamebryo unused-texture purge + DXVK chunk defrag/trim 2.0s after transition
+		// so new worldspace cells finish loading and old cell scenegraph refs have been dropped.
+		detail::PendingWsTrimAtMs = GetTickCount64() + 2000ull;
+	}
+
+	inline void PurgeGamebryoUnusedTextures() {
+		// BSTexturePalette::PurgeUnusedTextures (FalloutNV 1.4.0.525 @ 0x00A61CD0):
+		// Acquires internal spinlock and releases only NiTexture entries with m_uiRefCount == 2 (unreferenced).
+		// 0x011F4468 = texture entry map pointer; 0x011A95FC = max textures to purge per call.
+		if (!*(void* const*)0x011F4468) return;
+		volatile int* maxPurge = (volatile int*)0x011A95FC;
+		const int prevMax = *maxPurge;
+		*maxPurge = 0x7FFFFFFF;
+		using PurgeFn = void(__cdecl*)();
+		((PurgeFn)0x00A61CD0)();
+		*maxPurge = prevMax;
+	}
+
+	inline bool TrimDxvkMemory(UINT flags, const char* reason, bool purgeGamebryo) {
+		if (purgeGamebryo) {
+			PurgeGamebryoUnusedTextures();
+			// Temporarily clear bindless texture slots so shared textures surviving the transition
+			// are unpinned and DXVK defragmentation can collapse all fragmented DEVICE_LOCAL chunks.
+			GpuDrivenWorld::ResetBindlessForTrim();
+		}
+		if (!detail::Asset3) return false;
+		NVR_EXT_VRAM_STATS before = {}, after = {};
+		const HRESULT hr = detail::Asset3->TrimMemory(flags, &before, &after);
+		if (FAILED(hr)) return false;
+		// Refresh cached OS VRAM budget immediately after trim
+		detail::CachedBudgetMs = 0ull;
+		const double mb = 1.0 / (1024.0 * 1024.0);
+		Logger::Log(
+			"UNOFFICIAL AssetBank VRAM trim (%s): dxvkAlloc %.1f->%.1f MB (used %.1f->%.1f MB), chunks %u->%u (mov=%u emp=%u), osUsage %.1f->%.1f MB",
+			reason ? reason : "manual",
+			(double)before.DeviceLocalAllocatedBytes * mb, (double)after.DeviceLocalAllocatedBytes * mb,
+			(double)before.DeviceLocalUsedBytes * mb, (double)after.DeviceLocalUsedBytes * mb,
+			before.DeviceLocalChunkCount, after.DeviceLocalChunkCount,
+			after.DeviceLocalMovableChunks, after.DeviceLocalEmptyChunks,
+			(double)before.OsUsageBytes * mb, (double)after.OsUsageBytes * mb);
+		return true;
+	}
 	inline bool SupportsSlabs() {
 		return detail::Asset2 != nullptr && detail::Shared != nullptr && (detail::Shared->serverFlags & NVR_ASSET_SERVER_SLABS) != 0u;
 	}
@@ -705,8 +761,13 @@ namespace AssetBank {
 			return;
 		}
 
-		Logger::Log("UNOFFICIAL AssetBank: self-test PASS (ping=%.2f ms, image=%ux%u mips=%u slot=%u src=%s, override=OK, buffer=%uB)",
-			pingMs, imgCmp.comp.width, imgCmp.comp.height, imgCmp.comp.mipLevels, slot, imgCmp.comp.detail, gotBytes);
+		NVR_EXT_VRAM_STATS dxvkSt = {};
+		const bool asset3Ok = GetDxvkMemoryStats(dxvkSt);
+		Logger::Log("UNOFFICIAL AssetBank: self-test PASS (ping=%.2f ms, image=%ux%u mips=%u slot=%u src=%s, override=OK, buffer=%uB, asset3=%s dxvk=%llu/%lluMB)",
+			pingMs, imgCmp.comp.width, imgCmp.comp.height, imgCmp.comp.mipLevels, slot, imgCmp.comp.detail, gotBytes,
+			asset3Ok ? "yes" : "no",
+			(unsigned long long)(dxvkSt.DeviceLocalUsedBytes >> 20),
+			(unsigned long long)(dxvkSt.DeviceLocalAllocatedBytes >> 20));
 	}
 
 	inline void Shutdown() {
@@ -747,6 +808,7 @@ namespace AssetBank {
 		}
 		detail::ImportedSlabs.clear();
 		if (detail::SemDone) { detail::SemDone->Release(); detail::SemDone = nullptr; }
+		if (detail::Asset3)  { detail::Asset3->Release();  detail::Asset3  = nullptr; }
 		if (detail::Asset2)  { detail::Asset2->Release();  detail::Asset2  = nullptr; }
 		if (detail::Asset)   { detail::Asset->Release();   detail::Asset = nullptr; }
 		if (detail::Share)   { detail::Share->Release();   detail::Share = nullptr; }
@@ -755,6 +817,8 @@ namespace AssetBank {
 		detail::CachedUsageBytes  = 0ull;
 		detail::CachedBudgetMs    = 0ull;
 		detail::LastTelemetryLogMs = 0ull;
+		detail::PendingWsTrimAtMs  = 0ull;
+		detail::LastPressureTrimMs = 0ull;
 		detail::PollTick.store(0u, std::memory_order_relaxed);
 		NvrAssetShared* sharedToUnmap = nullptr;
 		{
@@ -794,6 +858,7 @@ namespace AssetBank {
 			return false;
 		}
 		detail::Ext->QueryInterface(__uuidof(ID3D9NvrExtAsset2), (void**)&detail::Asset2);
+		detail::Ext->QueryInterface(__uuidof(ID3D9NvrExtAsset3), (void**)&detail::Asset3);
 
 		NVR_EXT_SHARE_INFO sinfo = {};
 		detail::Share->GetShareInfo(&sinfo);
@@ -975,6 +1040,14 @@ namespace AssetBank {
 		if (detail::Available) {
 			PollCompletions();
 			const uint64_t nowMs = GetTickCount64();
+
+			// Worldspace / interior-exterior transition settle: purge unused Gamebryo textures + defrag/free DXVK chunks
+			if (detail::PendingWsTrimAtMs != 0ull && nowMs >= detail::PendingWsTrimAtMs) {
+				detail::PendingWsTrimAtMs = 0ull;
+				TrimDxvkMemory(NVR_EXT_TRIM_DEFAULT, "worldspace", true);
+				detail::LastPressureTrimMs = nowMs;
+			}
+
 			if (detail::LastTelemetryLogMs == 0ull) {
 				detail::LastTelemetryLogMs = nowMs;
 			} else if (nowMs - detail::LastTelemetryLogMs >= 10000ull) {
@@ -982,16 +1055,38 @@ namespace AssetBank {
 				const VramGovernorState gov = GetVramGovernor();
 				HelperTelemetry ht = {};
 				GetHelperTelemetry(ht);
+				NVR_EXT_VRAM_STATS dxvkSt = {};
+				const bool hasDxvkSt = GetDxvkMemoryStats(dxvkSt);
+
+				// Under Critical/OverBudget pressure, free any lingering empty DXVK chunks (fast, no defrag stall)
+				if (hasDxvkSt && gov.valid && gov.pressure >= VramPressure::Critical && dxvkSt.DeviceLocalEmptyChunks > 0u
+					&& (nowMs - detail::LastPressureTrimMs) >= 30000ull) {
+					detail::LastPressureTrimMs = nowMs;
+					TrimDxvkMemory(NVR_EXT_TRIM_FREE_EMPTY, "pressure", false);
+					GetDxvkMemoryStats(dxvkSt);
+				}
+
 				const double mb = 1.0 / (1024.0 * 1024.0);
 				const double gamePct = gov.valid ? (100.0 * gov.usageFrac) : 0.0;
 				const double helpPct = ht.vramBudgetBytes > 0ull ? (100.0 * (double)ht.vramUsageBytes / (double)ht.vramBudgetBytes) : 0.0;
 				const double slackMB = ht.slabTotalBytes > ht.slabUsedBytes ? (double)(ht.slabTotalBytes - ht.slabUsedBytes) * mb : 0.0;
-				Logger::Log(
-					"UNOFFICIAL AssetBank VRAM [10s]: game=%.1f/%.1f MB (%.1f%% %s) | helper=%.1f/%.1f MB (%.1f%%) | slabs=%u (used=%.1f/%.1f MB, slack=%.1f MB) | dedicated=%u (%.1f MB)",
-					(double)gov.usageBytes * mb, (double)gov.budgetBytes * mb, gamePct, VramPressureName(gov.pressure),
-					(double)ht.vramUsageBytes * mb, (double)ht.vramBudgetBytes * mb, helpPct,
-					ht.slabCount, (double)ht.slabUsedBytes * mb, (double)ht.slabTotalBytes * mb, slackMB,
-					ht.dedicatedCount, (double)ht.dedicatedBytes * mb);
+				if (hasDxvkSt) {
+					Logger::Log(
+						"UNOFFICIAL AssetBank VRAM [10s]: game=%.1f/%.1f MB (%.1f%% %s) | dxvk=%.1f/%.1f MB (chunks=%u mov=%u emp=%u) | helper=%.1f/%.1f MB (%.1f%%) | slabs=%u (used=%.1f/%.1f MB, slack=%.1f MB) | dedicated=%u (%.1f MB)",
+						(double)gov.usageBytes * mb, (double)gov.budgetBytes * mb, gamePct, VramPressureName(gov.pressure),
+						(double)dxvkSt.DeviceLocalUsedBytes * mb, (double)dxvkSt.DeviceLocalAllocatedBytes * mb,
+						dxvkSt.DeviceLocalChunkCount, dxvkSt.DeviceLocalMovableChunks, dxvkSt.DeviceLocalEmptyChunks,
+						(double)ht.vramUsageBytes * mb, (double)ht.vramBudgetBytes * mb, helpPct,
+						ht.slabCount, (double)ht.slabUsedBytes * mb, (double)ht.slabTotalBytes * mb, slackMB,
+						ht.dedicatedCount, (double)ht.dedicatedBytes * mb);
+				} else {
+					Logger::Log(
+						"UNOFFICIAL AssetBank VRAM [10s]: game=%.1f/%.1f MB (%.1f%% %s) | helper=%.1f/%.1f MB (%.1f%%) | slabs=%u (used=%.1f/%.1f MB, slack=%.1f MB) | dedicated=%u (%.1f MB)",
+						(double)gov.usageBytes * mb, (double)gov.budgetBytes * mb, gamePct, VramPressureName(gov.pressure),
+						(double)ht.vramUsageBytes * mb, (double)ht.vramBudgetBytes * mb, helpPct,
+						ht.slabCount, (double)ht.slabUsedBytes * mb, (double)ht.slabTotalBytes * mb, slackMB,
+						ht.dedicatedCount, (double)ht.dedicatedBytes * mb);
+				}
 			}
 		}
 	}

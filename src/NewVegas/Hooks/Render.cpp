@@ -2623,6 +2623,7 @@ namespace RmaosDraw {
 			void* curWs = (void*)cell->worldSpace;
 			const bool curInt = cell->IsInterior();
 			if (LastCellInit && (curWs != LastWorldSpace || curInt != LastIsInterior)) {
+				AssetBank::NotifyWorldSpaceChanged();
 				if (!Held.empty()) {
 					WsPurgePending = true;
 					WsPurgeCutoffMs = BudgetClockMs;

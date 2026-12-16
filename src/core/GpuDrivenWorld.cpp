@@ -3558,7 +3558,10 @@ namespace {
 			const bool wsChanged = sLastCell &&
 				(cell->worldSpace != sLastWorldSpace || cell->IsInterior() != sLastInterior);
 			if (wsChanged || sTextureSlots > 6000u) {
-				if (wsChanged) OuterRingLod::OnWorldSpaceChanging(cell->worldSpace);
+				if (wsChanged) {
+					OuterRingLod::OnWorldSpaceChanging(cell->worldSpace);
+					AssetBank::NotifyWorldSpaceChanged();
+				}
 				ResetPools(wsChanged);
 			} else if (sGrassTuftCursor > (kMaxGrassTufts * 80u) / 100u) {
 				ResetGrassTuftPool();
@@ -6953,6 +6956,25 @@ void ForgetSourceTexture(IDirect3DBaseTexture9* dTex) {
 		QueueRetireBindlessSlot(slot);
 	}
 	if (changed) UpdateLiveTexSlots();
+}
+
+void ResetBindlessForTrim() {
+	if (!sBindless) return;
+	sBindless->ResetTextures();
+	sSourceTexSlots.clear();
+	sGrassNormalTexSlots.clear();
+	sSteadyTexSlots.clear();
+	sFrameTexCache.Clear();
+	sGeoClaimCache.clear();
+	sRetiredBindlessSlots.clear();
+	InitMatDefault(sOuterMatDescs, sOuterMatMap);
+	sOuterMatDirty = true;
+	sBindlessHitFull = false;
+	UpdateLiveTexSlots();
+	const bool isInteriorNow = (Player && Player->parentCell)
+		? Player->parentCell->IsInterior()
+		: (TheShaderManager && !TheShaderManager->GameState.isExterior);
+	OuterRingLod::OnBindlessReset(isInteriorNow);
 }
 
 const LiveStats& GetStats() {

@@ -145,6 +145,7 @@ namespace GpuDrivenWorld {
 	void ReleaseResources();
 	void ForgetRawTexture(IDirect3DTexture9* tex);
 	void ForgetSourceTexture(IDirect3DBaseTexture9* dTex);
+	void ResetBindlessForTrim();
 	void InvalidateMaterialCache();
 	const LiveStats& GetStats();
 
