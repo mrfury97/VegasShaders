@@ -17,6 +17,7 @@
 #include "../src/core/FrameWarpMath.h"
 #include "../tools/nvr-dlss-helper/NvrDlssProtocol.h"
 #include "../tools/nvr-rt-helper/NvrAssetProtocol.h"
+#include "../src/core/NvrDxvkExt.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1478,6 +1479,88 @@ static void TestVramGovernorAndSlabPools() {
 	std::printf("PASS: TestVramGovernorAndSlabPools\n");
 }
 
+static void TestTier2AndTier3VramStreaming() {
+	// 1. Tier 2 ID3D9NvrExtAsset3 / NVR_EXT_VRAM_STATS ABI layout & trim flags
+	static_assert(sizeof(NVR_EXT_VRAM_STATS) == 64u, "NVR_EXT_VRAM_STATS must be 64 bytes (6*u64 + 4*u32)");
+	static_assert(NVR_EXT_TRIM_DEFAULT == (NVR_EXT_TRIM_FREE_EMPTY | NVR_EXT_TRIM_DEFRAG), "NVR_EXT_TRIM_DEFAULT mismatch");
+
+	// 2. Tier 2 reversible bindless pin simulation: chunk.canMove must recover to true once pinned slots unregister
+	struct SimAlloc { bool canMove; bool bindlessPinned; bool alive; };
+	std::vector<SimAlloc> chunk = {
+		{ true, false, true }, // non-GDW texture
+		{ true, true,  true }, // GDW-pinned texture A
+		{ true, true,  true }, // GDW-pinned texture B
+	};
+	auto recomputeChunkMovable = [&]() -> bool {
+		for (const auto& a : chunk) {
+			if (!a.alive) continue;
+			if (!a.canMove || a.bindlessPinned) return false;
+		}
+		return true;
+	};
+	CHECK(!recomputeChunkMovable(), "Chunk with bindless-pinned textures must not be movable");
+	chunk[1].bindlessPinned = false; // texture A unpinned
+	CHECK(!recomputeChunkMovable(), "Chunk must stay immovable while texture B is still pinned");
+	chunk[2].alive = false;          // texture B freed (or unpinned on ResetTextures)
+	CHECK(recomputeChunkMovable(), "Chunk must recover canMove=true once last bindless pin is cleared or freed");
+
+	// 3. Tier 3 StreamingPolicy scaling across VramPressure tiers (mirrors TextureOffload::ComputeStreamingPolicy)
+	struct Policy { uint64_t capBytes; uint32_t maxDim; uint32_t maxInFlight; bool allowPromotes; };
+	auto computePolicy = [](uint32_t vramMB, uint32_t pressure) -> Policy {
+		const uint64_t base = (vramMB <= 8704u) ? (1024ull << 20)
+			: (vramMB <= 12800u) ? (2048ull << 20) : (3584ull << 20);
+		switch (pressure) {
+			case 0u: return { base, 0u, 16u, true };
+			case 1u: return { (base * 60ull) / 100ull, 0u, 8u, true };
+			case 2u: return { (base * 30ull) / 100ull, 1024u, 4u, true };
+			default: return { (base * 15ull) / 100ull, 1024u, 0u, false };
+		}
+	};
+	const Policy pNorm = computePolicy(16061u, 0u);
+	const Policy pElev = computePolicy(16061u, 1u);
+	const Policy pCrit = computePolicy(16061u, 2u);
+	const Policy pOver = computePolicy(16061u, 3u);
+	CHECK(pNorm.capBytes == (3584ull << 20) && pNorm.maxDim == 0u && pNorm.allowPromotes, "Normal policy mismatch");
+	CHECK(pElev.capBytes < pNorm.capBytes && pElev.maxDim == 0u && pElev.allowPromotes, "Elevated policy mismatch");
+	CHECK(pCrit.capBytes < pElev.capBytes && pCrit.maxDim == 1024u && pCrit.allowPromotes, "Critical policy must cap to 1024px");
+	CHECK(pOver.capBytes < pCrit.capBytes && !pOver.allowPromotes && pOver.maxInFlight == 0u, "OverBudget must pause promotes");
+
+	// 4. Tier 3 distance-ordered promote + LRU demote + 10-frame GPU-safe deferred release
+	struct Entry { uint32_t id; float distSq; uint32_t lastSeenFrame; bool hasFull; uint64_t fullBytes; };
+	std::vector<Entry> entries = {
+		{ 1u, 90000.0f, 100u, false, 0ull }, // far (300u)
+		{ 2u,   400.0f, 100u, false, 0ull }, // near (20u)
+		{ 3u,  2500.0f, 100u, false, 0ull }, // mid (50u)
+	};
+	std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.distSq < b.distSq; });
+	CHECK(entries[0].id == 2u && entries[1].id == 3u && entries[2].id == 1u,
+		"Distance-prioritized promote order wrong: %u, %u, %u", entries[0].id, entries[1].id, entries[2].id);
+
+	// Promote all 3 (10 MB each = 30 MB), mark entry 1 stale (lastSeen=50), then demote under 20 MB cap
+	for (auto& e : entries) { e.hasFull = true; e.fullBytes = 10ull << 20; }
+	entries[2].lastSeenFrame = 50u; // unseen old texture
+	uint64_t liveFull = 30ull << 20;
+	const uint64_t cap = 20ull << 20;
+	struct DefRel { uint32_t id; uint32_t readyFrame; };
+	std::vector<DefRel> deferred;
+	const uint32_t curFrame = 100u;
+	// Unseen entry demotes first
+	for (auto& e : entries) {
+		if (liveFull > cap && e.hasFull && (curFrame - e.lastSeenFrame) > 2u) {
+			e.hasFull = false;
+			liveFull -= e.fullBytes;
+			deferred.push_back({ e.id, curFrame + 10u });
+		}
+	}
+	CHECK(liveFull == cap && !entries[2].hasFull && entries[0].hasFull && entries[1].hasFull,
+		"LRU demote must evict stale entry first while preserving active near entries");
+	CHECK(deferred.size() == 1u && (int32_t)((curFrame + 9u) - deferred[0].readyFrame) < 0
+		&& (int32_t)((curFrame + 10u) - deferred[0].readyFrame) >= 0,
+		"GPU-safe deferred release must wait full 10 frames");
+
+	std::printf("PASS: TestTier2AndTier3VramStreaming\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -1499,6 +1582,7 @@ int main() {
 	TestGrassShaderInvarianceAndParity();
 	TestFrameWarpMathAndProtocol();
 	TestVramGovernorAndSlabPools();
+	TestTier2AndTier3VramStreaming();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

@@ -2976,10 +2976,14 @@ namespace {
 		const bool isPathAlphaFoliage = alphaTest && !isSkinned && !isStaticDecal &&
 			AlphaCoverageMips::IsFoliageTexturePath(diffuseTex->ddsPath1);
 		if (!isSkinned && !(fl0 & BSShaderProperty::Landscape) && TheRenderManager && TheRenderManager->device) {
+			const float dx = (float)((double)g->m_worldTransform.pos.x - sCamOrigin[0]);
+			const float dy = (float)((double)g->m_worldTransform.pos.y - sCamOrigin[1]);
+			const float dz = (float)((double)g->m_worldTransform.pos.z - sCamOrigin[2]);
+			const float distSq = dx * dx + dy * dy + dz * dz;
 			if (!isPathAlphaFoliage)
-				TextureOffload::ObserveWorldTexture(TheRenderManager->device, diffuseTex);
-			if (!skipNorm && rawNormTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawNormTex);
-			if (rawGlowTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawGlowTex);
+				TextureOffload::ObserveWorldTexture(TheRenderManager->device, diffuseTex, distSq);
+			if (!skipNorm && rawNormTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawNormTex, distSq);
+			if (rawGlowTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawGlowTex, distSq);
 		}
 		bool hangsOnSkeleton = false;
 		MaterialInfo matInfo = {};
@@ -3560,6 +3564,7 @@ namespace {
 			if (wsChanged || sTextureSlots > 6000u) {
 				if (wsChanged) {
 					OuterRingLod::OnWorldSpaceChanging(cell->worldSpace);
+					TextureOffload::OnWorldSpaceChanged();
 					AssetBank::NotifyWorldSpaceChanged();
 				}
 				ResetPools(wsChanged);
