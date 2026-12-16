@@ -96,6 +96,8 @@ namespace GpuDrivenWorld {
 	void NotifyNearRefDrawn(UInt32 refFid);
 	void RegisterGrassIniSetting(GameSetting* setting);
 	void RenderWorld(IDirect3DDevice9* dev);
+	bool HasDeferredPayload();
+	void RenderDeferredPayload(IDirect3DDevice9* dev);
 	bool HasGrass();
 	bool AllGrassClaimed();
 	bool WantCacheGrass(const NiGeometry* geometry);

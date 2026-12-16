@@ -70,7 +70,7 @@ namespace MaterialPayload {
 		return true;
 	}
 
-	inline bool DispatchFill(IDirect3DDevice9* d, IDirect3DSurface9* sceneSurf, IDirect3DBaseTexture9* wetFilmTex, bool syncWetnessOnly, bool allowSceneAlphaAo) {
+	inline bool DispatchFill(IDirect3DDevice9* d, IDirect3DSurface9* sceneSurf, IDirect3DBaseTexture9* auxTex, bool syncWetnessOnly, bool allowSceneAlphaAo, bool overwriteVmOnly = false, bool reversedZ = true) {
 		if (!d || !CapturedNormals::PayloadCompiled || !CapturedNormals::MaterialPayloadSurface || !CapturedNormals::MaterialTexture || !CapturedNormals::Texture || !CapturedNormals::AlbedoTexture)
 			return false;
 		if (!EnsureFillPipeline()) return false;
@@ -92,12 +92,14 @@ namespace MaterialPayload {
 			{ 1, NVR_EXT_BIND_SAMPLED_IMAGE, CapturedNormals::MaterialTexture, 0, 0, 0, FALSE },
 			{ 2, NVR_EXT_BIND_SAMPLED_IMAGE, CapturedNormals::Texture,         0, 0, 0, FALSE },
 			{ 3, NVR_EXT_BIND_SAMPLED_IMAGE, CapturedNormals::AlbedoTexture,   0, 0, 0, FALSE },
-			{ 4, NVR_EXT_BIND_SAMPLED_IMAGE, wetFilmTex ? (IUnknown*)wetFilmTex : (IUnknown*)dummyTex, 0, 0, 0, FALSE },
+			{ 4, NVR_EXT_BIND_SAMPLED_IMAGE, auxTex ? (IUnknown*)auxTex : (IUnknown*)dummyTex, 0, 0, 0, FALSE },
 			{ 5, NVR_EXT_BIND_STORAGE_IMAGE, CapturedNormals::MaterialPayloadSurface, 0, 0, 0, FALSE },
 		};
 		const UINT flags = (syncWetnessOnly ? 1u : 0u)
 		                 | (CapturedNormals::V2Compiled ? 2u : 0u)
-		                 | (allowSceneAlphaAo ? 4u : 0u);
+		                 | (allowSceneAlphaAo ? 4u : 0u)
+		                 | (overwriteVmOnly ? 8u : 0u)
+		                 | (reversedZ ? 16u : 0u);
 		const UINT push[4] = { aw, ah, flags, 0u };
 
 		NVR_EXT_DISPATCH_DESC disp = {};
@@ -134,12 +136,20 @@ namespace MaterialPayload {
 	}
 
 	inline void FillRemaining(IDirect3DDevice9* d, IDirect3DSurface9* sceneSurf, bool allowSceneAlphaAo) {
-		DispatchFill(d, sceneSurf, nullptr, false, allowSceneAlphaAo);
+		DispatchFill(d, sceneSurf, nullptr, false, allowSceneAlphaAo, false, true);
+	}
+
+	inline void RefreshViewModel(IDirect3DDevice9* d, IDirect3DSurface9* sceneSurf, IDirect3DBaseTexture9* vmDepthTex, bool reversedZ, bool allowSceneAlphaAo) {
+		if (!vmDepthTex) {
+			FillRemaining(d, sceneSurf, allowSceneAlphaAo);
+			return;
+		}
+		DispatchFill(d, sceneSurf, vmDepthTex, false, allowSceneAlphaAo, true, reversedZ);
 	}
 
 	inline void SyncWetness(IDirect3DDevice9* d, IDirect3DBaseTexture9* wetFilmTex) {
 		if (!CapturedNormals::PayloadDrawn || !wetFilmTex) return;
-		DispatchFill(d, nullptr, wetFilmTex, true, false);
+		DispatchFill(d, nullptr, wetFilmTex, true, false, false, true);
 	}
 #endif
 

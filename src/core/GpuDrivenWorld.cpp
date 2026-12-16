@@ -476,6 +476,21 @@ namespace {
 	bool                         sGrassRbLogged    = false;
 
 	bool                         sHasCoatedInsts      = false;
+	struct PendingPayloadState {
+		bool               valid = false;
+		bool               hasNear = false;
+		bool               hasOuter = false;
+		bool               runTwoPass = false;
+		bool               hasCoated = false;
+		bool               reversed = false;
+		UINT               activeX = 0u, activeY = 0u, activeW = 0u, activeH = 0u;
+		UINT               d0W = 0u, d0H = 0u;
+		UINT               opBackCount = 0u, opTwoCount = 0u, alBackCount = 0u, alTwoCount = 0u;
+		UINT               outerTotal = 0u;
+		GpuWorldFrame      nearFrame = {};
+		ID3D9NvrExtBuffer* prevHizBuf = nullptr;
+	};
+	PendingPayloadState          sPendingPayload      = {};
 	bool                         sOuterMatDirty       = false;
 	std::vector<MaterialResolver::GpuMaterialDesc>     sOuterMatDescs;
 	std::unordered_map<UInt64, std::vector<UInt32>>    sOuterMatMap;
@@ -1092,6 +1107,7 @@ namespace {
 		Logger::Log("UNOFFICIAL GpuDrivenWorld: ResetPools (verts=%u/%u idx=%u/%u tex=%u meshes=%u tufts=%u)",
 			sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices, sTextureSlots, (unsigned)sMeshCache.size(), sGrassTuftCursor);
 		sMeshCache.clear();
+		sPendingPayload = {};
 		sFrameShadowSkinCache.Clear();
 		sFrameShadowRigidCache.Clear();
 		sFramePlantClassCache.Clear();
@@ -3986,7 +4002,12 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 void EndList() {
 	Active = false;
 	sListReady = false;
+	sPendingPayload.valid = false;
 	sClaimedPasses.Clear();
+}
+
+bool HasDeferredPayload() {
+	return sPendingPayload.valid;
 }
 
 bool ShouldRenderWorld() {
@@ -4036,6 +4057,7 @@ bool ShouldSkipPass(const void* pass) {
 }
 
 void RenderWorld(IDirect3DDevice9* dev) {
+	sPendingPayload.valid = false;
 	const bool isExterior = TheShaderManager && TheShaderManager->GameState.isExterior;
 	const bool outerEnvOk = isExterior && DeferredRenderer::SunRuns() && OnePassDepth::Mode == 0 && !IsMaterialDebugViewActive();
 	if (sWanted && sAssetExt && sReady && outerEnvOk && !sOuterTickedThisFrame && CapturedNormals::InSpan && dev) {
@@ -4423,7 +4445,11 @@ void RenderWorld(IDirect3DDevice9* dev) {
 			sInnerMatDescs.data(), (UINT)(sInnerMatDescs.size() * sizeof(MaterialResolver::GpuMaterialDesc)));
 	}
 
+	bool nearPayloadQueued = false;
+	UINT nearOpBack = 0u, nearOpTwo = 0u, nearAlBack = 0u, nearAlTwo = 0u;
+	GpuWorldFrame nearFrameCopy = {};
 	if (hasNear) {
+		nearFrameCopy = frame;
 		if (!UploadBufferChunked(ext, sFrameBuf, 0, &frame, sizeof(frame)) ||
 			!UploadBufferChunked(ext, sInstanceBuf, 0, sInstances.data(), instCount * sizeof(GpuWorldInstance)) ||
 			(!sBones.empty() && !UploadBufferChunked(ext, sBoneBuf, 0, sBones.data(), (UINT)(sBones.size() * sizeof(float)))) ||
@@ -4457,6 +4483,7 @@ void RenderWorld(IDirect3DDevice9* dev) {
 				if (twoSided) opTwoCount++; else opBackCount++;
 			}
 		}
+		nearOpBack = opBackCount; nearOpTwo = opTwoCount; nearAlBack = alBackCount; nearAlTwo = alTwoCount;
 
 		// Pass 1 draw (opaque Early-Z before alpha-tested cutouts)
 		const UInt32 push1[4] = { 1u, 0u, 0u, 0u };
@@ -4468,6 +4495,8 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		if (!nearAnyDrawn && (opBackCount + opTwoCount + alBackCount + alTwoCount) > 0u) {
 			unclaimWorld();
 			if (!hasOuter) return;
+		} else {
+			nearPayloadQueued = (d0.MultiSampleType == D3DMULTISAMPLE_NONE);
 		}
 
 		// Pass 2: resolve current depth -> build mid-frame Hi-Z -> recover disoccluded -> draw
@@ -4536,72 +4565,6 @@ void RenderWorld(IDirect3DDevice9* dev) {
 			emitPassDraws(sDrawPipe,       6u, 10u, alBackCount, 7u, 11u, alTwoCount);
 		}
 
-		// Batched ZFUNC=EQUAL MaterialPayload (merged with Coat when sHasCoatedInsts) before sIndirectBuf/sCountBuf are reused
-		if (d0.MultiSampleType == D3DMULTISAMPLE_NONE) {
-			const bool wantCoat = sHasCoatedInsts && VmCoat::Ensure(TheRenderManager->device, d0.Width, d0.Height);
-			const bool wantPayload = CapturedNormals::PayloadCompiled && (CapturedNormals::MaterialPayloadSurface != nullptr);
-			ID3D9NvrExtBindlessPipeline* eqPipe = nullptr;
-			UINT eqTargets = 0u;
-			if (wantCoat && wantPayload && sCoatPayloadPipe) {
-				if (!VmCoat::ClearedThisFrame) {
-					TheRenderManager->device->ColorFill(VmCoat::CoatSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
-					TheRenderManager->device->ColorFill(VmCoat::FlakeSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
-					VmCoat::ClearedThisFrame = true;
-				}
-				eqPipe = sCoatPayloadPipe;
-				eqTargets = 3u;
-				drawDesc.Targets[0] = { VmCoat::CoatSurf,  0, 0, FALSE };
-				drawDesc.Targets[1] = { VmCoat::FlakeSurf, 0, 0, FALSE };
-				drawDesc.Targets[2] = { CapturedNormals::MaterialPayloadSurface, 0, 0, FALSE };
-				drawDesc.Targets[3] = {};
-			} else if (wantCoat && sCoatPipe) {
-				if (!VmCoat::ClearedThisFrame) {
-					TheRenderManager->device->ColorFill(VmCoat::CoatSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
-					TheRenderManager->device->ColorFill(VmCoat::FlakeSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
-					VmCoat::ClearedThisFrame = true;
-				}
-				eqPipe = sCoatPipe;
-				eqTargets = 2u;
-				drawDesc.Targets[0] = { VmCoat::CoatSurf,  0, 0, FALSE };
-				drawDesc.Targets[1] = { VmCoat::FlakeSurf, 0, 0, FALSE };
-				drawDesc.Targets[2] = {};
-				drawDesc.Targets[3] = {};
-			} else if (wantPayload && sPayloadPipe) {
-				eqPipe = sPayloadPipe;
-				eqTargets = 1u;
-				drawDesc.Targets[0] = { CapturedNormals::MaterialPayloadSurface, 0, 0, FALSE };
-				drawDesc.Targets[1] = {};
-				drawDesc.Targets[2] = {};
-				drawDesc.Targets[3] = {};
-			}
-			if (eqPipe) {
-				const NVR_EXT_COMPARE origCmp = dsDesc.DepthCompare;
-				dsDesc.DepthWrite   = FALSE;
-				dsDesc.DepthCompare = NVR_EXT_COMPARE_EQUAL;
-				drawDesc.TargetCount = eqTargets;
-				drawDesc.pPushData   = push1;
-				drawDesc.PushDataSize = sizeof(push1);
-				emitPassDraws(eqPipe, 0u, 0u, opBackCount, 1u, 1u, opTwoCount);
-				emitPassDraws(eqPipe, 4u, 8u, alBackCount, 5u, 9u, alTwoCount);
-				if (runTwoPass) {
-					const UInt32 push2[4] = { 2u, 0u, 0u, 0u };
-					drawDesc.pPushData    = push2;
-					drawDesc.PushDataSize = sizeof(push2);
-					emitPassDraws(eqPipe, 2u, 3u,  opBackCount, 3u, 4u,  opTwoCount);
-					emitPassDraws(eqPipe, 6u, 10u, alBackCount, 7u, 11u, alTwoCount);
-				}
-				if (wantCoat) VmCoat::WorldDrawn = true;
-				if (wantPayload) CapturedNormals::PayloadDrawn = true;
-				dsDesc.DepthWrite    = TRUE;
-				dsDesc.DepthCompare  = origCmp;
-				drawDesc.TargetCount = 4u;
-				drawDesc.Targets[0]  = { rt0.ptr, 0, 0, FALSE };
-				drawDesc.Targets[1]  = { rt1,     0, 0, FALSE };
-				drawDesc.Targets[2]  = { rt2,     0, 0, FALSE };
-				drawDesc.Targets[3]  = { rt3,     0, 0, FALSE };
-			}
-		}
-
 		// Queue non-blocking async readback of GPU cull counters before outer ring reuses sCountBuf
 		if (sReadback) {
 			PollReadback();
@@ -4614,6 +4577,8 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		}
 	}
 
+	bool outerPayloadQueued = false;
+	UINT outerTotalQueued = 0u;
 	if (hasOuter) {
 		ID3D9NvrExtBuffer* outerVB = OuterRingLod::GetVertexBuffer();
 		ID3D9NvrExtBuffer* outerIB = OuterRingLod::GetIndexBuffer();
@@ -4668,30 +4633,37 @@ void RenderWorld(IDirect3DDevice9* dev) {
 					const UINT capDraws = (std::min<UINT>)(outerTotal, kMaxInstances);
 					emitPassDraws(sOuterDrawOpaquePipe, 0u, 0u, capDraws, 1u, 1u, capDraws);
 					emitPassDraws(sOuterDrawPipe,       4u, 8u, capDraws, 5u, 9u, capDraws);
-					if (d0.MultiSampleType == D3DMULTISAMPLE_NONE && CapturedNormals::PayloadCompiled &&
-						CapturedNormals::MaterialPayloadSurface && sOuterPayloadPipe) {
-						const NVR_EXT_COMPARE origCmp = dsDesc.DepthCompare;
-						dsDesc.DepthWrite    = FALSE;
-						dsDesc.DepthCompare  = NVR_EXT_COMPARE_EQUAL;
-						drawDesc.TargetCount = 1u;
-						drawDesc.Targets[0]  = { CapturedNormals::MaterialPayloadSurface, 0, 0, FALSE };
-						drawDesc.Targets[1]  = {};
-						drawDesc.Targets[2]  = {};
-						drawDesc.Targets[3]  = {};
-						emitPassDraws(sOuterPayloadPipe, 0u, 0u, capDraws, 1u, 1u, capDraws);
-						emitPassDraws(sOuterPayloadPipe, 4u, 8u, capDraws, 5u, 9u, capDraws);
-						CapturedNormals::PayloadDrawn = true;
-						dsDesc.DepthWrite    = TRUE;
-						dsDesc.DepthCompare  = origCmp;
-						drawDesc.TargetCount = 4u;
-						drawDesc.Targets[0]  = { rt0.ptr, 0, 0, FALSE };
-						drawDesc.Targets[1]  = { rt1,     0, 0, FALSE };
-						drawDesc.Targets[2]  = { rt2,     0, 0, FALSE };
-						drawDesc.Targets[3]  = { rt3,     0, 0, FALSE };
+					if (d0.MultiSampleType == D3DMULTISAMPLE_NONE) {
+						outerPayloadQueued = true;
+						outerTotalQueued   = outerTotal;
 					}
 				}
 			}
 		}
+	}
+
+	// Defer ZFUNC=EQUAL MaterialPayload (+ Coat) until AFTER kRenderBatches / terrain / roads / grass finish
+	// writing final world depth (prevents buried GDW objects under terrain/roads from stamping MaterialPayload through the ground).
+	if (nearPayloadQueued || outerPayloadQueued) {
+		sPendingPayload.valid       = true;
+		sPendingPayload.hasNear     = nearPayloadQueued;
+		sPendingPayload.hasOuter    = outerPayloadQueued;
+		sPendingPayload.runTwoPass  = runTwoPass;
+		sPendingPayload.hasCoated   = sHasCoatedInsts;
+		sPendingPayload.reversed    = reversed;
+		sPendingPayload.activeX     = activeX;
+		sPendingPayload.activeY     = activeY;
+		sPendingPayload.activeW     = activeW;
+		sPendingPayload.activeH     = activeH;
+		sPendingPayload.d0W         = d0.Width;
+		sPendingPayload.d0H         = d0.Height;
+		sPendingPayload.opBackCount = nearOpBack;
+		sPendingPayload.opTwoCount  = nearOpTwo;
+		sPendingPayload.alBackCount = nearAlBack;
+		sPendingPayload.alTwoCount  = nearAlTwo;
+		sPendingPayload.outerTotal  = outerTotalQueued;
+		sPendingPayload.nearFrame   = nearFrameCopy;
+		sPendingPayload.prevHizBuf  = prevHizBuf;
 	}
 
 	// Notify CapturedNormals that all three G-buffer targets were populated cleanly
@@ -4717,6 +4689,184 @@ void RenderWorld(IDirect3DDevice9* dev) {
 	const float renderMs = sQpcInvMs > 0.0 ? (float)((double)(rt0End.QuadPart - rt0Start.QuadPart) * sQpcInvMs) : 0.0f;
 	Stats.renderMs = renderMs;
 	sRenderMsSum  += renderMs;
+}
+
+void RenderDeferredPayload(IDirect3DDevice9* dev) {
+	if (!sPendingPayload.valid) return;
+	const PendingPayloadState p = sPendingPayload;
+	sPendingPayload.valid = false;
+	if (!sReady || !CapturedNormals::InSpan || !dev || !sBindless) return;
+
+	ComPtr<IDirect3DSurface9> ds;
+	if (FAILED(dev->GetDepthStencilSurface(&ds.ptr)) || !ds.ptr) return;
+
+	ID3D9NvrExt* ext = DxvkCompute::Extension();
+	if (!ext) return;
+
+	const bool wantPayload = CapturedNormals::PayloadCompiled && (CapturedNormals::MaterialPayloadSurface != nullptr);
+	const bool wantCoat = p.hasNear && p.hasCoated && VmCoat::Ensure(dev, p.d0W, p.d0H);
+	if (!wantPayload && !wantCoat) return;
+
+	NVR_EXT_DEPTH_STENCIL dsDesc = {};
+	dsDesc.pResource        = ds.ptr;
+	dsDesc.DepthTest        = TRUE;
+	dsDesc.DepthWrite       = FALSE;
+	dsDesc.DepthCompare     = NVR_EXT_COMPARE_EQUAL;
+	dsDesc.StencilReadMask  = 0xFFu;
+	dsDesc.StencilWriteMask = 0xFFu;
+
+	NVR_EXT_BINDLESS_DRAW_DESC drawDesc = {};
+	drawDesc.pDepthStencil      = &dsDesc;
+	drawDesc.ViewportX          = (INT)p.activeX;
+	drawDesc.ViewportY          = (INT)p.activeY;
+	drawDesc.ViewportWidth      = p.activeW;
+	drawDesc.ViewportHeight     = p.activeH;
+	drawDesc.Multisample        = FALSE;
+	drawDesc.StorageBufferCount = 5u;
+	drawDesc.pStorageBuffers[0] = sFrameBuf;
+	drawDesc.pStorageBuffers[3] = sBoneBuf;
+	drawDesc.pStorageBuffers[4] = sMaterialBuf;
+	drawDesc.pIndirectArgs      = sIndirectBuf;
+	drawDesc.IndirectStride     = sizeof(DrawIndexedIndirectCmd);
+	drawDesc.pCountBuffer       = sCountBuf;
+
+	auto emitEqDraws = [&](ID3D9NvrExtBindlessPipeline* pipe, UINT rBack, UINT cBack, UINT nBack, UINT rTwo, UINT cTwo, UINT nTwo) {
+		drawDesc.pPipeline = pipe;
+		if (nBack > 0u) {
+			drawDesc.CullMode       = NVR_EXT_CULL_BACK;
+			drawDesc.IndirectOffset = rBack * kMaxInstances * (UINT)sizeof(DrawIndexedIndirectCmd);
+			drawDesc.CountOffset    = cBack * 4u;
+			drawDesc.MaxDrawCount   = nBack;
+			sBindless->DrawBindlessIndirectCount(&drawDesc);
+		}
+		if (nTwo > 0u) {
+			drawDesc.CullMode       = NVR_EXT_CULL_NONE;
+			drawDesc.IndirectOffset = rTwo * kMaxInstances * (UINT)sizeof(DrawIndexedIndirectCmd);
+			drawDesc.CountOffset    = cTwo * 4u;
+			drawDesc.MaxDrawCount   = nTwo;
+			sBindless->DrawBindlessIndirectCount(&drawDesc);
+		}
+	};
+
+	// 1. Outer ring FIRST while sFrameBuf/sIndirectBuf/sCountBuf still hold outer's exact cull results (0 extra cull cost).
+	if (p.hasOuter && wantPayload && sOuterPayloadPipe && p.outerTotal > 0u) {
+		ID3D9NvrExtBuffer* outerVB = OuterRingLod::GetVertexBuffer();
+		ID3D9NvrExtBuffer* outerIB = OuterRingLod::GetIndexBuffer();
+		if (outerVB && outerIB && sOuterInstBuf) {
+			const UInt32 pushOuter[4]   = { 1u, 0u, 0u, 0u };
+			drawDesc.TargetCount        = 1u;
+			drawDesc.Targets[0]         = { CapturedNormals::MaterialPayloadSurface, 0, 0, FALSE };
+			drawDesc.Targets[1]         = {};
+			drawDesc.Targets[2]         = {};
+			drawDesc.Targets[3]         = {};
+			drawDesc.pStorageBuffers[1] = sOuterInstBuf;
+			drawDesc.pStorageBuffers[2] = outerVB;
+			drawDesc.pIndexBuffer       = outerIB;
+			drawDesc.pPushData          = pushOuter;
+			drawDesc.PushDataSize       = sizeof(pushOuter);
+			const UINT capDraws = (std::min<UINT>)(p.outerTotal, kMaxInstances);
+			emitEqDraws(sOuterPayloadPipe, 0u, 0u, capDraws, 1u, 1u, capDraws);
+			emitEqDraws(sOuterPayloadPipe, 4u, 8u, capDraws, 5u, 9u, capDraws);
+			CapturedNormals::PayloadDrawn = true;
+		}
+	}
+
+	// 2. Near GDW (re-culling near into sIndirectBuf only if outer ran and reused sIndirectBuf/sFrameBuf).
+	if (p.hasNear && !sInstances.empty()) {
+		ID3D9NvrExtBindlessPipeline* eqPipe = nullptr;
+		UINT eqTargets = 0u;
+		if (wantCoat && wantPayload && sCoatPayloadPipe) {
+			if (!VmCoat::ClearedThisFrame) {
+				dev->ColorFill(VmCoat::CoatSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+				dev->ColorFill(VmCoat::FlakeSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+				VmCoat::ClearedThisFrame = true;
+			}
+			eqPipe = sCoatPayloadPipe;
+			eqTargets = 3u;
+			drawDesc.Targets[0] = { VmCoat::CoatSurf,  0, 0, FALSE };
+			drawDesc.Targets[1] = { VmCoat::FlakeSurf, 0, 0, FALSE };
+			drawDesc.Targets[2] = { CapturedNormals::MaterialPayloadSurface, 0, 0, FALSE };
+			drawDesc.Targets[3] = {};
+		} else if (wantCoat && sCoatPipe) {
+			if (!VmCoat::ClearedThisFrame) {
+				dev->ColorFill(VmCoat::CoatSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+				dev->ColorFill(VmCoat::FlakeSurf, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+				VmCoat::ClearedThisFrame = true;
+			}
+			eqPipe = sCoatPipe;
+			eqTargets = 2u;
+			drawDesc.Targets[0] = { VmCoat::CoatSurf,  0, 0, FALSE };
+			drawDesc.Targets[1] = { VmCoat::FlakeSurf, 0, 0, FALSE };
+			drawDesc.Targets[2] = {};
+			drawDesc.Targets[3] = {};
+		} else if (wantPayload && sPayloadPipe) {
+			eqPipe = sPayloadPipe;
+			eqTargets = 1u;
+			drawDesc.Targets[0] = { CapturedNormals::MaterialPayloadSurface, 0, 0, FALSE };
+			drawDesc.Targets[1] = {};
+			drawDesc.Targets[2] = {};
+			drawDesc.Targets[3] = {};
+		}
+
+		if (eqPipe) {
+			bool nearReady = true;
+			if (p.hasOuter) {
+				const UINT instCount = (UINT)sInstances.size();
+				const UInt32 zeros[kStatsBytes / 4] = {};
+				const NVR_EXT_RESOURCE_BINDING cullBindings[] = {
+					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sFrameBuf,    0, 0, 0, FALSE },
+					{ 1, NVR_EXT_BIND_STORAGE_BUFFER, sInstanceBuf, 0, 0, 0, FALSE },
+					{ 2, NVR_EXT_BIND_STORAGE_BUFFER, p.prevHizBuf ? p.prevHizBuf : sDummyHizBuf, 0, 0, 0, FALSE },
+					{ 3, NVR_EXT_BIND_STORAGE_BUFFER, sMidHizBuf,   0, 0, 0, FALSE },
+					{ 4, NVR_EXT_BIND_STORAGE_BUFFER, sIndirectBuf, 0, 0, 0, FALSE },
+					{ 5, NVR_EXT_BIND_STORAGE_BUFFER, sCountBuf,    0, 0, 0, FALSE },
+					{ 6, NVR_EXT_BIND_STORAGE_BUFFER, sRejectedBuf, 0, 0, 0, FALSE },
+				};
+				nearReady = UploadBufferChunked(ext, sFrameBuf, 0, &p.nearFrame, sizeof(p.nearFrame)) &&
+					UploadBufferChunked(ext, sCountBuf, 0, zeros, kStatsBytes);
+				if (nearReady) {
+					NVR_EXT_DISPATCH_DESC dd1 = {};
+					dd1.pPipeline    = sCull1Pipe;
+					dd1.BindingCount = _countof(cullBindings);
+					dd1.pBindings    = cullBindings;
+					dd1.GroupsX      = (instCount + 63u) / 64u;
+					dd1.GroupsY      = 1u;
+					dd1.GroupsZ      = 1u;
+					if (FAILED(ext->Dispatch(&dd1))) nearReady = false;
+					if (nearReady && p.runTwoPass) {
+						NVR_EXT_DISPATCH_DESC dd2 = {};
+						dd2.pPipeline    = sCull2Pipe;
+						dd2.BindingCount = _countof(cullBindings);
+						dd2.pBindings    = cullBindings;
+						dd2.GroupsX      = (instCount + 63u) / 64u;
+						dd2.GroupsY      = 1u;
+						dd2.GroupsZ      = 1u;
+						if (FAILED(ext->Dispatch(&dd2))) nearReady = false;
+					}
+				}
+			}
+			if (nearReady) {
+				const UInt32 push1[4]       = { 1u, 0u, 0u, 0u };
+				drawDesc.TargetCount        = eqTargets;
+				drawDesc.pStorageBuffers[1] = sInstanceBuf;
+				drawDesc.pStorageBuffers[2] = sVertexBuf;
+				drawDesc.pIndexBuffer       = sIndexBuf;
+				drawDesc.pPushData          = push1;
+				drawDesc.PushDataSize       = sizeof(push1);
+				emitEqDraws(eqPipe, 0u, 0u, p.opBackCount, 1u, 1u, p.opTwoCount);
+				emitEqDraws(eqPipe, 4u, 8u, p.alBackCount, 5u, 9u, p.alTwoCount);
+				if (p.runTwoPass) {
+					const UInt32 push2[4] = { 2u, 0u, 0u, 0u };
+					drawDesc.pPushData    = push2;
+					drawDesc.PushDataSize = sizeof(push2);
+					emitEqDraws(eqPipe, 2u, 3u,  p.opBackCount, 3u, 4u,  p.opTwoCount);
+					emitEqDraws(eqPipe, 6u, 10u, p.alBackCount, 7u, 11u, p.alTwoCount);
+				}
+				if (wantCoat) VmCoat::WorldDrawn = true;
+				if (wantPayload) CapturedNormals::PayloadDrawn = true;
+			}
+		}
+	}
 }
 
 void BeginShadowFrame() {
@@ -6578,6 +6728,7 @@ void OnFrameEnd() {
 
 void ReleaseResources() {
 	Active = false;
+	sPendingPayload = {};
 	sGrassActive = false;
 	sGrassAllClaimed = false;
 	sGrassUploadedThisFrame = false;

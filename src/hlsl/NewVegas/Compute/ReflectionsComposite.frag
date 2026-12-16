@@ -283,8 +283,10 @@ void main() {
     vec4 vmFlake = vec4(0.0);
     if ((pc.pass & 4u) != 0u) {
         if (pixelWeapon) {
-            vmCoat = textureLod(sampler2D(t_vmCoat, POINT_S), ruv, 0.0);
-            vmFlake = textureLod(sampler2D(t_vmFlake, POINT_S), ruv, 0.0);
+            if ((pc.pass & 16u) != 0u) {
+                vmCoat = textureLod(sampler2D(t_vmCoat, POINT_S), ruv, 0.0);
+                vmFlake = textureLod(sampler2D(t_vmFlake, POINT_S), ruv, 0.0);
+            }
         } else if (!IsWeapon(ruv)) {
             vec4 c = textureLod(sampler2D(t_vmCoat, POINT_S), ruv, 0.0);
             if (dot(c, vec4(1.0)) > 0.001) {

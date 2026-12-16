@@ -514,7 +514,7 @@ namespace DeferredFirstPerson {
 		// 2. the weather on the gear (its own targets: the G-buffer's albedo and material)
 		const bool gwApplied = GearWeather::Apply(d, Frame, Eye, box);
 		d->SetRenderTarget(1, nullptr);
-		MaterialPayload::FillRemaining(d, target, !ReflMaterial::FirstPersonLive);
+		MaterialPayload::RefreshViewModel(d, target, vmDepth, reversed, !ReflMaterial::FirstPersonLive);
 		// 3. the light passes into the light target, at the mark only. The target is cleared at the mark (a stencil-tested quad, not the box:
 		// a marked pixel outside the parts' bounds must not keep an old frame's light)
 		d->SetRenderTarget(0, LightSurf);

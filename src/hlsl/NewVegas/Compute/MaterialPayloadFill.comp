@@ -15,7 +15,7 @@ layout(set = 1, binding = 5, rgba8) uniform image2D i_payload;
 layout(push_constant) uniform Push {
     uint width;
     uint height;
-    uint flags; // bit 0 = syncWetnessOnly, bit 1 = gbufferV2, bit 2 = allowSceneAlphaAo
+    uint flags; // bit 0 = syncWetnessOnly, bit 1 = gbufferV2, bit 2 = allowSceneAlphaAo, bit 3 = overwriteVmOnly (binding 4 = vmDepth), bit 4 = reversedZ
     uint pad;
 } pc;
 
@@ -23,11 +23,12 @@ void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.width) || px.y >= int(pc.height)) return;
 
-    const vec4 cur = imageLoad(i_payload, px);
-    const bool hasCur = HasMaterialPayload(cur);
+    const bool syncWetOnly = (pc.flags & 1u) != 0u;
+    const bool overwriteVm = (pc.flags & 8u) != 0u;
 
-    if ((pc.flags & 1u) != 0u) {
-        if (!hasCur) return;
+    if (syncWetOnly) {
+        const vec4 cur = imageLoad(i_payload, px);
+        if (!HasMaterialPayload(cur)) return;
         const vec4 film = texelFetch(t_wetFilm, px, 0);
         if (film.g <= 0.001) return;
         float metal, oldRough, rmaosAO, f0;
@@ -42,7 +43,19 @@ void main() {
         return;
     }
 
-    if (hasCur) return; // Already populated accurately by GpuDrivenWorld
+    if (overwriteVm) {
+        const float vmD = texelFetch(t_wetFilm, px, 0).r;
+        const bool isVm = ((pc.flags & 16u) != 0u) ? (vmD > 0.0) : (vmD < 0.99999);
+        if (!isVm) return;
+        const vec4 mat4vCheck = texelFetch(t_material, px, 0);
+        if (mat4vCheck.r <= 0.5) {
+            imageStore(i_payload, px, vec4(0.0));
+            return;
+        }
+    } else {
+        const vec4 cur = imageLoad(i_payload, px);
+        if (HasMaterialPayload(cur)) return; // Already populated accurately by visible GpuDrivenWorld pixels
+    }
 
     const vec4 mat4v = texelFetch(t_material, px, 0);
     if (mat4v.r <= 0.5 && texelFetch(t_albedo, px, 0).a <= 0.5) return;

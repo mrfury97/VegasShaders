@@ -4321,6 +4321,10 @@ namespace GrassFirst {
 				ShaderSplit::MarkStage("GPU GRASS");
 				GpuDrivenWorld::RenderGrassCards(TheRenderManager->device);
 			}
+			if (gpuWorld.on && GpuDrivenWorld::HasDeferredPayload()) {
+				ShaderSplit::MarkStage("GPU PAYLOAD");
+				GpuDrivenWorld::RenderDeferredPayload(TheRenderManager->device);
+			}
 		};
 		if (first == 1 && last == 0x25B && group < 0) { GBufferCensus::SpanScope census(GBufferCensus::SpanDepthFirst); DepthFirst(accumulator, arg3, group); }	// UNOFFICIAL 2026-10-26 LampsDepthFirst
 		if (first == 1 && last == 0x25B && group < 0 && ShaderSplit::CurrentContext == ShaderSplit::World && GpuDrivenWorld::HasGrass()) {
@@ -7564,6 +7568,13 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 	ShaderSplit::EndContext();
 	FirstPersonNative::End();	// UNOFFICIAL 2026-11-13 FirstPersonNativeScale: coverage into the layer's alpha, the scene target back, depth cleared
 	ResolveViewModelDepth();
+	// Refresh MaterialPayload on 1st-person pixels when DeferredFirstPerson fell back to forward (e.g. ADS/camera mod),
+	// so Reflections never reads stale world GDW MaterialPayload behind the hands/weapon.
+	if (!nativeLayer && (!TheFrameRateManager || DeferredFirstPerson::FrameValidFrame != TheFrameRateManager->FrameNumber) &&
+		CapturedNormals::PayloadDrawn && TheTextureManager && TheTextureManager->DepthTextureViewModel) {
+		MaterialPayload::RefreshViewModel(TheRenderManager->device, nullptr, TheTextureManager->DepthTextureViewModel,
+			TheRenderManager->IsReversedDepth(), !ReflMaterial::FirstPersonLive);
+	}
 	if (ViewModelMotion::CaptureWanted) {
 		static GpuTimer vmMotionTimer("Viewmodel motion");
 		GpuProfileScope gpuVm(vmMotionTimer, TheRenderManager->device);

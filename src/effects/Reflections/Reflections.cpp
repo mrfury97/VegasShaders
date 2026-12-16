@@ -429,7 +429,7 @@ static void LogReflShaderFiles() {
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0xB969AFADu }, { "ReflectionsRTResolve", 0xC51BFD11u }, { "ReflectionsRayGen", 0x4B5A6D63u }, { "ReflectionsTemporal", 0x8B578396u },
+		{ "ReflectionsComposite", 0x1BDFC388u }, { "ReflectionsRTResolve", 0xC51BFD11u }, { "ReflectionsRayGen", 0x4B5A6D63u }, { "ReflectionsTemporal", 0x8B578396u },
 		{ "ReflectionsCapture", 0x48C95434u }, { "ReflectionsFilter", 0xD2A3D198u },
 		{ "RtReflDenoiseOursReproject", 0x68822988u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
 		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
@@ -2322,6 +2322,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	resources[27].Slot = 30; resources[27].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[27].pResource = gbuffer || capNormTex ? (IUnknown*)CapturedNormals::Texture : (IUnknown*)depth;
 	UINT resourceCount = _countof(ReflBindings);
 	bool vmCoatComposite = false;
+	bool vmCoatVmLive = false;
 	if (techniqueIndex == 0) {
 		D3DSURFACE_DESC rtDesc = {};
 		const bool useVmCoat = RenderedSurface && SUCCEEDED(RenderedSurface->GetDesc(&rtDesc)) && VmCoat::HasAnyData(rtDesc.Width, rtDesc.Height);
@@ -2332,6 +2333,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		resources[resourceCount].pResource = useVmCoat ? (IUnknown*)VmCoat::FlakeTex : (IUnknown*)depth;
 		resourceCount++;
 		vmCoatComposite = useVmCoat;
+		vmCoatVmLive = useVmCoat && VmCoat::HasVmData(rtDesc.Width, rtDesc.Height);
 	}
 	if (techniqueIndex == 1) {
 		resources[resourceCount].Slot = ReflCaptureDepthSlot; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
@@ -2397,7 +2399,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	}
 	ReflPush push = {};
 	push.cube = Constants.Cube;
-	push.pass = techniqueIndex == 4 ? 1u : (techniqueIndex == 0) ? ((Cubes.EnvSlot ? 1u : 0u) | (!rtResolved ? 2u : 0u) | (vmCoatComposite ? 4u : 0u)) : 0u;	// Blur Y; Composite: bit 0 = cube bound, bit 1 = non-RT full-res weapon reflections, bit 2 = VmCoat
+	push.pass = techniqueIndex == 4 ? 1u : (techniqueIndex == 0) ? ((Cubes.EnvSlot ? 1u : 0u) | (!rtResolved ? 2u : 0u) | (vmCoatComposite ? 4u : 0u) | (vmCoatVmLive ? 16u : 0u)) : 0u;	// Blur Y; Composite: bit 0 = cube bound, bit 1 = non-RT full-res weapon reflections, bit 2 = VmCoat, bit 4 = VmCoat VM drawn
 	if (techniqueIndex == 2 || techniqueIndex == 4) {
 		// UNOFFICIAL 2026-10-29 RT reflections: the hit-distance share (Resolve drew it this frame) and the narrowest radius share;
 		// raster SSR binds half-res TraceDist (R16F) with negative push.cube.w signaling contact-hardening scale.
