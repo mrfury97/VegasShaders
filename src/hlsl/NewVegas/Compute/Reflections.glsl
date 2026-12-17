@@ -767,7 +767,8 @@ float ReflectivityOwn(vec2 uv, float depth, vec3 viewNormal, out float roughness
     }
     if (MatBufRoughOn) {
         vec4 written = textureLod(sampler2D(t_matbuf, POINT_S), uv, 0.0);
-        if (written.r > 0.5 && written.b >= 0.0) matRough = saturate(written.b);
+        float wb = written.b < -1.99 && written.b > -3.01 ? -2.0 - written.b : written.b;
+        if (written.r > 0.5 && wb >= 0.0) matRough = saturate(wb);
     }
     if (matRough >= 0.0) {
         dryRoughness = clamp(matRough * MaterialRoughnessScale, 0.02, 1.0);

@@ -1478,23 +1478,36 @@ namespace CapturedNormals {
 		CoverageDraws++;
 	}
 
+	// Unbind any of CapturedNormals' own MRTs (RT1..3) currently bound on the device. Returns true if at least one was unbound.
+	inline bool UnbindOurs(IDirect3DDevice9* d) {
+		IDirect3DSurface9* const ours[3] = { AlbedoDrawSurface(), MaterialDrawSurface(), DrawSurface() };
+		bool any = false;
+		D3DVIEWPORT9 vp = {};
+		for (DWORD i = 1; i <= 3; i++) {
+			if (!ours[i - 1]) continue;
+			IDirect3DSurface9* rt = nullptr;
+			if (SUCCEEDED(d->GetRenderTarget(i, &rt)) && rt) rt->Release();
+			if (rt && rt == ours[i - 1]) {
+				if (!any) { d->GetViewport(&vp); any = true; }
+				d->SetRenderTarget(i, nullptr);
+			}
+		}
+		if (any) {
+			d->SetViewport(&vp);
+			d->SetRenderState(D3DRS_COLORWRITEENABLE1, 0xF);
+			d->SetRenderState(D3DRS_COLORWRITEENABLE2, 0xF);
+			d->SetRenderState(D3DRS_COLORWRITEENABLE3, 0xF);
+		}
+		return any;
+	}
+
 	// UNOFFICIAL 2026-11-12 grass records after the main list (see GrassWriters). GrassLateEnd: our targets off the device (only where
 	// they are still ours), the write masks as Unbind leaves them, and under the game's MSAA the three resolved again for the readers.
 	inline void GrassLateEnd(IDirect3DDevice9* d) {
 		GrassArmed = false;
 		if (!GrassLateBound) return;
 		GrassLateBound = false;
-		D3DVIEWPORT9 vp; d->GetViewport(&vp);
-		IDirect3DSurface9* const ours[3] = { AlbedoDrawSurface(), MaterialDrawSurface(), DrawSurface() };
-		for (DWORD i = 1; i <= 3; i++) {
-			IDirect3DSurface9* rt = nullptr;
-			if (SUCCEEDED(d->GetRenderTarget(i, &rt)) && rt) rt->Release();
-			if (rt && rt == ours[i - 1]) d->SetRenderTarget(i, nullptr);
-		}
-		d->SetViewport(&vp);
-		d->SetRenderState(D3DRS_COLORWRITEENABLE1, 0xF);
-		d->SetRenderState(D3DRS_COLORWRITEENABLE2, 0xF);
-		d->SetRenderState(D3DRS_COLORWRITEENABLE3, 0xF);
+		UnbindOurs(d);
 	}
 	// A draw outside the span while a grass shader was the last thing bound (GrassArmed). The device is asked (nothing is tracked here);
 	// the first draw that is not a grass writer's ends it, so the rest of the frame's draws pay one flag test.
@@ -1925,7 +1938,15 @@ namespace CapturedNormals {
 			if (SUCCEEDED(d->GetRenderTarget(3, &rt3)) && rt3) rt3->Release();
 			if ((rt3 && rt3 == DrawSurface()) || MaterialBound || AlbedoBound) Unbind(d);	// (AlbedoBound: 2026-10-31 AlbedoBuffer)
 		}
-		else if (GrassLateBound) { const bool armed = GrassArmed; GrassLateEnd(d); GrassArmed = armed; }	// UNOFFICIAL 2026-11-12 (the late grass binds)
+		else if (GrassLateBound) {
+			// Only drop GrassLateBound when our MRTs were actually bound on the device; helpers like GlassMask::BeforeStage
+			// temporarily save & unbind RT1..3 around their own Clear and restore them afterward, which previously cleared
+			// GrassLateBound while leaving our MRTs bound so the next D3DCLEAR_TARGET wiped the G-buffer.
+			if (UnbindOurs(d)) GrassLateBound = false;
+		}
+		else if ((flags & D3DCLEAR_TARGET) && Live && TextureSurface) {
+			UnbindOurs(d);
+		}
 		return NextClear(d, count, rects, flags, color, z, stencil);
 	}
 

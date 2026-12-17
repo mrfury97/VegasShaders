@@ -4494,6 +4494,7 @@ namespace GrassFirst {
 		}
 		if (ShaderSplit::CurrentContext == ShaderSplit::World && first == kGrassFirstId && last == kGrassLastId && !ActiveAccumulator && GpuDrivenWorld::AllGrassClaimed()) {
 			ThisCall(kRenderBatches, accumulator, first, last, arg3, group);
+			CapturedNormals::GrassLateEnd(TheRenderManager->device);
 			return;
 		}
 		struct GrassCacheScope {
@@ -4599,6 +4600,10 @@ namespace GrassFirst {
 			FadeSeenMin = FadeSeenMax = 0.0f;
 		}
 		ThisCall(kRenderBatches, accumulator, first, last, arg3, group);
+		// Unbind late-grass G-buffer MRTs before blended/refraction/clear passes run (prevents GlassMask::BeforeStage
+		// saving & restoring RT1..3 across ClearHook and leaving the G-buffer exposed to the refraction target clear).
+		if (ShaderSplit::CurrentContext == ShaderSplit::World && first == kGrassFirstId && last == kGrassLastId)
+			CapturedNormals::GrassLateEnd(TheRenderManager->device);
 	}
 
 	// BSBatchRenderer::RenderPassImmediately: while the early grass call runs, each grass pass is recorded, and drawn now (near
@@ -7413,6 +7418,7 @@ void __fastcall RenderWorldSceneGraphHook(Main* This, UInt32 edx, Sun* SkySun, U
 			WorldSceneGraph->camera->LODAdjust = 0.05f;
 		}
 		RenderWorldSceneGraph(This, SkySun, IsFirstPerson, WireFrame, Arg4);
+		CapturedNormals::GrassLateEnd(TheRenderManager->device);
 		if (fallbackLodLock && WorldSceneGraph && WorldSceneGraph->camera) {
 			WorldSceneGraph->camera->LODAdjust = fallbackSavedLodAdj;
 		}

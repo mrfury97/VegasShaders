@@ -456,6 +456,7 @@ namespace {
 	ID3D9NvrExtBuffer*           sCountBuf         = nullptr;
 	ID3D9NvrExtBuffer*           sRejectedBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sMidHizBuf        = nullptr;
+	ID3D9NvrExtBuffer*           sGrassHizBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sDummyHizBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sShadowInstBuf    = nullptr;
 	ID3D9NvrExtBuffer*           sShadowIndBuf     = nullptr;
@@ -566,7 +567,8 @@ namespace {
 		return 0u;
 	}
 
-	UINT                         sMidHizElems  = 0;
+	UINT                         sMidHizElems   = 0;
+	UINT                         sGrassHizElems = 0;
 	bool                         sRbPending[4] = {};
 	UInt32                       sFrameCounter = 0;
 
@@ -1208,6 +1210,22 @@ namespace {
 			return false;
 		}
 		sMidHizElems = allocElems;
+		return true;
+	}
+
+	bool EnsureGrassHizCapacity(UINT neededElems) {
+		ID3D9NvrExt* ext = DxvkCompute::Extension();
+		if (!ext) return false;
+		if (sGrassHizBuf && neededElems <= sGrassHizElems) return true;
+		DxvkCompute::Drop(sGrassHizBuf);
+		const UINT allocElems = (std::max)(neededElems, 262144u); // >= 1 MiB
+		NVR_EXT_BUFFER_DESC bd = { allocElems * (UINT)sizeof(float), NVR_EXT_BUFFER_STORAGE, "GpuWorld GrassHiz" };
+		if (FAILED(ext->CreateBuffer(&bd, &sGrassHizBuf))) {
+			sGrassHizBuf = nullptr;
+			sGrassHizElems = 0;
+			return false;
+		}
+		sGrassHizElems = allocElems;
 		return true;
 	}
 
@@ -6492,13 +6510,14 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 
 	// Phase 3: Build current-frame opaque-world reversed-Z Hi-Z pyramid from the depth buffer
 	// right before grass draws (terrain + buildings + rocks present, zero grass, zero 1-frame lag).
+	// Uses its own sGrassHizBuf so sMidHizBuf stays intact for RenderDeferredPayload's Pass-2 re-cull.
 	Occlusion::MipLayout grassHizLvl[kHizLevels] = {};
 	bool grassHizValid = false;
 	ID3D9NvrExtBuffer* hizBuf = sDummyHizBuf;
-	if (reversed && sHizBasePipe && sHizMipPipe && sMidHizBuf && TheTextureManager && TheTextureManager->DepthTexture) {
+	if (reversed && sHizBasePipe && sHizMipPipe && TheTextureManager && TheTextureManager->DepthTexture) {
 		UINT midElems = 0u;
 		ComputePyramid(activeW, activeH, grassHizLvl, midElems);
-		if (EnsureMidHizCapacity(midElems)) {
+		if (EnsureGrassHizCapacity(midElems)) {
 			IDirect3DTexture9* depthTex = TheTextureManager->DepthTexture;
 			TheRenderManager->ResolveDepthBuffer(depthTex);
 
@@ -6509,8 +6528,8 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 				{ (UInt32)sceneVp.X, (UInt32)sceneVp.Y, 0u, 0u }
 			};
 			const NVR_EXT_RESOURCE_BINDING hb[] = {
-				{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  depthTex,   0, 0, 0, FALSE },
-				{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sMidHizBuf, 0, 0, 0, FALSE },
+				{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  depthTex,     0, 0, 0, FALSE },
+				{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sGrassHizBuf, 0, 0, 0, FALSE },
 			};
 			NVR_EXT_DISPATCH_DESC dBase = {};
 			dBase.pPipeline    = sHizBasePipe;
@@ -6523,7 +6542,7 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 			dBase.GroupsZ      = 1u;
 			if (SUCCEEDED(ext->Dispatch(&dBase))) {
 				const NVR_EXT_RESOURCE_BINDING hm[] = {
-					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sMidHizBuf, 0, 0, 0, FALSE },
+					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sGrassHizBuf, 0, 0, 0, FALSE },
 				};
 				bool mipOk = true;
 				for (UINT L = 1u; L < kHizLevels; L++) {
@@ -6544,7 +6563,7 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 				}
 				if (mipOk) {
 					grassHizValid = true;
-					hizBuf = sMidHizBuf;
+					hizBuf = sGrassHizBuf;
 				}
 			}
 		}
@@ -6840,6 +6859,8 @@ void ReleaseResources() {
 	DxvkCompute::Drop(sRejectedBuf);
 	DxvkCompute::Drop(sMidHizBuf);
 	sMidHizElems = 0;
+	DxvkCompute::Drop(sGrassHizBuf);
+	sGrassHizElems = 0;
 	DxvkCompute::Drop(sDummyHizBuf);
 	DxvkCompute::Drop(sShadowInstBuf);
 	DxvkCompute::Drop(sShadowIndBuf);
