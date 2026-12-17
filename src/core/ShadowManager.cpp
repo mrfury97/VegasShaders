@@ -1158,7 +1158,7 @@ void ShadowManager::RenderAccums() {
 			SunShadowMinRadius);
 	}
 	else if (CubeShadowUseGpu && !SuppressGpuSunShadows &&
-		!RenderPass::BindDiffuse && !RenderPass::BindGlow && !RenderPass::FlipCull && RenderPass::LayerMode == 0 &&
+		!RenderPass::BindDiffuse && !RenderPass::BindGlow && RenderPass::LayerMode == 0 &&
 		TheShaderManager && TheShaderManager->Effects.ShadowsExteriors) {
 		GpuDrivenWorld::RenderCubeShadowPass(
 			TheRenderManager->device,
@@ -1647,8 +1647,11 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 	fx->Constants.Data.z = cubeRange;
 	D3DXMATRIX faceView, faceProj;
 	D3DXVECTOR3 lookAt, upDir, camDir;
-	// UNOFFICIAL: clip geometry touching an embedded outdoor light origin (<= 8 units) without clipping burn barrels or nearby props.
-	const float cubeNear = TheShaderManager->GameState.isExterior ? (std::min)(8.0f, cubeRange * 0.05f) : 0.1f;
+	// UNOFFICIAL: clip geometry touching an embedded light origin (<= 8 units) without clipping nearby props;
+	// also gives indoor cube maps ~80x better depth precision than 0.1f.
+	const float cubeNear = TheShaderManager->GameState.isExterior
+		? (std::min)(8.0f, cubeRange * 0.05f)
+		: (std::min)(8.0f, cubeRange * 0.04f);
 	D3DXMatrixPerspectiveFovRH(&faceProj, D3DXToRadian(90.0f), 1.0f, cubeNear, cubeRange);
 	// UNOFFICIAL CubeFaceViewCull: the faces that can be seen this frame (all six unless culling applies to this draw)
 	unsigned char viewFaces = 63;
@@ -1668,15 +1671,23 @@ bool ShadowManager::RenderShadowCubeMap(ShadowSceneLight** Lights, UInt32 LightI
 	static const CubeState blendStates[] = { { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_ALPHAREF, 0 }, { D3DRS_ALPHAFUNC, D3DCMP_ALWAYS } };
 	for (const CubeState& s : depthStates)
 		rs->SetRenderState(s.type, s.value, RenderStateArgs);
-	// UNOFFICIAL 2026-10-29 [Shaders.ShadowsInteriors.Main] TwoSidedCasters (live; user: lamp shadows "that seem to trace the inside
-	// of a mesh", rings under cups and glasses): each caster drew with its own cull mode (RenderPass::RenderGeometry), and the cube
-	// faces are mirrored (lookup (1, 1, -1), ShadowCubeMap.vso), so the side kept was the one turned AWAY from the lamp: the map held
-	// a cup's inner walls and the underside of its bottom (at the table's height, lost in the bias), and the shadow came out as a ring.
-	// Double-sided, as the sun's maps (TwoSidedCasters there): the face nearest the lamp wins the depth test. Off: as before.
-	struct TwoSidedScope {
-		explicit TwoSidedScope(bool on) { RenderPass::TwoSided = on; }
-		~TwoSidedScope() { RenderPass::TwoSided = false; }
-	} twoSidedScope(ShadowLean ? TwoSidedCastersOnce() : TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Main", "TwoSidedCasters") != 0);	// (2026-11-30 LeanHooks: TwoSidedCastersOnce)
+	// UNOFFICIAL 2026-10-29 [Shaders.ShadowsInteriors.Main] TwoSidedCasters; 2026-12-18 RH cubemap cull fix:
+	// Cube faces use D3DXMatrixLookAtRH + D3DXMatrixPerspectiveFovRH (mirrored X vs FNV's LH world; sampled with (1, 1, -1)),
+	// which reverses screen-space triangle winding. With TwoSidedCasters false, flipping single-sided cull (RenderPass::FlipCull
+	// on D3D9 fallback passes and NVR_EXT_CULL_FRONT in GpuDrivenWorld) keeps front faces facing the lamp (solid walls/cups) while
+	// culling inner backfaces (so single-sided lamp domes/globes let light out instead of casting solid spheres).
+	struct CubeCullScope {
+		bool prevTwoSided, prevFlipCull;
+		explicit CubeCullScope(bool twoSided)
+			: prevTwoSided(RenderPass::TwoSided), prevFlipCull(RenderPass::FlipCull) {
+			RenderPass::TwoSided = twoSided;
+			RenderPass::FlipCull = !twoSided;
+		}
+		~CubeCullScope() {
+			RenderPass::TwoSided = prevTwoSided;
+			RenderPass::FlipCull = prevFlipCull;
+		}
+	} cubeCullScope(ShadowLean ? TwoSidedCastersOnce() : TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Main", "TwoSidedCasters") != 0);	// (2026-11-30 LeanHooks: TwoSidedCastersOnce)
 	for (const CubeState& s : blendStates)
 		rs->SetRenderState(s.type, s.value, RenderStateArgs);
 

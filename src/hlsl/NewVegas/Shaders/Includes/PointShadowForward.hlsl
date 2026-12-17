@@ -312,7 +312,8 @@ float PointShadowEven4(PS_CUBE_T cube, float3 dir, float s, float threshold, flo
 // texels round it (NVR_PointShadowFocus.w: the atlas size in texels).
 float PointShadowAtlasBlocked(float4 tile, float3 v, float threshold, float nearK, float lightW) {
     float size = NVR_PointShadowFocus.w;
-    float2 p = (tile.xy + PointShadowOct(v) * tile.z) * size - 0.5f;
+    // Clamp Oct strictly below 1 (margin > ulp(8192)) so floor(p) <= x + n - 2 and bilinear PCF never reads a neighbor tile (0 extra ps_3_0 temps).
+    float2 p = (tile.xy + clamp(PointShadowOct(v), 0.0f, 0.9999f) * tile.z) * size - 0.5f;
     float2 f = frac(p);
     float2 b = (p - f + 0.5f) / size;
     float t = 1.0f / size;

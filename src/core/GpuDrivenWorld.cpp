@@ -5413,7 +5413,8 @@ namespace {
 				for (int b = 0; b < 4; b++) {
 					if (bucketCount[b] == 0u) continue;
 					drawDesc.pPipeline      = (b < 2) ? opaquePipe : alphaPipe;
-					drawDesc.CullMode       = (b & 1) ? NVR_EXT_CULL_NONE : NVR_EXT_CULL_BACK;
+					// RH cube faces negate clip.x vs FNV's LH world, flipping Vulkan winding: CULL_FRONT keeps lamp-facing front faces.
+					drawDesc.CullMode       = (b & 1) ? NVR_EXT_CULL_NONE : (isCube ? NVR_EXT_CULL_FRONT : NVR_EXT_CULL_BACK);
 					drawDesc.IndirectOffset = bucketOffset[b] * (UINT)sizeof(DrawIndexedIndirectCmd);
 					drawDesc.MaxDrawCount   = bucketCount[b];
 					const HRESULT hrDraw = sBindless->DrawBindlessIndirectCount(&drawDesc);

@@ -867,6 +867,9 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 		moveBool("Shaders.Reflections.Main", "WaterReflect", false, true);
 		moveBool("Shaders.Reflections.Main", "WaterSkipPlanar", false, true);
 	}
+	if (version < 118) {
+		replace("Shaders.ShadowsInteriors.Main", "NearFade", 0.0, 12.0, false);
+	}
 	if (!changed.empty())
 		Logger::Log("UNOFFICIAL settings: old defaults saved by an earlier build moved to the new defaults: %s. "
 			"Change them in the menu and press Save if you want the old values back.", changed.c_str());

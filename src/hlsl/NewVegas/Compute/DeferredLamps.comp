@@ -755,9 +755,13 @@ vec4 PointShadowKeep(vec4 v, float nearK, float lightW) {
 
 float PointShadowAtlasBlocked(vec4 tile, vec3 v, float threshold, float nearK, float lightW) {
     float size = cb.psFocus.w;
-    vec2 p = (tile.xy + PointShadowOct(v) * tile.z) * size - 0.5;
-    vec2 f = fract(p);
-    vec4 s = textureGather(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), (p - f + 1.0) / size, 0).wzxy;
+    // Clamp strictly inside this lamp's tile [tileMin, tileMax] so textureGather never reads a neighbor lamp's tile on the octahedral fold edge.
+    vec2 tileMin = tile.xy * size - 0.5;
+    vec2 tileMax = tileMin + tile.z * size;
+    vec2 p = clamp(tileMin + PointShadowOct(v) * (tile.z * size), tileMin, tileMax);
+    vec2 base = min(floor(p), tileMax - 1.0);
+    vec2 f = clamp(p - base, 0.0, 1.0);
+    vec4 s = textureGather(sampler2D(t_shadowAtlas, NVR_SAMPLER(pc.linearSampler)), (base + 1.0) / size, 0).wzxy;
     vec4 blk = vec4(lessThanEqual(s, vec4(threshold))) * PointShadowKeep(s, nearK, lightW);
     return mix(mix(blk.x, blk.y, f.x), mix(blk.z, blk.w, f.x), f.y);
 }
@@ -829,9 +833,9 @@ float PointShadowDone(float cubeLit, float rayLit, float fade) {
     return mix(1.0, l, cb.psParams.x * abs(fade));
 }
 
-float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 normal, float att, float rtSlot, int loopIdx) {
+float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 surfacePos, float precPush, vec3 normal, float att, float rtSlot, int loopIdx) {
     if (!(light.w > 0.0)) return 1.0;
-    vec3 toPixel = worldPos - light.xyz;
+    vec3 toPixel = surfacePos - light.xyz;
     float len = length(toPixel);
     if (!(att > 0.0) || !(len * light.w < 1.0)) return 1.0;
 
@@ -843,7 +847,7 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
             return PointShadowDone(1.0, rayLit, fade);
         }
         if (cb.rtParams.x > 0.0 && rtSlot >= 0.0) {
-            rayLit = PointShadowTraced(rtSlot, worldPos);
+            rayLit = PointShadowTraced(rtSlot, surfacePos + normal * precPush);
             if (cb.rtParams.x < 1.5 && rayLit >= 0.0 && cb.rtParams.w < 0.5)
                 return mix(1.0, rayLit, cb.psParams.x * abs(fade));
         }
@@ -852,7 +856,8 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
     }
 #endif
 
-    vec3 p = toPixel + normal * (cb.psParams.z * len);
+    // Combine PrecisionBias and AutoNormalOffset via max() instead of summing both pushes (prevents corner light leaks/bands).
+    vec3 p = toPixel + normal * max(cb.psParams.z * len, precPush);
     float d = length(p) * light.w;
     float threshold = d - cb.psParams.y * d;
     float nearK = cb.psDebug.y > 0.0 ? 1.0 / (cb.psDebug.y * light.w) : 1.0e18;
@@ -863,7 +868,7 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
         float major = max(abs(dir.x), max(abs(dir.y), abs(dir.z)));
         float s = cb.psParams.w * major;
         if (HasFlag(kFlagPsMag)) {
-            s = max(s, clamp(len * inversesqrt(max(dot(worldPos, worldPos), 1.0e-8)) * cb.psFocus.x + cb.psFocus.y, 0.0, 1.0) * cb.psFocus.z * major);
+            s = max(s, clamp(len * inversesqrt(max(dot(surfacePos, surfacePos), 1.0e-8)) * cb.psFocus.x + cb.psFocus.y, 0.0, 1.0) * cb.psFocus.z * major);
         }
         if ((cb.psSoft.x + cb.psSoft.w > 0.0) && loopIdx < 2 && att > 0.35) {
             float wide = max(cb.psSoft.w * major, s);
@@ -943,13 +948,13 @@ float PointShadowCube(vec4 tile, vec4 light, float fade, vec3 worldPos, vec3 nor
     return PointShadowDone(lit, rayLit, fade);
 }
 
-float DLShadow(int lampIdx, vec3 shadowPos, vec3 smoothFacingN, float att, int loopIdx) {
+float DLShadow(int lampIdx, vec3 surfacePos, float precPush, vec3 smoothFacingN, float att, int loopIdx) {
     const int tileRow = int(cb.dlTable.y + 0.5);
     const vec4 sTile = texelFetch(t_lampTable, ivec2(lampIdx * 2, tileRow), 0);
 #ifdef DL_FAST_PATH
     if (sTile.z > 0.0) {
         const vec4 sLight = texelFetch(t_lampTable, ivec2(lampIdx * 2 + 1, tileRow), 0);
-        return PointShadowCube(sTile, sLight, sTile.w, shadowPos, smoothFacingN, att, -1.0, loopIdx);
+        return PointShadowCube(sTile, sLight, sTile.w, surfacePos, precPush, smoothFacingN, att, -1.0, loopIdx);
     }
 #else
     float rtId = -1.0;
@@ -957,13 +962,13 @@ float DLShadow(int lampIdx, vec3 shadowPos, vec3 smoothFacingN, float att, int l
         rtId = texelFetch(t_lampTable, ivec2(lampIdx, tileRow + 1), 0).y;
         if (cb.dlDebug.x > 7.5) {
             if (rtId < 0.0) return sTile.z > 0.0 ? 0.25 : 0.05;
-            const float t = PointShadowTraced(rtId, shadowPos);
+            const float t = PointShadowTraced(rtId, surfacePos + smoothFacingN * precPush);
             return t >= 0.0 ? 0.5 + 0.5 * t : t > -1.5 ? 0.15 : t < -3.5 ? 0.35 : 0.45;
         }
     }
     if (sTile.z > 0.0 || (HasFlag(kFlagRtCompiled) && rtId >= 0.0)) {
         const vec4 sLight = texelFetch(t_lampTable, ivec2(lampIdx * 2 + 1, tileRow), 0);
-        return PointShadowCube(sTile, sLight, sTile.w, shadowPos, smoothFacingN, att, rtId, loopIdx);
+        return PointShadowCube(sTile, sLight, sTile.w, surfacePos, precPush, smoothFacingN, att, rtId, loopIdx);
     }
 #endif
     return cb.dlGrid.w;
@@ -1170,7 +1175,8 @@ void main() {
     const vec3 surfacePos = (cb.dlShadow.w > 0.5) ? (view * useViewZ) : (ray * norm4.b);
     const vec3 smoothN = ShadowDecodeNormal(norm4.rg);
     const vec3 smoothFacingN = ShadowFacingNormal(smoothN, surfacePos);
-    const vec3 shadowPos = surfacePos + smoothFacingN * (norm4.b * cb.dlShadow.z);
+    const float precPush = norm4.b * cb.dlShadow.z;
+    const vec3 shadowPos = surfacePos + smoothFacingN * precPush;
 
     // Froxel lamp list lookup (exact integer coords)
     int base = 0;
@@ -1267,7 +1273,7 @@ void main() {
             const vec4 lp = texelFetch(t_lampTable, ivec2(lampIdx * 2, 0), 0);
             const vec3 lampCam = vec3(dot(vec4(lp.xyz, 1.0), cb.dlRows[0]), dot(vec4(lp.xyz, 1.0), cb.dlRows[1]), dot(vec4(lp.xyz, 1.0), cb.dlRows[2]));
             const float att = lp.w > 0.0 ? vanillaAtt(lampCam - shadowPos, lp.w) : 0.0;
-            const float sh = att > 0.0 ? DLShadow(lampIdx, shadowPos, smoothFacingN, att, 0) : 0.0;
+            const float sh = att > 0.0 ? DLShadow(lampIdx, surfacePos, precPush, smoothFacingN, att, 0) : 0.0;
             if (k == 0) dbg8.r = sh; else if (k == 1) dbg8.g = sh; else dbg8.b = sh;
         }
         const vec4 dst = imageLoad(i_scene, px);
@@ -1393,7 +1399,7 @@ void main() {
 #endif
         }
 
-        float sh = cb.dlDebug.y > 0.5 ? DLShadow(lampIdx, shadowPos, smoothFacingN, att, k) : 1.0;
+        float sh = cb.dlDebug.y > 0.5 ? DLShadow(lampIdx, surfacePos, precPush, smoothFacingN, att, k) : 1.0;
         if (HasFlag(kFlagLampSSS) && sh > 0.0) {
             const float lf = float(lampIdx);
             const vec4 pick = vec4(

@@ -464,7 +464,7 @@ namespace RtLampShadows {
 	inline UInt32 InstanceMask(NiGeometry* geometry, bool actor) {
 		if (actor || !geometry || TheShaderManager->GameState.isExterior) return 0;
 		if (LampFixtures::LampPart(geometry)) return MaskGlass;
-		if (LampFixtures::ModelIndexOf(geometry) >= 0) return MaskLampModel;
+		if (LampFixtures::ModelIndexOf(geometry) >= 0 || LampFixtures::FixtureIndexOf(geometry) >= 0) return MaskLampModel;
 		return 0;
 	}
 

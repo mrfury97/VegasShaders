@@ -104,6 +104,7 @@ namespace StalePresetValues {
 		{ "Shaders.ShadowsExteriors.Main", "TwoSidedCasters", 0.0f, 107 },
 		{ "Shaders.ShadowsInteriors.Main", "LightPoints", 10.0f, 105 },
 		{ "Shaders.ShadowsInteriors.Main", "DrawDistance", 2800.0f, 105 },
+		{ "Shaders.ShadowsInteriors.Main", "NearFade", 0.0f, 118 },
 	};
 
 	// Keys that moved (UpdateOldDefaults 61 and 67): the value goes to the new key. [Shaders.VolumetricLight.Main] NightStrength (64) has

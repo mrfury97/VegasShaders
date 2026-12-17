@@ -306,7 +306,16 @@ float DLShadow(float i, float3 position, float att, float4 uv4) {
     [branch] if (sTile.z > 0.0f) {
 #endif
         const float4 sLight = tex2Dlod(NVR_LampTable, float4(x + 1.0f / LIGHT_COMMON_TEXELS, tileY, 0.0f, 0.0f));
+#if defined(DL_SHADOW_PASS) && DL_SHADOW_PASS
+        const float4 n4 = tex2Dlod(DL_Normals, uv4);
+        const float3 facingN = ShadowFacingNormal(ShadowDecodeNormal(n4.rg), position);
+        // Undo the smaller of PrecisionBias (already in position) and AutoNormalOffset so they combine as max() instead of summing.
+        const float precPush = n4.b * DL_Shadow.z;
+        const float autoPush = NVR_PointShadowParams.z * length(position - sLight.xyz);
+        shadow = PointShadowCube(sTile, sLight, sTile.w, position - facingN * min(precPush, autoPush), facingN, att POINT_SHADOW_RT_ARG(rtId));	// (fd-roofedge: view-faced, above)
+#else
         shadow = PointShadowCube(sTile, sLight, sTile.w, position, ShadowFacingNormal(ShadowDecodeNormal(tex2Dlod(DL_Normals, uv4).rg), position), att POINT_SHADOW_RT_ARG(rtId));	// (fd-roofedge: view-faced, above)
+#endif
     }
     return shadow;
 }
