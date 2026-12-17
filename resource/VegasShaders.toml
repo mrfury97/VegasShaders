@@ -641,8 +641,8 @@ AlbedoFallbackCap = 0.028481
 AmbientFloor = 0.112091
 AmbientFloorInterior = 0.247253
 AmbientFloorNight = -1.0
-AmbientReplace = 0.0
-AmbientReplaceInterior = 0.0
+AmbientReplace = 0.8
+AmbientReplaceInterior = 0.6
 AmbientReplaceNight = -1.0
 BlurRadius = 0.961515
 BrightnessFade = 0.10989
@@ -652,7 +652,7 @@ ComputeGIStrength = 20.0
 ComputeGITest = 0
 ComputeGIThickness = 20.0
 ComputeGIThinOcclusion = false
-DarkestOcclusion = 0.470879
+DarkestOcclusion = 0.12
 DebugGIExposure = 0.01
 DebugView = 0
 DrawDistance = 50000.0
@@ -661,7 +661,7 @@ ExteriorBalance = true
 GIGrassBlur = true
 GISingleHistory = true
 GridBlocking = 0.0
-GridBounce = 7.78912
+GridBounce = 0.0
 GridCellSize = 800.0
 GridColour = 0.566791
 GridFine = true
@@ -789,7 +789,7 @@ RayCount = 2
 RoomGIGlow = 1.0
 RtFarFade = true
 SampleLockFix = true
-Sky = false
+Sky = true
 SkyDistance = 800.0
 SkyInsideFix = true
 SkyMissNightAmbient = -1.0
@@ -2619,7 +2619,7 @@ LightRadiusMult = 1.5
 MaskSkipFar = true
 MinRadius = 10.0
 Misc = true
-NearFade = 0.0
+NearFade = 12.0
 PlayerInsideLamp = true
 PlayerLampMargin = 16.0
 PlayerShadowFirstPerson = false
@@ -2630,7 +2630,7 @@ ShadowCubeMapSize = 512
 SkinnedAlphaTest = true
 Statics = true
 TorchesCastShadows = true
-TwoSidedCasters = true
+TwoSidedCasters = false
 UseCastShadowFlag = false
 
 [_Shaders.ShadowsInteriors.RT]
@@ -3627,6 +3627,6 @@ Strength = 0.75
 
 
 [_Unofficial]
-SettingsVersion = 117
+SettingsVersion = 118
 
 
