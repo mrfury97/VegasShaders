@@ -196,7 +196,8 @@ namespace FrameWarpMath {
 		}
 
 		// Feed frame N's consumed hardware counts (lX, lY from DirectInput) and measured camera turn (dYawRight, dPitchUp).
-		void Observe(int64_t consumedDX, int64_t consumedDY, float actualDYawRight, float actualDPitchUp, bool allow) {
+		// atPitchClamp: true when camera is near straight-up/straight-down pitch limit so vertical mouse motion doesn't trip freeze.
+		void Observe(int64_t consumedDX, int64_t consumedDY, float actualDYawRight, float actualDPitchUp, bool allow, bool atPitchClamp = false) {
 			if (!allow) {
 				OnCutOrMenu();
 				return;
@@ -214,7 +215,7 @@ namespace FrameWarpMath {
 			const bool yMoved = absY >= 4;
 			const bool xZero  = std::fabs(actualDYawRight) < 1.5e-4f;
 			const bool yZero  = std::fabs(actualDPitchUp) < 1.5e-4f;
-			if ((xMoved && xZero) || (yMoved && yZero && !xMoved)) {
+			if ((xMoved && xZero) || (yMoved && yZero && !xMoved && !atPitchClamp)) {
 				frozenFrames++;
 				cameraDriven = false;
 				return;

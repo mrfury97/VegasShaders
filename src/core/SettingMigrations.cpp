@@ -870,6 +870,15 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 	if (version < 118) {
 		replace("Shaders.ShadowsInteriors.Main", "NearFade", 0.0, 12.0, false);
 	}
+	if (version < 119) {
+		auto moveBool = [&](const char* section, const char* key, bool from, bool to) {
+			tomlValue* saved = UserSection(section);
+			if (!saved || !saved->is_table() || !saved->contains(key) || !saved->at(key).is_boolean() || saved->at(key).as_boolean() != from) return;
+			(*saved)[key] = to;
+			changed += std::string(changed.empty() ? "" : ", ") + section + "." + key + (to ? " false -> true" : " true -> false");
+		};
+		moveBool("Shaders.TAA.FrameWarp", "Enabled", true, false);
+	}
 	if (!changed.empty())
 		Logger::Log("UNOFFICIAL settings: old defaults saved by an earlier build moved to the new defaults: %s. "
 			"Change them in the menu and press Save if you want the old values back.", changed.c_str());

@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 #define NVR_DLSS_MAGIC            0x53534C44u   // 'DLSS'
-#define NVR_DLSS_PROTOCOL_VERSION 4u   // 2026-10-30 (2): RR; 2026-11-01 (3): bias mask; 2026-12-16 (4): Reflex 2 Frame Warp (Latewarp)
+#define NVR_DLSS_PROTOCOL_VERSION 5u   // 2026-10-30 (2): RR; 2026-11-01 (3): bias mask; 2026-12-16 (4): Reflex 2 Frame Warp; 2026-12-18 (5): helper Raw Input mouse sink + separate Latewarp GPU timing
 #define NVR_DLSS_FRAME_RING       16u           // per-frame values kept; NVR never runs more than a few frames ahead
 
 // File mapping and event names: <base> is passed to the helper as "--shm <base>"; the events are <base>-frame (auto-reset,
@@ -186,7 +186,12 @@ struct NvrDlssShared {
 	volatile uint32_t	latewarpAvailable;   // 1: Reflex 2 Frame Warp (NGX feature 15) ready on this GPU; 0: unavailable
 	volatile uint32_t	latewarpEvaluated;   // Frame Warp frames evaluated by the helper
 	volatile int32_t	latewarpResult;      // last Latewarp NGX result code (0 = none)
-	uint32_t			latewarpPad;
+	// ---- protocol 5 (2026-12-18), written by the helper (out-of-process Raw Input mouse sink + separate Latewarp GPU timing)
+	volatile uint32_t	rawMouseActive;      // 1: helper's separate-process RIDEV_INPUTSINK mouse listener is active (zero DirectInput conflict)
+	volatile int64_t	rawMouseX;           // monotonic raw hardware mouse X counts accumulated in helper process
+	volatile int64_t	rawMouseY;           // monotonic raw hardware mouse Y counts accumulated in helper process
+	volatile uint32_t	latewarpGpuUsLast;   // Frame Warp GPU pass time (separate from DLSS gpuTimeUsLast), microseconds
+	volatile uint32_t	latewarpGpuUsAvg;    // average of the last 64 Frame Warp passes
 	char				message[512];        // the last status line, NUL-terminated (the helper's log has them all)
 
 	// ---- written by NVR
@@ -197,5 +202,5 @@ struct NvrDlssShared {
 #ifdef __cplusplus
 static_assert(sizeof(NvrDlssImageDesc) == 56, "NvrDlssImageDesc layout");
 static_assert(sizeof(NvrDlssFrame) == 208, "NvrDlssFrame layout");
-static_assert(sizeof(NvrDlssShared) == 4728, "NvrDlssShared layout (the same in the 32-bit and the 64-bit build)");
+static_assert(sizeof(NvrDlssShared) == 4752, "NvrDlssShared layout (the same in the 32-bit and the 64-bit build)");
 #endif

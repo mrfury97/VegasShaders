@@ -733,15 +733,18 @@ namespace {
 		VkCommandPool	pool = VK_NULL_HANDLE;
 		VkCommandBuffer	cmd[kCmdRing] = {};
 		uint64_t		cmdFrame[kCmdRing] = {};
+		bool			cmdIsLatewarp[kCmdRing] = {};
 		VkQueryPool		queries = VK_NULL_HANDLE;
 		VkBuffer		marker = VK_NULL_HANDLE;
 		VkDeviceMemory	markerMemory = VK_NULL_HANDLE;
 		bool			markerReady = false;
 		uint32_t		mode = NVR_DLSS_MODE_PASSTHROUGH;
-		uint64_t		gpuUs[64] = {}, responseUs[64] = {};
+		uint64_t		gpuUs[64] = {}, lwGpuUs[64] = {}, responseUs[64] = {};
 		double			inputsWaitMsSum = 0.0, inputsWaitMsMax = 0.0;	// UNOFFICIAL 2026-10-30: --wait cpu's waits for the game's inputs
 		uint32_t		inputsWaitCount = 0;
-		uint32_t		gpuCount = 0, responseCount = 0;
+		uint32_t		gpuCount = 0, lwGpuCount = 0, responseCount = 0;
+		HANDLE			rawMouseThread = nullptr;
+		DWORD			rawMouseThreadId = 0;
 		bool			loggedFirst = false;
 		// UNOFFICIAL 2026-10-30 protocol 2: the images NVR made (4, or 8 with the RR guides) and whether RR frames can come.
 		uint32_t		imageCount = NVR_DLSS_IMAGE_COUNT_SR;
@@ -1866,6 +1869,92 @@ namespace {
 			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
 	}
 
+	// UNOFFICIAL 2026-12-18 protocol 5: out-of-process Raw Input mouse sink for Reflex 2 Frame Warp.
+	// Win32 RegisterRawInputDevices is per-process per (UsagePage, Usage); registering (0x01, 0x02) inside FalloutNV.exe
+	// overwrote dinput8.dll's internal DIEmWin registration and froze FNV's mouse. Running RIDEV_INPUTSINK inside this
+	// separate 64-bit helper process gives hardware mouse deltas in parallel with zero DirectInput / NVSE conflict.
+	struct RawMouseStartArgs {
+		HANDLE readyEvent = nullptr;
+	};
+
+	DWORD WINAPI RawMouseThreadProc(LPVOID param) {
+		RawMouseStartArgs* args = static_cast<RawMouseStartArgs*>(param);
+		HINSTANCE inst = GetModuleHandleW(nullptr);
+		const wchar_t* const kClass = L"NvrDlssRawMouseSink";
+		WNDCLASSW wc = {};
+		wc.lpfnWndProc = DefWindowProcW;
+		wc.hInstance = inst;
+		wc.lpszClassName = kClass;
+		RegisterClassW(&wc);
+
+		HWND hwnd = CreateWindowExW(0, kClass, L"NvrDlssRawMouse", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
+		if (!hwnd) {
+			Log("Reflex 2 Frame Warp: helper CreateWindowExW failed (Win32 error %lu); raw mouse sink inactive", GetLastError());
+			if (args && args->readyEvent) SetEvent(args->readyEvent);
+			return 0;
+		}
+		RAWINPUTDEVICE rid = {};
+		rid.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+		rid.usUsage     = 0x02; // HID_USAGE_GENERIC_MOUSE
+		rid.dwFlags     = RIDEV_INPUTSINK;
+		rid.hwndTarget  = hwnd;
+		if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+			Log("Reflex 2 Frame Warp: helper RegisterRawInputDevices failed (Win32 error %lu); raw mouse sink inactive", GetLastError());
+			DestroyWindow(hwnd);
+			if (args && args->readyEvent) SetEvent(args->readyEvent);
+			return 0;
+		}
+		if (g_shared) InterlockedExchange((volatile LONG*)&g_shared->rawMouseActive, 1);
+		Log("Reflex 2 Frame Warp: out-of-process Raw Input mouse sink active (thread %lu, zero DirectInput conflict)",
+			(unsigned long)GetCurrentThreadId());
+		if (args && args->readyEvent) SetEvent(args->readyEvent);
+
+		MSG msg = {};
+		uint8_t buf[128];
+		while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+			if (msg.message == WM_INPUT && g_shared) {
+				UINT sz = sizeof(buf);
+				if (GetRawInputData((HRAWINPUT)msg.lParam, RID_INPUT, buf, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1) {
+					const RAWINPUT* ri = reinterpret_cast<const RAWINPUT*>(buf);
+					if (ri->header.dwType == RIM_TYPEMOUSE && (ri->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+						if (ri->data.mouse.lLastX) InterlockedAdd64((volatile LONG64*)&g_shared->rawMouseX, (LONG64)ri->data.mouse.lLastX);
+						if (ri->data.mouse.lLastY) InterlockedAdd64((volatile LONG64*)&g_shared->rawMouseY, (LONG64)ri->data.mouse.lLastY);
+					}
+				}
+			} else {
+				TranslateMessage(&msg);
+				DispatchMessageW(&msg);
+			}
+		}
+
+		if (g_shared) InterlockedExchange((volatile LONG*)&g_shared->rawMouseActive, 0);
+		rid.dwFlags = RIDEV_REMOVE;
+		rid.hwndTarget = nullptr;
+		RegisterRawInputDevices(&rid, 1, sizeof(rid));
+		DestroyWindow(hwnd);
+		return 0;
+	}
+
+	void StartRawMouseSink(Helper& h) {
+		if (h.rawMouseThread) return;
+		RawMouseStartArgs args = {};
+		args.readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		h.rawMouseThread = CreateThread(nullptr, 64 * 1024, RawMouseThreadProc, &args, 0, &h.rawMouseThreadId);
+		if (h.rawMouseThread && args.readyEvent) {
+			WaitForSingleObject(args.readyEvent, 1000);
+		}
+		if (args.readyEvent) CloseHandle(args.readyEvent);
+	}
+
+	void StopRawMouseSink(Helper& h) {
+		if (!h.rawMouseThread) return;
+		if (h.rawMouseThreadId) PostThreadMessageW(h.rawMouseThreadId, WM_QUIT, 0, 0);
+		WaitForSingleObject(h.rawMouseThread, 500);
+		CloseHandle(h.rawMouseThread);
+		h.rawMouseThread = nullptr;
+		h.rawMouseThreadId = 0;
+	}
+
 	uint32_t Average(const uint64_t* values, uint32_t count) {
 		const uint32_t n = std::min(count, 64u);
 		if (!n) return 0;
@@ -1891,9 +1980,15 @@ namespace {
 			if (vkGetQueryPoolResults(h.vk.device, h.queries, slot * 2, 2, sizeof(stamps), stamps, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
 				const uint64_t mask = h.vk.timestampBits >= 64 ? ~0ull : ((1ull << h.vk.timestampBits) - 1);
 				const double us = (double)((stamps[1] - stamps[0]) & mask) * h.vk.properties.limits.timestampPeriod / 1000.0;
-				h.gpuUs[h.gpuCount++ % 64] = (uint64_t)us;
-				g_shared->gpuTimeUsLast = (uint32_t)us;
-				g_shared->gpuTimeUsAvg = Average(h.gpuUs, h.gpuCount);
+				if (h.cmdIsLatewarp[slot]) {
+					h.lwGpuUs[h.lwGpuCount++ % 64] = (uint64_t)us;
+					g_shared->latewarpGpuUsLast = (uint32_t)us;
+					g_shared->latewarpGpuUsAvg = Average(h.lwGpuUs, h.lwGpuCount);
+				} else {
+					h.gpuUs[h.gpuCount++ % 64] = (uint64_t)us;
+					g_shared->gpuTimeUsLast = (uint32_t)us;
+					g_shared->gpuTimeUsAvg = Average(h.gpuUs, h.gpuCount);
+				}
 			}
 		}
 		return true;
@@ -2062,6 +2157,7 @@ namespace {
 		submit.pSignalSemaphores = &h.outputReady;
 		VK_CHECK(vkQueueSubmit(h.vk.queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit");
 		h.cmdFrame[slot] = frame;
+		h.cmdIsLatewarp[slot] = latewarpFrame;
 
 		// The response: from when this frame could go (NVR's write; with --wait cpu, the game's inputs ready if that came later) to its
 		// submission (UNOFFICIAL 2026-10-30: under --wait cpu the frames are taken in turn, so NVR's write alone would count the wait for
@@ -2117,14 +2213,15 @@ namespace {
 			h.inputsWaitCount = 0;
 		}
 		if ((frame % 600) == 0) {
-			char extra[128] = "";
+			char extra[192] = "";
 			if (h.rrWanted && h.latewarpWanted)
-				snprintf(extra, sizeof(extra), ", %u RR (%s), %u FrameWarp (%s)", g_shared->rrEvaluated, g_shared->rrAvailable ? "available" : "off",
-					g_shared->latewarpEvaluated, g_shared->latewarpAvailable ? "available" : "off");
+				snprintf(extra, sizeof(extra), ", %u RR (%s), %u FrameWarp (%s, %.3f ms GPU)", g_shared->rrEvaluated, g_shared->rrAvailable ? "available" : "off",
+					g_shared->latewarpEvaluated, g_shared->latewarpAvailable ? "available" : "off", g_shared->latewarpGpuUsAvg / 1000.0);
 			else if (h.rrWanted)
 				snprintf(extra, sizeof(extra), ", %u RR (%s)", g_shared->rrEvaluated, g_shared->rrAvailable ? "available" : "off");
 			else if (h.latewarpWanted)
-				snprintf(extra, sizeof(extra), ", %u FrameWarp (%s)", g_shared->latewarpEvaluated, g_shared->latewarpAvailable ? "available" : "off");
+				snprintf(extra, sizeof(extra), ", %u FrameWarp (%s, %.3f ms GPU)", g_shared->latewarpEvaluated,
+					g_shared->latewarpAvailable ? "available" : "off", g_shared->latewarpGpuUsAvg / 1000.0);
 			Log("frame %llu: %llu submitted, helper GPU %.3f ms avg, response %.3f ms avg (max %.3f), %u overwritten, %u DLSS%s",
 				(unsigned long long)frame, (unsigned long long)g_shared->framesSubmitted, g_shared->gpuTimeUsAvg / 1000.0,
 				g_shared->responseUsAvg / 1000.0, g_shared->responseUsMax / 1000.0, g_shared->paramMismatches, g_shared->dlssEvaluated, extra);
@@ -2275,6 +2372,7 @@ namespace {
 			snprintf(extraNote, sizeof(extraNote), ", Ray Reconstruction %s", shared->rrAvailable ? "available" : "not available");
 		else if (h.latewarpWanted)
 			snprintf(extraNote, sizeof(extraNote), ", Frame Warp %s", shared->latewarpAvailable ? "available" : "not available");
+		if (h.latewarpWanted && shared->latewarpAvailable) StartRawMouseSink(h);
 		Status("ready: %s on %s (%ux%u -> %ux%u)%s", modeName, h.vk.properties.deviceName,
 			shared->inputWidth, shared->inputHeight, shared->displayWidth, shared->displayHeight, extraNote);
 		SetState(NVR_DLSS_STATE_READY);
@@ -2307,6 +2405,7 @@ namespace {
 			}
 		}
 	done:
+		StopRawMouseSink(h);
 		if (shared->state != NVR_DLSS_STATE_FAILED) SetState(NVR_DLSS_STATE_EXITED);
 		Log("exit after %llu frames%s", (unsigned long long)shared->framesSubmitted, parentGone ? " (the game is gone)" : "");
 		// No vkDeviceWaitIdle / NGX shutdown here: a submission may still wait for a signal the game will never send (it exited);

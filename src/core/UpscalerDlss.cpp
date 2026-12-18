@@ -327,6 +327,8 @@ namespace {
 		IDirect3DTexture9*	Output() const override { return usedSelf ? output.Texture : Upscaler::Fsr31()->Output(); }
 		bool				Failed() const override { return (state == Running && activeMode != NVR_DLSS_MODE_LATEWARP_ONLY) ? false : Upscaler::Fsr31()->Failed(); }
 		bool				Evaluate(IDirect3DDevice9* Device, const Upscaler::Inputs& In) override;
+		void				SetLatewarpWanted(bool Wanted);
+		bool				ReadLatewarpRawMouse(int64_t& outX, int64_t& outY) const;
 		void				WarmupLatewarp(IDirect3DSurface9* RenderTarget, bool DlssWanted);
 		void				OnDlssDisabled(bool FrameWarpWanted);
 		bool				EvaluateLatewarp(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget,
@@ -497,8 +499,9 @@ namespace {
 		bool		maskReady = false;			// this start gave the helper the mask (NVR_DLSS_FEATURE_BIAS_MASK)
 		bool		maskThisFrame = false;		// Record wrote this frame's mask (NVR_DLSS_FRAME_BIAS_MASK)
 		bool		maskFirstLogged = false;
-		// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (protocol 4, NGX feature 15): runs inside the active DLSS helper or standalone
-		// (NVR_DLSS_MODE_LATEWARP_ONLY) when DLSS upscaling is off.
+		// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (protocol 4/5, NGX feature 15): runs inside the active DLSS helper or standalone
+		// (NVR_DLSS_MODE_LATEWARP_ONLY) when DLSS upscaling is off. Protocol 5 gates VRAM allocation on lwWanted.
+		bool		lwWanted = false;
 		bool		lwOff = false;
 		bool		lwImages = false;
 		bool		lwFailed = false;
@@ -679,9 +682,9 @@ namespace {
 		}
 		rrImages = imageCount == NVR_DLSS_IMAGE_COUNT;
 		maskReady = MakeMask(In);	// UNOFFICIAL 2026-11-01 protocol 3 (false: no mask, logged; DLSS as before)
-		// UNOFFICIAL 2026-12-16 protocol 4: Reflex 2 Frame Warp images if nvngx_latewarp.dll sits beside the helper.
+		// UNOFFICIAL 2026-12-16 protocol 4/5: Reflex 2 Frame Warp images only when FrameWarp is enabled AND nvngx_latewarp.dll sits beside the helper.
 		lwImages = false;
-		if (!passThrough && !lwOff) {
+		if (!passThrough && !lwOff && lwWanted) {
 			if (FileExists(helperDir + L"\\nvngx_latewarp.dll")) {
 				lwImages = MakeLatewarpResources(In.DisplayWidth, In.DisplayHeight);
 			} else if (!lwDllReported) {
@@ -1596,8 +1599,30 @@ namespace {
 		return true;
 	}
 
+	void DlssUpscaler::SetLatewarpWanted(bool Wanted) {
+		if (Wanted == lwWanted) return;
+		lwWanted = Wanted;
+		if (state == Starting || state == Running) {
+			if (activeMode == NVR_DLSS_MODE_LATEWARP_ONLY && !Wanted) {
+				Stop("FrameWarp turned off");
+				state = Idle;
+			} else if (activeMode == NVR_DLSS_MODE_DLSS && ((Wanted && !lwImages && !lwOff) || (!Wanted && lwImages))) {
+				Stop(Wanted ? "FrameWarp turned on" : "FrameWarp turned off");
+				state = Idle;
+			}
+		}
+	}
+
+	bool DlssUpscaler::ReadLatewarpRawMouse(int64_t& outX, int64_t& outY) const {
+		if (state != Running || !shared || InterlockedCompareExchange((volatile LONG*)&tripped, 0, 0) != 0) return false;
+		if (InterlockedCompareExchange((volatile LONG*)&shared->rawMouseActive, 0, 0) == 0) return false;
+		outX = InterlockedCompareExchange64((volatile LONG64*)&shared->rawMouseX, 0, 0);
+		outY = InterlockedCompareExchange64((volatile LONG64*)&shared->rawMouseY, 0, 0);
+		return true;
+	}
+
 	void DlssUpscaler::WarmupLatewarp(IDirect3DSurface9* RenderTarget, bool DlssWanted) {
-		if (lwOff || !RenderTarget) return;
+		if (lwOff || !lwWanted || !RenderTarget) return;
 		if (state == Idle) {
 			if (DlssWanted && !dlssOff) return;	// let DLSS start the combined DLSS + FrameWarp helper
 			D3DSURFACE_DESC rtDesc = {};
@@ -1732,6 +1757,8 @@ namespace Upscaler {
 	bool RayReconstructionWantsRaw() { return TheDlss.RrWantsRaw(); }
 	void RayReconstructionPlan(bool Planned) { TheDlss.RrPlan(Planned); }
 	void RayReconstructionDelivered() { TheDlss.RrDelivered(); }
+	void SetLatewarpWanted(bool Wanted) { TheDlss.SetLatewarpWanted(Wanted); }
+	bool ReadLatewarpRawMouse(int64_t& outX, int64_t& outY) { return TheDlss.ReadLatewarpRawMouse(outX, outY); }
 	void WarmupLatewarp(IDirect3DSurface9* RenderTarget, bool DlssWanted) { TheDlss.WarmupLatewarp(RenderTarget, DlssWanted); }
 	void OnDlssDisabled(bool FrameWarpWanted) { TheDlss.OnDlssDisabled(FrameWarpWanted); }
 	bool EvaluateLatewarp(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget,

@@ -1297,9 +1297,9 @@ static void TestGrassShaderInvarianceAndParity() {
 static void TestFrameWarpMathAndProtocol() {
 	using namespace FrameWarpMath;
 
-	// 1. Protocol v4 struct & layout invariants
-	static_assert(NVR_DLSS_PROTOCOL_VERSION == 4u, "Protocol version must be 4");
-	static_assert(sizeof(NvrDlssShared) == 4728u, "NvrDlssShared size mismatch");
+	// 1. Protocol v5 struct & layout invariants (helper out-of-process Raw Input mouse sink + separate Latewarp GPU timing)
+	static_assert(NVR_DLSS_PROTOCOL_VERSION == 5u, "Protocol version must be 5");
+	static_assert(sizeof(NvrDlssShared) == 4752u, "NvrDlssShared size mismatch");
 	static_assert(NVR_DLSS_MODE_LATEWARP_ONLY == 2u, "NVR_DLSS_MODE_LATEWARP_ONLY must be 2");
 	static_assert(NVR_DLSS_FEATURE_LATEWARP == 4u, "NVR_DLSS_FEATURE_LATEWARP must be 4");
 	static_assert(NVR_DLSS_FRAME_LATEWARP == 4u && NVR_DLSS_FRAME_LATEWARP_MASK == 8u, "Latewarp frame flags mismatch");
@@ -1403,6 +1403,10 @@ static void TestFrameWarpMathAndProtocol() {
 		// Resuming camera movement restores cameraDriven immediately
 		cal.Observe(20, 0, 20 * trueSensX, 0.0f, true);
 		CHECK(cal.cameraDriven && cal.PredictTurn(10, 0, predYaw, predPitch), "Camera movement must unfreeze calibrator");
+
+		// Pitch-clamp guard: vertical mouse motion at zenith/nadir pitch clamp must NOT falsely freeze cameraDriven
+		cal.Observe(0, 25, 0.0f, 0.0f, true, /*atPitchClamp=*/true);
+		CHECK(cal.cameraDriven && cal.frozenFrames == 0, "Pitch-clamp vertical input must not trip freeze detector");
 	}
 
 	std::printf("PASS: TestFrameWarpMathAndProtocol\n");

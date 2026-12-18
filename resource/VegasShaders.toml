@@ -2999,7 +2999,7 @@ WeaponReactive = 1.0
 
 [_Shaders.TAA.FrameWarp]
 DebugForceYawDeg = 0.0
-Enabled = true
+Enabled = false
 MaskFirstPerson = true
 MaxAngleDeg = 6.9
 
@@ -3627,6 +3627,6 @@ Strength = 0.75
 
 
 [_Unofficial]
-SettingsVersion = 118
+SettingsVersion = 119
 
 

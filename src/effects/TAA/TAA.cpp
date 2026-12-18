@@ -173,8 +173,9 @@ void TAAEffect::UpdateSettings() {
 		// UNOFFICIAL 2026-11-15 (rt-denoise-inputs, docs/next/RT-DENOISE-INPUTS.md) test only, live: PSR motion at flat path-traced mirrors (a missing key: off)
 		RRSettings.MirrorMotion = TheSettingManager->Config.FillNode(&node, "Main.Main.RayTracing", "RRMirrorMotion") && node.BoolValue;
 	}
+	const bool fwWanted = TheSettingManager->GetSettingI("Shaders.TAA.FrameWarp", "Enabled") != 0;
+	Upscaler::SetLatewarpWanted(fwWanted);
 	if (!Enabled || !dlss) {
-		const bool fwWanted = TheSettingManager->GetSettingI("Shaders.TAA.FrameWarp", "Enabled") != 0;
 		Upscaler::OnDlssDisabled(fwWanted);
 	}
 }

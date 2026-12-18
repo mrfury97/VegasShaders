@@ -131,8 +131,12 @@ namespace Upscaler {
 	// effect runs exactly its old path.
 	bool		RayReconstructionWantsRaw();
 
-	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (protocol 4): evaluates NGX feature 15 (nvngx_latewarp.dll) via NvrDlssHelper.exe
+	// UNOFFICIAL 2026-12-16 Reflex 2 Frame Warp (protocol 4/5): evaluates NGX feature 15 (nvngx_latewarp.dll) via NvrDlssHelper.exe
 	// on the finished hudless RenderTarget right before HUD drawing. Works alongside DLSS/RR or standalone when DLSS is off.
+	// Protocol 5 (2026-12-18): SetLatewarpWanted gates VRAM allocation & live toggle; ReadLatewarpRawMouse reads the helper's
+	// out-of-process RIDEV_INPUTSINK mouse counters (zero interference with FalloutNV.exe's DirectInput8).
+	void		SetLatewarpWanted(bool Wanted);
+	bool		ReadLatewarpRawMouse(int64_t& outX, int64_t& outY);
 	void		WarmupLatewarp(IDirect3DSurface9* RenderTarget, bool DlssWanted);
 	void		OnDlssDisabled(bool FrameWarpWanted);
 	bool		EvaluateLatewarp(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget,
