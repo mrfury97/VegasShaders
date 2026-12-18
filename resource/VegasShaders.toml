@@ -169,7 +169,7 @@ GpuDrivenWorldOuterRing = 9
 GpuDrivenWorldOuterTexMax = 1024
 GpuDrivenWorldTwoPass = true
 GrassTiming = 0
-HiddenObjectCulling = false
+HiddenObjectCulling = true
 HiddenObjectCullingMaxAge = 4
 IOWorker2 = 1
 InteriorShadowFold = true
@@ -198,7 +198,7 @@ NvrDxvkStencil = true
 NvrDxvkTestSuffix = ""
 NvrDxvkVariants = true
 NvrSm6Shaders = false
-Occlusion = 1
+Occlusion = 0
 OcclusionDebug = 0
 OcclusionWorker = true
 ParallelShaderCompile = true
@@ -508,7 +508,7 @@ VramWatch = true
 
 [_Main.Main.ReducedQuality]
 AOLowRes = false
-CachedDistantShadows = false
+CachedDistantShadows = true
 CheapReflections = false
 CheapUnderwaterTerrain = false
 FXAA = false
@@ -1603,6 +1603,14 @@ Strength = 0.218935
 
 [_Shaders.Grass.Status]
 Enabled = true
+
+[_Shaders.Grass.StutterFix]
+Budget = 150
+Enabled = true
+KeepOffscreen = true
+MemoEmpty = true
+NearRadius = 3000.0
+SkipTurnOnly = true
 
 [_Shaders.Grass.Wind]
 Direction = 0.0
