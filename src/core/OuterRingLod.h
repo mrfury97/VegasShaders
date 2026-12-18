@@ -182,6 +182,7 @@ namespace detail {
 	inline bool                                     LoggedVramBudgetCap = false;
 	inline std::vector<int32_t>                     PendingTexIds;
 	inline std::vector<int32_t>                     RetryTexIds;
+	inline std::vector<int32_t>                     PendingRebindTexIds;
 	inline std::vector<int32_t>                     FreeTexIds;
 	inline std::vector<uint32_t>                    FreeTerrainSlots;
 	inline std::vector<uint32_t>                    FreeGrassSlots;
@@ -271,7 +272,7 @@ namespace detail {
 		if (gov.valid) {
 			if (gov.pressure >= AssetBank::VramPressure::OverBudget && maxDim > 256u)
 				maxDim = 256u;
-			else if (gov.pressure >= AssetBank::VramPressure::Critical && maxDim > 512u)
+			else if (gov.pressure >= AssetBank::VramPressure::Elevated && maxDim > 512u)
 				maxDim = 512u;
 		}
 		return maxDim;
@@ -429,6 +430,7 @@ namespace detail {
 		TexPathToId.clear();
 		PendingTexIds.clear();
 		RetryTexIds.clear();
+		PendingRebindTexIds.clear();
 		FreeTexIds.clear();
 		MatCache.clear();
 		ResetSlotPools();
@@ -820,6 +822,7 @@ namespace detail {
 	namespace detail {
 		inline void RebindBindlessTextures() {
 			NeedBindlessRebind = false;
+			PendingRebindTexIds.clear();
 			if (!AssetExt) return;
 			for (size_t id = 0; id < Textures.size(); id++) {
 				TexEntry& te = Textures[id];
@@ -830,22 +833,23 @@ namespace detail {
 					if (SUCCEEDED(hr) && newSlot != 0u) {
 						te.slot = newSlot;
 					} else {
-						te.slot      = 0u;
-						te.ready     = false;
-						te.requested = false;
-						te.reqId     = 0;
-						te.submitMs  = 0;
-						te.image->Release();
-						te.image = nullptr;
-						if (te.remoteId) {
-							AssetBank::ReleaseRemoteResource(te.remoteId);
-							te.remoteId = 0;
-						}
-						LiveTexVramBytes = (LiveTexVramBytes >= te.vramBytes) ? (LiveTexVramBytes - te.vramBytes) : 0ull;
-						te.vramBytes = 0;
+						te.slot = 0u;
 						if (hr == D3DERR_OUTOFVIDEOMEMORY) {
-							RetryTexIds.push_back((int32_t)id);
+							PendingRebindTexIds.push_back((int32_t)id);
+							BindlessRetryHoldUntilMs = GetTickCount64() + 1000ull;
 						} else {
+							te.ready     = false;
+							te.requested = false;
+							te.reqId     = 0;
+							te.submitMs  = 0;
+							te.image->Release();
+							te.image = nullptr;
+							if (te.remoteId) {
+								AssetBank::ReleaseRemoteResource(te.remoteId);
+								te.remoteId = 0;
+							}
+							LiveTexVramBytes = (LiveTexVramBytes >= te.vramBytes) ? (LiveTexVramBytes - te.vramBytes) : 0ull;
+							te.vramBytes = 0;
 							te.failed = true;
 						}
 					}
@@ -996,6 +1000,45 @@ namespace detail {
 		}
 
 		detail::DrainPendingTextures(outBindlessFull);
+		if (!detail::PendingRebindTexIds.empty() && detail::AssetExt && GetTickCount64() >= detail::BindlessRetryHoldUntilMs) {
+			uint32_t tried = 0u;
+			for (size_t i = 0; i < detail::PendingRebindTexIds.size() && tried < 64u; ) {
+				const int32_t id = detail::PendingRebindTexIds[i];
+				if (id < 0 || (size_t)id >= detail::Textures.size() || !detail::Textures[id].ready || !detail::Textures[id].image) {
+					detail::PendingRebindTexIds[i] = detail::PendingRebindTexIds.back();
+					detail::PendingRebindTexIds.pop_back();
+					continue;
+				}
+				detail::TexEntry& te = detail::Textures[id];
+				UINT newSlot = 0;
+				const HRESULT hr = detail::AssetExt->RegisterSharedImage(te.image, FALSE, &newSlot);
+				tried++;
+				if (SUCCEEDED(hr) && newSlot != 0u) {
+					te.slot = newSlot;
+					detail::StaticTexDirty = true;
+					detail::PendingRebindTexIds[i] = detail::PendingRebindTexIds.back();
+					detail::PendingRebindTexIds.pop_back();
+				} else if (hr == D3DERR_OUTOFVIDEOMEMORY) {
+					if (outBindlessFull) *outBindlessFull = true;
+					detail::BindlessRetryHoldUntilMs = GetTickCount64() + 1000ull;
+					break;
+				} else {
+					te.slot = 0u;
+					te.ready = false;
+					te.failed = true;
+					te.image->Release();
+					te.image = nullptr;
+					if (te.remoteId) {
+						AssetBank::ReleaseRemoteResource(te.remoteId);
+						te.remoteId = 0;
+					}
+					detail::LiveTexVramBytes = (detail::LiveTexVramBytes >= te.vramBytes) ? (detail::LiveTexVramBytes - te.vramBytes) : 0ull;
+					te.vramBytes = 0;
+					detail::PendingRebindTexIds[i] = detail::PendingRebindTexIds.back();
+					detail::PendingRebindTexIds.pop_back();
+				}
+			}
+		}
 
 		// Poll all 8 concurrent in-flight cell load slots
 		for (uint32_t slot = 0; slot < detail::kMaxInFlightCells; slot++) {
@@ -1298,7 +1341,8 @@ namespace detail {
 		// Evict distant cells & retire their GPU slots / textures BEFORE scanning & submitting new candidates
 		{
 			bool evictedAny = false;
-			const int32_t evictObj = (std::max)(rOutCell, 9);
+			const AssetBank::VramGovernorState evictGov = AssetBank::GetVramGovernor();
+			const int32_t evictObj = (evictGov.valid && evictGov.pressure >= AssetBank::VramPressure::Elevated) ? rOutCell : (rOutCell + 1);
 			for (auto it = detail::PendingCells.begin(); it != detail::PendingCells.end(); ) {
 				if (std::abs(it->second.data.cellX - gx) > evictObj || std::abs(it->second.data.cellY - gy) > evictObj) {
 					if (detail::Cells.find(it->first) == detail::Cells.end()) {
@@ -1330,7 +1374,7 @@ namespace detail {
 				} else
 					++it;
 			}
-			const int32_t evictTer = (std::max)(rOutTer, 11);
+			const int32_t evictTer = (evictGov.valid && evictGov.pressure >= AssetBank::VramPressure::Elevated) ? rOutTer : (rOutTer + 1);
 			for (auto it = detail::TerrainCells.begin(); it != detail::TerrainCells.end(); ) {
 				if (std::abs(it->second.cellX - gx) > evictTer || std::abs(it->second.cellY - gy) > evictTer) {
 					if (it->second.vbSlot != NVR_OUTER_SLOT_NONE)
@@ -1399,6 +1443,15 @@ namespace detail {
 						detail::FreeTexIds.push_back(rid);
 						detail::RetryTexIds[i] = detail::RetryTexIds.back();
 						detail::RetryTexIds.pop_back();
+					} else {
+						i++;
+					}
+				}
+				for (size_t i = 0; i < detail::PendingRebindTexIds.size(); ) {
+					const int32_t rid = detail::PendingRebindTexIds[i];
+					if (rid < 0 || ((size_t)rid < used.size() && !used[rid])) {
+						detail::PendingRebindTexIds[i] = detail::PendingRebindTexIds.back();
+						detail::PendingRebindTexIds.pop_back();
 					} else {
 						i++;
 					}
@@ -1510,10 +1563,8 @@ namespace detail {
 		const uint32_t vramMB = AssetBank::GetDeviceLocalVramMB();
 		const bool is8GbGpu = (vramMB > 0u && vramMB <= 8704u);
 		const int32_t kFullDetailObjRing = is8GbGpu ? 9 : 12;
-		uint64_t vramBudget = 0ull, vramUsage = 0ull;
-		double vramFrac = 0.0;
-		if (AssetBank::GetVramBudget(vramBudget, vramUsage) && vramBudget > 0ull)
-			vramFrac = (double)vramUsage / (double)vramBudget;
+		const AssetBank::VramGovernorState vramGov = AssetBank::GetVramGovernor();
+		const double vramFrac = vramGov.valid ? vramGov.usageFrac : 0.0;
 		const uint64_t outerTexBudgetBytes = is8GbGpu
 			? ((AssetBank::SupportsSlabs() && vramFrac < 0.96) ? (768ull << 20) : (512ull << 20))
 			: ((vramMB <= 12800u) ? (1536ull << 20) : (3072ull << 20));
@@ -1755,13 +1806,14 @@ namespace detail {
 			size_t slotIdx = 0;
 			for (size_t i = 0; i < cands.size() && slotIdx < freeSlots.size(); i++) {
 				const CandCell& c = cands[i];
-				if (c.mode != 1 && c.cheb > kFullDetailObjRing &&
-				    (liveTex > maxLiveTexCap || detail::LiveTexVramBytes >= outerTexBudgetBytes || vramFrac >= 0.99)) {
+				const bool vramHardCap = (vramFrac >= 0.92);
+				const bool texBudgetHit = (liveTex > maxLiveTexCap || detail::LiveTexVramBytes >= outerTexBudgetBytes);
+				if (c.cheb > rIn + 1 && (vramHardCap || (c.mode != 1 && texBudgetHit))) {
 					if (!detail::LoggedVramBudgetCap) {
 						detail::LoggedVramBudgetCap = true;
-						Logger::Log("UNOFFICIAL OuterRingLod: outer texture VRAM budget reached (%.1f/%.1f MB, liveTex=%u, vram=%.1f%%) - pausing far landmark rings beyond %dx%d",
+						Logger::Log("UNOFFICIAL OuterRingLod: outer texture VRAM budget reached (%.1f/%.1f MB, liveTex=%u, vram=%.1f%%) - pausing rings beyond ring 3",
 							(double)detail::LiveTexVramBytes / (1024.0 * 1024.0), (double)outerTexBudgetBytes / (1024.0 * 1024.0),
-							(unsigned)liveTex, vramFrac * 100.0, kFullDetailObjRing * 2 + 1, kFullDetailObjRing * 2 + 1);
+							(unsigned)liveTex, vramFrac * 100.0);
 					}
 					continue;
 				}

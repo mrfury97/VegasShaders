@@ -546,8 +546,9 @@ inline bool DuplicateExportedMemoryHandle(AssetServerCtx& ctx, VkDeviceMemory me
 
 inline bool AllocFromTextureSlabs(
 	AssetServerCtx& ctx, uint64_t size, uint64_t align, uint32_t memType, uint32_t poolTag,
-	uint32_t& outSlabId, uint64_t& outOff, VkDeviceMemory& outMem)
+	uint32_t& outSlabId, uint64_t& outOff, VkDeviceMemory& outMem, bool* outBudgetCapped = nullptr)
 {
+	if (outBudgetCapped) *outBudgetCapped = false;
 	// 32 MiB lifetime-segregated slabs halve worst-case straggler slack vs 64 MiB while staying well below driver alloc limits.
 	constexpr uint64_t kSlabBytes = 32ull << 20;
 	const size_t maxSlabs = (ctx.shared && ctx.shared->deviceLocalVramMB > 0u)
@@ -564,7 +565,17 @@ inline bool AllocFromTextureSlabs(
 			return true;
 		}
 	}
-	if (ctx.slabs.size() >= maxSlabs) return false;
+	if (ctx.slabs.size() >= maxSlabs) {
+		if (outBudgetCapped) *outBudgetCapped = true;
+		return false;
+	}
+	if (ctx.shared && ctx.shared->helperVramBudgetBytes > 0ull) {
+		const uint64_t capPct = (poolTag == 0u || poolTag == 2u) ? 92ull : 98ull;
+		if (ctx.shared->helperVramUsageBytes >= (ctx.shared->helperVramBudgetBytes * capPct) / 100ull) {
+			if (outBudgetCapped) *outBudgetCapped = true;
+			return false;
+		}
+	}
 
 	VkExportMemoryAllocateInfo exportInfo = { VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO };
 	exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
@@ -1007,7 +1018,8 @@ inline void HandleLoadTextureBatch(AssetServerCtx& ctx, std::deque<NvrAssetReque
 
 		const uint32_t poolTag = NvrAssetTexPool(bi.req.flags);
 		VkDeviceMemory slabMem = VK_NULL_HANDLE;
-		if (AllocFromTextureSlabs(ctx, memReq.size, memReq.alignment, bi.memType, poolTag, bi.slabId, bi.slabOffset, slabMem)) {
+		bool slabBudgetCapped = false;
+		if (AllocFromTextureSlabs(ctx, memReq.size, memReq.alignment, bi.memType, poolTag, bi.slabId, bi.slabOffset, slabMem, &slabBudgetCapped)) {
 			vr = vkBindImageMemory(ctx.vk.device, bi.image, slabMem, bi.slabOffset);
 			if (vr != VK_SUCCESS) {
 				FreeToTextureSlab(ctx, bi.slabId, bi.slabOffset, bi.allocSize);
@@ -1016,6 +1028,10 @@ inline void HandleLoadTextureBatch(AssetServerCtx& ctx, std::deque<NvrAssetReque
 				failC.status = -8; snprintf(failC.detail, sizeof(failC.detail), "vkBindImageMemory(slab) %d", (int)vr);
 				PushCompletion(ctx, failC); bi.valid = false; continue;
 			}
+		} else if (slabBudgetCapped) {
+			vkDestroyImage(ctx.vk.device, bi.image, nullptr); bi.image = VK_NULL_HANDLE;
+			failC.status = -11; snprintf(failC.detail, sizeof(failC.detail), "slab/vram budget cap (slabs=%u)", (unsigned)ctx.slabs.size());
+			PushCompletion(ctx, failC); bi.valid = false; continue;
 		} else {
 			VkExportMemoryAllocateInfo exportInfo = { VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO };
 			exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;

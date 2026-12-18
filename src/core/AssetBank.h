@@ -355,8 +355,15 @@ namespace AssetBank {
 
 	inline VramGovernorState GetVramGovernor() {
 		uint64_t b = 0ull, u = 0ull;
-		if (!GetVramBudget(b, u)) return {};
-		return ClassifyVramPressure(b, u);
+		const bool hasGame = GetVramBudget(b, u);
+		VramGovernorState gameSt = hasGame ? ClassifyVramPressure(b, u) : VramGovernorState{};
+		HelperTelemetry ht = {};
+		VramGovernorState helperSt = {};
+		if (GetHelperTelemetry(ht) && ht.vramBudgetBytes > 0ull)
+			helperSt = ClassifyVramPressure(ht.vramBudgetBytes, ht.vramUsageBytes);
+		if (helperSt.valid && (!gameSt.valid || helperSt.usageFrac > gameSt.usageFrac))
+			return helperSt;
+		return gameSt;
 	}
 
 	inline void RegisterShutdownCallback(void (*fn)()) {

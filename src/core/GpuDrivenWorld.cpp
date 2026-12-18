@@ -1171,6 +1171,8 @@ namespace {
 		sGrassTuftCursor = 0;
 		sFramesSinceReset = 0;
 		sGeomPoolHitFull = false;
+		if (sTmpVerts.capacity() > 262144u) std::vector<GpuWorldVertex>().swap(sTmpVerts);
+		if (sTmpIndices.capacity() > 524288u) std::vector<UInt32>().swap(sTmpIndices);
 	}
 
 	void ResetPools(bool clearAlphaMips = false) {
@@ -6889,15 +6891,17 @@ void ReleaseResources() {
 	sGrassActive = false;
 	sGrassAllClaimed = false;
 	sGrassUploadedThisFrame = false;
-	sInstances.clear();
-	sBones.clear();
-	sTmpSkinBones.clear();
-	sShadowInstScratch.clear();
-	sShadowBoneScratch.clear();
-	for (auto& b : sShadowIndBuckets) b.clear();
-	sShadowIndPackScratch.clear();
-	for (auto& v : sShadowOrigScratch) v.clear();
-	sShadowKeepScratch.clear();
+	sInstances.clear(); sInstances.shrink_to_fit();
+	sBones.clear(); sBones.shrink_to_fit();
+	sTmpSkinBones.clear(); sTmpSkinBones.shrink_to_fit();
+	sTmpVerts.clear(); sTmpVerts.shrink_to_fit();
+	sTmpIndices.clear(); sTmpIndices.shrink_to_fit();
+	sShadowInstScratch.clear(); sShadowInstScratch.shrink_to_fit();
+	sShadowBoneScratch.clear(); sShadowBoneScratch.shrink_to_fit();
+	for (auto& b : sShadowIndBuckets) { b.clear(); b.shrink_to_fit(); }
+	sShadowIndPackScratch.clear(); sShadowIndPackScratch.shrink_to_fit();
+	for (auto& v : sShadowOrigScratch) { v.clear(); v.shrink_to_fit(); }
+	sShadowKeepScratch.clear(); sShadowKeepScratch.shrink_to_fit();
 	sFrameShadowSkinCache.Release();
 	sFrameShadowRigidCache.Release();
 	sFramePlantClassCache.Release();
@@ -6919,11 +6923,11 @@ void ReleaseResources() {
 	sAlphaMipRebuiltCount = 0u;
 	sAlphaMipLoggedCount = 0u;
 	sSourceTexSlots.clear();
-	sGrassBatches.clear();
-	sGrassBatchLods.clear();
-	sGrassBatchDistSq.clear();
-	sGrassInitCmds.clear();
-	sGrassShadowInitCmds.clear();
+	sGrassBatches.clear(); sGrassBatches.shrink_to_fit();
+	sGrassBatchLods.clear(); sGrassBatchLods.shrink_to_fit();
+	sGrassBatchDistSq.clear(); sGrassBatchDistSq.shrink_to_fit();
+	sGrassInitCmds.clear(); sGrassInitCmds.shrink_to_fit();
+	sGrassShadowInitCmds.clear(); sGrassShadowInitCmds.shrink_to_fit();
 	sGrassBackBatches = 0;
 	sGrassTwoBatches = 0;
 	sFrameTexCache.Clear();
