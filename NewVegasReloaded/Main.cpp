@@ -19,6 +19,7 @@ void HdrOutputNoteDesktop();	// in Render.cpp (UNOFFICIAL 2026-10-29)
 #include "../src/core/RainState.h"
 #include "../src/effects/Puddles/PuddleMap.h"
 #include "../src/effects/CoverMap/CoverMap.h"
+#include "../src/core/GrassStutterFix.h"
 
 namespace {
 	const UInt32 kPluginVersion = 441;
@@ -135,12 +136,14 @@ extern "C" {
 			RequirePlugin(L"LODFlickerFix.dll", L"LOD Flicker Fix not found.\nVegas Shaders cannot be used without it, please install it.");
 			RequirePlugin(L"VanillaPlusTerrain.dll", L"Vanilla Plus Terrain not found.\nVegas Shaders cannot be used without it, please install it.");
 			InstallCheck::CheckStartupPluginConflicts();	// UNOFFICIAL 2026-11-23: warn and offer clean exit when incompatible graphics plugins are loaded
+			GrassStutterFix::Install();
 #if NVR_TEST_TOOLS
 			EffectSelfTest::RegisterLink();	// UNOFFICIAL, TEST ONLY: after every plugin is loaded (critic-notes 14)
 #endif
 			return;
 		case Msg::kMessage_MainGameLoop:
 			GunFX::MainGameLoop();	// UNOFFICIAL 2026-11-28: drain shot/eject events on game thread
+			GrassStutterFix::OnMainGameLoop();
 #if NVR_TEST_TOOLS
 			SettingShots::MainLoop();	// UNOFFICIAL, TEST ONLY: the auto-test's console commands, between frames (SettingShots.h)
 #endif
@@ -148,6 +151,7 @@ extern "C" {
 		case Msg::kMessage_PreLoadGame:
 			TheSettingManager->GameLoading = true;
 			GunFX::ResetState();
+			GrassStutterFix::ResetState();
 			BloodFluid::RequestReset();
 			RainState::ResetState();
 			PuddleMap::ResetState();
@@ -181,6 +185,7 @@ extern "C" {
 			return;
 		case Msg::kMessage_NewGame:
 			GunFX::ResetState();
+			GrassStutterFix::ResetState();
 			BloodFluid::RequestReset();
 			RainState::ResetState();
 			PuddleMap::ResetState();
@@ -193,6 +198,7 @@ extern "C" {
 			SessionLog::OnEvent("new game");
 			return;
 		case Msg::kMessage_ExitToMainMenu:
+			GrassStutterFix::ResetState();
 			BloodFluid::RequestReset();
 			RainState::ResetState();
 			PuddleMap::ResetState();

@@ -83,6 +83,14 @@ Direction = 0.0                        # (2026-10-20) With UseGameWind off: wher
 TimeOffset = 0.0                       # (2026-10-20) Test only: seconds the gust pattern is ahead (for pictures at set moments). Leave 0.
 Log = 0                                # (2026-10-20) DIAGNOSTIC: 1 = a log line every 600 grass shader binds with the game's grass wind values, the weather's wind and these settings as the shaders get them.
 
+[_Shaders.Grass.StutterFix]
+Enabled = true                         # Keeps loaded grass patches cached across camera turns (eliminating turn-triggered grass rebuild hitches) and budgets distant CreateGrass calls per frame. Auto-yields if standalone GrassStutterFix.dll is installed. Requires restart.
+KeepOffscreen = true                   # Keeps grass patches alive outside the current view frustum instead of discarding and rebuilding them on every camera turn. Requires restart.
+SkipTurnOnly = true                    # Skips turn-only UpdateGrass calls when KeepOffscreen is active and no deferred chunks remain. Live.
+MemoEmpty = true                       # Remembers empty grass chunks until cell unload or ResetAllGrass so they are not re-evaluated repeatedly. Requires restart.
+Budget = 150                           # [0-10000] Maximum distant CreateGrass calls allowed per frame during camera updates (0 = unlimited). Live.
+NearRadius = 3000.0                    # [0.0-32768.0] World units around the camera exempt from per-frame CreateGrass budgeting. Live.
+
 [_Shaders.Grass.Status]
 Enabled = true                        # Replaces the grass shaders.
 

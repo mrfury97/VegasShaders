@@ -6294,6 +6294,13 @@ bool WantCacheGrass(const NiGeometry* g) {
 	return p.geomData != g->geomData || p.buffData != g->geomData->m_pkBuffData || p.vertCount != g->geomData->m_usVertices;
 }
 
+void OnGrassRemovedAll() {
+	sClaimedGrassPasses.Clear();
+	sGrassActive = false;
+	sGrassAllClaimed = false;
+	if (!sGrassPatchCache.empty()) ResetGrassTuftPool();
+}
+
 void NotifyGrassSetup(IDirect3DDevice9* dev, NiGeometry* g, const NiSourceTexture* diffuseTex, IDirect3DTexture9* normalTex, bool isStatic) {
 	if (!dev || !WantCacheGrass(g)) return;
 	if (NewGrass::LastVariant < '0' || NewGrass::LastVariant > '3') return;

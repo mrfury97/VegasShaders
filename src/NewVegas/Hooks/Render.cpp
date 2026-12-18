@@ -7794,9 +7794,11 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 	if (!TheSettingManager->SettingsMain.Main.ForceReflections) {
 		// Hooked for profiling in this mode: the game's water update pass, unchanged unless CheapReflections is on.
 		static GpuTimer reflectionsTimer("Water reflections (game)");
+		static GpuTimer waterDepthTimer("Water depth/update (game)");
 		static CpuTimer reflectionsCpuTimer("Water reflections (CPU)");
-		CpuProfileScope cpu(reflectionsCpuTimer);
-		GpuProfileScope gpu(reflectionsTimer, TheRenderManager->device);
+		static CpuTimer waterDepthCpuTimer("Water depth/update (CPU)");
+		CpuProfileScope cpu(skipPlanar ? waterDepthCpuTimer : reflectionsCpuTimer);
+		GpuProfileScope gpu(skipPlanar ? waterDepthTimer : reflectionsTimer, TheRenderManager->device);
 		CheapReflectionScope cheap;
 		UnderwaterTerrainReflectionScope underwaterTerrain;
 		ShaderSplit::BeginContext(ShaderSplit::Reflections);
@@ -7820,9 +7822,11 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 	{
 		// ForceReflections renders the full world again into the water reflection map.
 		static GpuTimer reflectionsTimer("Water reflections (game)");
+		static GpuTimer waterDepthTimer("Water depth/update (game)");
 		static CpuTimer reflectionsCpuTimer("Water reflections (CPU)");
-		CpuProfileScope cpu(reflectionsCpuTimer);
-		GpuProfileScope gpu(reflectionsTimer, TheRenderManager->device);
+		static CpuTimer waterDepthCpuTimer("Water depth/update (CPU)");
+		CpuProfileScope cpu(skipPlanar ? waterDepthCpuTimer : reflectionsCpuTimer);
+		GpuProfileScope gpu(skipPlanar ? waterDepthTimer : reflectionsTimer, TheRenderManager->device);
 		CheapReflectionScope cheap;
 		UnderwaterTerrainReflectionScope underwaterTerrain;
 		ShaderSplit::BeginContext(ShaderSplit::Reflections);

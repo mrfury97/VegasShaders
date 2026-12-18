@@ -102,6 +102,7 @@ namespace GpuDrivenWorld {
 	bool AllGrassClaimed();
 	bool WantCacheGrass(const NiGeometry* geometry);
 	void NotifyGrassSetup(IDirect3DDevice9* dev, NiGeometry* geometry, const NiSourceTexture* diffuse, IDirect3DTexture9* normalMap, bool isStatic);
+	void OnGrassRemovedAll();
 	void RenderGrassShadows(IDirect3DDevice9* dev);
 	void RenderGrassCards(IDirect3DDevice9* dev);
 	void BeginShadowFrame();
