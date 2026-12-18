@@ -154,13 +154,13 @@ namespace BlendedLayerFix {
 
 	inline bool IsGlassNamedGeometry(const NiGeometry* geometry, const BSShaderProperty* shade) {
 		if (geometry && geometry->m_pcName &&
-			(ContainsInsensitive(geometry->m_pcName, "glass") || ContainsInsensitive(geometry->m_pcName, "window")))
+			(ContainsInsensitive(geometry->m_pcName, "glass") || ContainsInsensitive(geometry->m_pcName, "window") || ContainsInsensitive(geometry->m_pcName, "bottle")))
 			return true;
 		if (shade && const_cast<BSShaderProperty*>(shade)->IsLightingProperty()) {
 			const auto* lighting = reinterpret_cast<const BSShaderPPLightingProperty*>(shade);
 			const NiSourceTexture* diffuse = lighting->ppTextures[0] ? lighting->ppTextures[0][0] : nullptr;
 			if (diffuse && diffuse->ddsPath1 &&
-				(ContainsInsensitive(diffuse->ddsPath1, "glass") || ContainsInsensitive(diffuse->ddsPath1, "window")))
+				(ContainsInsensitive(diffuse->ddsPath1, "glass") || ContainsInsensitive(diffuse->ddsPath1, "window") || ContainsInsensitive(diffuse->ddsPath1, "bottle")))
 				return true;
 		}
 		return false;

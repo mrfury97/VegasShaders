@@ -6316,10 +6316,66 @@ static void OuterRingResolveMaterial(const char* diffPath, uint32_t flags, float
 }
 
 static bool sOuterLodClipSet = false;
+static bool gSkipWaterPlanarThisFrame = false;
+
+struct WaterDepthCullState {
+	bool valid = false;
+	NiPoint3 camPos = {};
+	NiPoint3 fwd = {}, up = {}, side = {};
+	float l = 0.0f, r = 0.0f, b = 0.0f, t = 0.0f, zNear = 0.0f, zFar = 0.0f;
+	float invL = 1.0f, invR = 1.0f, invB = 1.0f, invT = 1.0f;
+};
+static WaterDepthCullState gWaterDepthCull = {};
+
+static void SetupWaterDepthCull(NiCamera* cam) {
+	gWaterDepthCull.valid = false;
+	if (!cam || cam->Frustum.Ortho) return;
+	const NiFrustum& f = cam->Frustum;
+	if (f.Right <= f.Left || f.Top <= f.Bottom || f.Far <= f.Near || f.Near < 0.0f) return;
+	const NiMatrix33& axes = cam->m_worldTransform.rot;
+	gWaterDepthCull.camPos = cam->m_worldTransform.pos;
+	gWaterDepthCull.fwd    = { axes.data[0][0], axes.data[1][0], axes.data[2][0] };
+	gWaterDepthCull.up     = { axes.data[0][1], axes.data[1][1], axes.data[2][1] };
+	gWaterDepthCull.side   = { axes.data[0][2], axes.data[1][2], axes.data[2][2] };
+	gWaterDepthCull.l = f.Left; gWaterDepthCull.r = f.Right;
+	gWaterDepthCull.b = f.Bottom; gWaterDepthCull.t = f.Top;
+	gWaterDepthCull.zNear = f.Near; gWaterDepthCull.zFar = f.Far;
+	gWaterDepthCull.invL = sqrtf(1.0f + f.Left * f.Left);
+	gWaterDepthCull.invR = sqrtf(1.0f + f.Right * f.Right);
+	gWaterDepthCull.invB = sqrtf(1.0f + f.Bottom * f.Bottom);
+	gWaterDepthCull.invT = sqrtf(1.0f + f.Top * f.Top);
+	gWaterDepthCull.valid = true;
+}
+
+static bool IsWaterDepthPassOutsideFrustum(NiGeometry* geo) {
+	if (!geo || !gWaterDepthCull.valid) return false;
+	const NiShadeProperty* sp = (const NiShadeProperty*)geo->GetProperty(NiProperty::kType_Shade);
+	if (!sp || (sp->m_eShaderType != NiShadeProperty::kProp_Lighting && sp->m_eShaderType != NiShadeProperty::kProp_Water))
+		return false;
+	const NiBound* bound = geo->GetWorldBound();
+	if (!bound || bound->Radius <= 0.0f) return false;
+	const float dx = bound->Center.x - gWaterDepthCull.camPos.x;
+	const float dy = bound->Center.y - gWaterDepthCull.camPos.y;
+	const float dz = bound->Center.z - gWaterDepthCull.camPos.z;
+	const float vz = dx * gWaterDepthCull.fwd.x + dy * gWaterDepthCull.fwd.y + dz * gWaterDepthCull.fwd.z;
+	const float rad = bound->Radius + 64.0f;
+	if (vz + rad < gWaterDepthCull.zNear || vz - rad > gWaterDepthCull.zFar) return true;
+	const float vx = dx * gWaterDepthCull.side.x + dy * gWaterDepthCull.side.y + dz * gWaterDepthCull.side.z;
+	if (vx - gWaterDepthCull.l * vz < -rad * gWaterDepthCull.invL) return true;
+	if (gWaterDepthCull.r * vz - vx < -rad * gWaterDepthCull.invR) return true;
+	const float vy = dx * gWaterDepthCull.up.x + dy * gWaterDepthCull.up.y + dz * gWaterDepthCull.up.z;
+	if (vy - gWaterDepthCull.b * vz < -rad * gWaterDepthCull.invB) return true;
+	if (gWaterDepthCull.t * vz - vy < -rad * gWaterDepthCull.invT) return true;
+	return false;
+}
 
 void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4) {
 	OnePassDepth::HookSeen = true;
 	if (OnePassDepth::InDepth) { DepthOnlyStandard(Pass, Arg2, Arg3, Arg4); return; }	// UNOFFICIAL LampsDepthFirst, step 1
+	if (ShaderSplit::CurrentContext == ShaderSplit::Reflections && gSkipWaterPlanarThisFrame && gWaterDepthCull.valid) {
+		const PointShadowForward::RenderPassView* rpv = (const PointShadowForward::RenderPassView*)Pass;
+		if (rpv && rpv->geometry && IsWaterDepthPassOutsideFrustum(rpv->geometry)) return;
+	}
 	TerrainProbe::Note((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL 2026-10-17 terrain study, diagnostic
 #if NVR_TEST_TOOLS
 	LampsInOnePass::Census::Note(Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic (F10 only)
@@ -6760,13 +6816,12 @@ namespace SandstormGlass {
 				if (!glassFlag) {
 					if (!MaterialRulesDraw::Loaded) MaterialRulesDraw::Load();
 					const int ruleIdx = MaterialRulesDraw::RuleFor(geometry, false);
-					if (ruleIdx) {
-						const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
-						const bool isGlassRule = _stricmp(rule.Name.c_str(), "glass") == 0 ||
-							BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "glass") ||
-							BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "window");
-						if (!isGlassRule && rule.RoughMin >= 0.35f) return false;
-					}
+					if (!ruleIdx) return false;
+					const MaterialRules::Rule& rule = MaterialRulesDraw::Table.Get(ruleIdx);
+					const bool isGlassRule = _stricmp(rule.Name.c_str(), "glass") == 0 ||
+						BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "glass") ||
+						BlendedLayerFix::ContainsInsensitive(rule.Name.c_str(), "window");
+					if (!isGlassRule && rule.RoughMin >= 0.35f) return false;
 				}
 			}
 			if (!hasAlpha && bss && (bss->ulFlags[1] & BSShaderProperty::Vertex_Colors) &&
@@ -7666,7 +7721,6 @@ using RenderReflectionsMethod = void(__thiscall*)(WaterManager*, NiCamera*, Shad
 RenderReflectionsMethod RenderReflections = reinterpret_cast<RenderReflectionsMethod>(Hooks::RenderReflections);
 
 bool gWaterPlanarSkipHooksOk = false;
-static bool gSkipWaterPlanarThisFrame = false;
 
 WaterMTSetupWorldReflFn WaterMTSetupWorldRefl = reinterpret_cast<WaterMTSetupWorldReflFn>(Hooks::WaterMTSetupWorldRefl);
 WaterMTRenderWorldReflFn WaterMTRenderWorldRefl = reinterpret_cast<WaterMTRenderWorldReflFn>(Hooks::WaterMTRenderWorldRefl);
@@ -7727,9 +7781,15 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 	ReflectionsEffect* reflections = TheShaderManager->Effects.Reflections;
 	const bool skipPlanar = gWaterPlanarSkipHooksOk && reflections && reflections->WaterSkipsPlanar();
 	struct PlanarSkipGuard {
-		explicit PlanarSkipGuard(bool on) { gSkipWaterPlanarThisFrame = on; }
-		~PlanarSkipGuard() { gSkipWaterPlanarThisFrame = false; }
-	} planarSkipGuard(skipPlanar);
+		PlanarSkipGuard(bool on, NiCamera* cam) {
+			gSkipWaterPlanarThisFrame = on;
+			if (on) SetupWaterDepthCull(cam);
+		}
+		~PlanarSkipGuard() {
+			gWaterDepthCull.valid = false;
+			gSkipWaterPlanarThisFrame = false;
+		}
+	} planarSkipGuard(skipPlanar, Camera);
 
 	if (!TheSettingManager->SettingsMain.Main.ForceReflections) {
 		// Hooked for profiling in this mode: the game's water update pass, unchanged unless CheapReflections is on.
