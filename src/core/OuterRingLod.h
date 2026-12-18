@@ -107,6 +107,7 @@ namespace detail {
 		float                 bminZ = 1.0e30f;
 		float                 bmaxZ = -1.0e30f;
 		std::vector<CellInst> insts;
+		std::vector<uint32_t> shadowInstIndices;
 	};
 
 	struct InFlightCell {
@@ -208,6 +209,8 @@ namespace detail {
 	inline double   OuterAnchor[3]      = {};
 	inline bool     HasOuterAnchor      = false;
 	inline bool     StaticInstsDirty    = true;
+	inline bool     StaticTexDirty      = false;
+	inline uint64_t LastStaticRebuildMs = 0ull;
 	inline uint32_t StaticInstCount     = 0u;
 	inline bool     HasInnerTerTail     = false;
 	inline bool     HasInnerObjTail     = false;
@@ -401,6 +404,8 @@ namespace detail {
 		LiveTexVramBytes  = 0;
 		HasOuterAnchor    = false;
 		StaticInstsDirty  = true;
+		StaticTexDirty    = false;
+		LastStaticRebuildMs = 0ull;
 		StaticInstCount   = 0u;
 		HasInnerTerTail   = false;
 		HasInnerObjTail   = false;
@@ -544,7 +549,7 @@ namespace detail {
 					te.retries   = 0;
 					te.bindlessRetries = 0;
 					LiveTexVramBytes += te.vramBytes;
-					StaticInstsDirty = true;
+					StaticTexDirty = true;
 				} else {
 					item.image->Release();
 					if (item.comp.resourceId) AssetBank::ReleaseRemoteResource(item.comp.resourceId);
@@ -657,7 +662,11 @@ namespace detail {
 
 	inline bool RefreshCellDisabled(LoadedCell& cell) {
 		bool changed = false;
-		for (CellInst& ci : cell.insts) {
+		const bool rebuildShadowIdx = cell.shadowInstIndices.empty() && !cell.insts.empty();
+		if (rebuildShadowIdx) cell.shadowInstIndices.reserve(cell.insts.size());
+		bool needShadowUpdate = rebuildShadowIdx;
+		for (size_t idx = 0; idx < cell.insts.size(); idx++) {
+			CellInst& ci = cell.insts[idx];
 			bool dis = false, noSh = false;
 			if (ci.refFid) {
 				TESForm* ref = CdeclCall<TESForm*>(0x4839C0, ci.refFid);
@@ -677,8 +686,26 @@ namespace detail {
 			if (ci.disabledCached != dis) {
 				ci.disabledCached = dis;
 				changed = true;
+				needShadowUpdate = true;
 			}
-			ci.notCastShadowCached = noSh;
+			if (ci.notCastShadowCached != noSh) {
+				ci.notCastShadowCached = noSh;
+				needShadowUpdate = true;
+			}
+			if (rebuildShadowIdx && !ci.disabledCached && !ci.notCastShadowCached &&
+			    (ci.flags & 0x00080000u) == 0u && (ci.flags & 0x00020000u) == 0u) {
+				cell.shadowInstIndices.push_back((uint32_t)idx);
+			}
+		}
+		if (needShadowUpdate && !rebuildShadowIdx) {
+			cell.shadowInstIndices.clear();
+			for (size_t idx = 0; idx < cell.insts.size(); idx++) {
+				const CellInst& ci = cell.insts[idx];
+				if (!ci.disabledCached && !ci.notCastShadowCached &&
+				    (ci.flags & 0x00080000u) == 0u && (ci.flags & 0x00020000u) == 0u) {
+					cell.shadowInstIndices.push_back((uint32_t)idx);
+				}
+			}
 		}
 		return changed;
 	}
@@ -2020,8 +2047,12 @@ namespace detail {
 		MatAllocFn&& allocMat)
 	{
 		outTotalCount = 0u;
+		static std::vector<InstT> sStaticScratch;
+		static std::vector<InstT> sTailScratch;
 		if (!HasRenderableData() || maxInstances <= 4096u) {
 			detail::NearRefsSeen.clear();
+			if (sStaticScratch.capacity() > 65536u) std::vector<InstT>().swap(sStaticScratch);
+			if (sTailScratch.capacity() > 16384u) std::vector<InstT>().swap(sTailScratch);
 			return false;
 		}
 
@@ -2054,7 +2085,6 @@ namespace detail {
 		constexpr uint64_t kHandoffMs = kHoldMs + kFadeMs;
 		const uint64_t nowMs = GetTickCount64();
 
-		static std::vector<InstT> sTailScratch;
 		const uint32_t staticCap = maxInstances - 4096u;
 
 		if (detail::HasFadingGrass) {
@@ -2082,15 +2112,17 @@ namespace detail {
 			detail::HasFadingGrass = anyStillInTail || (anyExpired && !promoteNow);
 		}
 
-		if (detail::StaticInstsDirty) {
-			std::vector<InstT> staticScratch;
-			staticScratch.reserve(4096u);
+		const bool needStaticRebuild = detail::StaticInstsDirty ||
+			(detail::StaticTexDirty && (detail::PendingTexIds.empty() || nowMs >= detail::LastStaticRebuildMs + 250ull));
+		if (needStaticRebuild) {
+			sStaticScratch.clear();
+			if (sStaticScratch.capacity() < 4096u) sStaticScratch.reserve(4096u);
 			uint32_t bushEmitted = 0u, waterEmitted = 0u, grassEmitted = 0u;
 			const int grassGridSetting = detail::ReadOuterGrassGridSetting();
 
 			auto emitStaticCells = [&](const std::vector<std::pair<int64_t, int32_t>>& keys, const std::unordered_map<int64_t, detail::LoadedCell>& cellMap, bool filterObjTree, bool outerClipReady, bool isGrassList) {
 				for (const auto& kd : keys) {
-					if (staticScratch.size() >= staticCap) break;
+					if (sStaticScratch.size() >= staticCap) break;
 					auto cit = cellMap.find(kd.first);
 					if (cit == cellMap.end()) continue;
 					const int32_t cellCheb = (std::max)(std::abs(cit->second.cellX - detail::LastGridX), std::abs(cit->second.cellY - detail::LastGridY));
@@ -2099,7 +2131,7 @@ namespace detail {
 					if (!filterObjTree && !isGrassList && !outerClipReady) continue;
 
 					for (const detail::CellInst& src : cit->second.insts) {
-						if (staticScratch.size() >= staticCap) break;
+						if (sStaticScratch.size() >= staticCap) break;
 						if (src.disabledCached) continue;
 						const bool isTree = (src.xespFlags & 0x80u) != 0u;
 						const bool isBush = (src.xespFlags & 0x40u) != 0u;
@@ -2121,7 +2153,7 @@ namespace detail {
 						if (isBush) bushEmitted++;
 						if (isOuterWater) waterEmitted++;
 						if (isOuterGrass) grassEmitted++;
-						staticScratch.push_back(inst);
+						sStaticScratch.push_back(inst);
 					}
 				}
 			};
@@ -2130,12 +2162,14 @@ namespace detail {
 			emitStaticCells(detail::ActiveOuterKeys,   detail::Cells,        true,  detail::SmoothObjRadius > 0.0f, false);
 			emitStaticCells(detail::ActiveGrassKeys,   detail::GrassCells,   false, true,                           true);
 
-			if (!staticScratch.empty()) {
-				if (!uploadSpan(0u, staticScratch.data(), (uint32_t)staticScratch.size()))
+			if (!sStaticScratch.empty()) {
+				if (!uploadSpan(0u, sStaticScratch.data(), (uint32_t)sStaticScratch.size()))
 					return false;
 			}
-			detail::StaticInstCount  = (uint32_t)staticScratch.size();
-			detail::StaticInstsDirty = false;
+			detail::StaticInstCount     = (uint32_t)sStaticScratch.size();
+			detail::StaticInstsDirty    = false;
+			detail::StaticTexDirty      = false;
+			detail::LastStaticRebuildMs = nowMs;
 
 			if (!detail::LoggedFirstGrass && grassEmitted > 0u) {
 				detail::LoggedFirstGrass = true;
@@ -2338,12 +2372,14 @@ namespace detail {
 		uint32_t emitted = 0u;
 
 		auto emitShadowCells = [&](const std::vector<std::pair<int64_t, int32_t>>& keys, const std::unordered_map<int64_t, detail::LoadedCell>& cellMap, bool isTerrain) {
+			const int32_t cas0MaxD2 = 2 * detail::LastRIn * detail::LastRIn;
 			for (const auto& kd : keys) {
 				if (emitted >= maxNewInsts) break;
+				if (sunCascadeIdx == 0 && kd.second > cas0MaxD2) break;
 				auto cit = cellMap.find(kd.first);
 				if (cit == cellMap.end()) continue;
 				const detail::LoadedCell& cell = cit->second;
-				if (cell.insts.empty()) continue;
+				if (cell.shadowInstIndices.empty()) continue;
 				const int32_t cellCheb = (std::max)(std::abs(cell.cellX - detail::LastGridX), std::abs(cell.cellY - detail::LastGridY));
 				if (sunCascadeIdx == 0 && cellCheb > detail::LastRIn) continue;
 				if (cellCheb > detail::LastRIn) {
@@ -2374,9 +2410,9 @@ namespace detail {
 				};
 				if (boxOutsideLight(cb0, cb1)) continue;
 
-				for (const detail::CellInst& src : cell.insts) {
+				for (uint32_t sIdx : cell.shadowInstIndices) {
+					const detail::CellInst& src = cell.insts[sIdx];
 					if (emitted >= maxNewInsts) break;
-					if ((src.flags & 0x00080000u) != 0u) continue; // water surfaces never cast opaque sun shadows
 					if (!isTerrain) {
 						if (sunCascadeIdx >= 3 && (src.xespFlags & 0x40u) != 0u) continue; // skip bushes only from Cascade 3
 						if ((src.flags & 0x00020000u) != 0u) continue;

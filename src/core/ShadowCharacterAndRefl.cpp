@@ -603,7 +603,6 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 	const int faceCount = refl->BeginWorldCubeFaces(faces, lightNow);
 	if (faceCount <= 0) return;
 	static GpuTimer reflCubeTimer("Reflection world cubemap");	// (2026-11-24 review: here, so both callers report under one name)
-	GpuProfileScope gpu(reflCubeTimer, dev);
 
 	struct PassGuard {
 		bool bindDiffuse, bindGlow, twoSided, lean, flipCull, skinnedAlpha;
@@ -920,9 +919,12 @@ void ShadowManager::RenderReflectionCubeFace(ShadowSceneLight** castLamps, NiPoi
 				(unsigned)alphaPass->GeometryList.size(), (unsigned)skinnedGeoPass->GeometryList.size(), (unsigned)speedTreePass->GeometryList.size());
 		}
 
-		GpuDrivenWorld::RenderReflCubePass(dev, fx->Constants.ShadowViewProj, gpuConsts, vp,
-			geometryPass, alphaPass, skinnedGeoPass, RenderPass::TwoSided, SkinnedGeoShadowRenderPass::AlphaTest, lean);
-		RenderAccums();
+		{
+			GpuProfileScope gpu(reflCubeTimer, dev);
+			GpuDrivenWorld::RenderReflCubePass(dev, fx->Constants.ShadowViewProj, gpuConsts, vp,
+				geometryPass, alphaPass, skinnedGeoPass, RenderPass::TwoSided, SkinnedGeoShadowRenderPass::AlphaTest, lean);
+			RenderAccums();
+		}
 		refl->MarkWorldCubeFaceRendered(f);
 		if (dumpThis) {
 			// (2026-11-28 review) from the game folder, not the working directory

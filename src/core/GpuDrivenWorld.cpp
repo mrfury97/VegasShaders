@@ -891,7 +891,7 @@ namespace {
 		UInt32            partBoneBase[16] = {};
 	};
 	FlatGenPtrMap<NiSkinInstance, CachedShadowSkin, 512u>          sFrameShadowSkinCache;
-	FlatGenPtrMap<NiGeometryBufferData, const CachedMesh*, 4096u>  sFrameShadowRigidCache;
+	FlatGenPtrMap<NiGeometryBufferData, const CachedMesh*, 16384u> sFrameShadowRigidCache;
 	FlatGenPtrMap<NiSourceTexture, UInt8, 1024u>                   sFramePlantClassCache;
 	std::vector<std::pair<const NiSkinInstance*, CachedShadowSkin>> sPendingShadowSkins;
 	UInt32                       sShadowClaimed      = 0;
@@ -5286,10 +5286,10 @@ namespace {
 					{
 						if (const CachedMesh* const* rit = sFrameShadowRigidCache.Find(gd->m_pkBuffData)) {
 							mesh = *rit;
-							mesh->lastUsedFrame = sInnerFrameSeq;
+							if (mesh) mesh->lastUsedFrame = sInnerFrameSeq;
 						} else {
 							mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, sShadowBudgetMeshes, sShadowBudgetBytes, false);
-							if (mesh) sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
+							sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
 						}
 					}
 					if (!mesh) {
@@ -5912,10 +5912,10 @@ void RenderReflCubePass(
 				{
 					if (const CachedMesh* const* rit = sFrameShadowRigidCache.Find(gd->m_pkBuffData)) {
 						mesh = *rit;
-						mesh->lastUsedFrame = sInnerFrameSeq;
+						if (mesh) mesh->lastUsedFrame = sInnerFrameSeq;
 					} else {
 						mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, reflBudgetMeshes, reflBudgetBytes, false, allowCubeUpload);
-						if (mesh) sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
+						sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
 					}
 				}
 				if (!mesh) {

@@ -41,6 +41,10 @@ unsigned ShadowManager::SunCastMask(const NiBound* Bound, unsigned mask) {
 	const ShadowsExteriorEffect::ShadowMapStruct& settings = TheShaderManager->Effects.ShadowsExteriors->Settings.ShadowMaps;
 	const float length = (std::min)((2.0f * r + settings.CasterDrop) * SunCastPerHeight, 200000.0f);
 	const D3DXVECTOR3 end = start + SunCastDir * length;
+	const float localDrop = (std::max)(2.0f * r + 64.0f, start.z + r + 128.0f);
+	const float coverDrop = (std::min)(settings.CasterDrop, localDrop);
+	const float coverLen  = (std::min)((2.0f * r + coverDrop) * SunCastPerHeight, length);
+	const D3DXVECTOR3 coverEnd = start + SunCastDir * coverLen;
 	for (unsigned rest = mask & SunCastAny, c; rest; ) {
 		rest = ForEachSunCascade(rest, c);
 		bool out = false;
@@ -48,7 +52,7 @@ unsigned ShadowManager::SunCastMask(const NiBound* Bound, unsigned mask) {
 			const D3DXVECTOR3 centre(SunCovering[c][k].x, SunCovering[c][k].y, SunCovering[c][k].z);
 			const float inner = SunCovering[c][k].w - settings.CasterMargin - r;
 			if (inner <= 0.0f) continue;
-			const D3DXVECTOR3 a = start - centre, b = end - centre;
+			const D3DXVECTOR3 a = start - centre, b = coverEnd - centre;
 			if (D3DXVec3LengthSq(&a) <= inner * inner && D3DXVec3LengthSq(&b) <= inner * inner) { SunCastersCovered++; out = true; }
 		}
 		if (!out && (SunCastView & (1u << c))) {

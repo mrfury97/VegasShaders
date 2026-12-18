@@ -170,7 +170,7 @@ public:
 	bool				gridScreenValid = false;
 	double				gridScreenOrigin[3] = {};	// the grid corner the memory was stored for
 	bool				gridSunActive = false;		// the sun map feeds the grid now (outdoors, sun up; set by WantsGridSunMap)
-	bool	GridMoveOrDue(bool isSun, const D3DXVECTOR3* sunDir = nullptr);	// works the grid's corner out with hysteresis; true when due
+	bool	GridMoveOrDue(bool isSun, const D3DXVECTOR3* sunDir = nullptr, bool* outNeedSunMap = nullptr);	// works the grid's corner out with hysteresis; true when due
 	IDirect3DTexture9*	gridSunTexture = nullptr;	// R32F depth from the sun
 	IDirect3DSurface9*	gridSunSurface = nullptr;
 	IDirect3DSurface9*	gridSunDepth = nullptr;
@@ -190,6 +190,7 @@ public:
 	int					gridAccumIndex = 0;			// the one holding the finished grid
 	bool				gridBuffersTried = false;
 	bool				gridSunFresh = false;		// the sun map was drawn this frame: inject and spread again
+	bool				gridSunPropagateDue = false; // inject/spread due this frame without redrawing the 25-cell D3D9 sun map
 	bool				gridValid = false;			// a finished grid exists (for gridOrigin)
 	double				gridOrigin[3] = {};			// the finished grid's corner (absolute world)
 	double				gridPendingOrigin[3] = {};	// the corner of the grid the sun map just drawn is for
@@ -199,6 +200,7 @@ public:
 	bool				gridSunLastDirValid = false;
 	bool				gridLastWasSun = false;
 	unsigned			gridFramesSinceUpdate = 0;
+	unsigned			gridSunMapFramesSinceDraw = 0;
 	UINT				gridRenderedFrame = 0;		// UNOFFICIAL 2026-10-19: FrameNumber of the last finished grid (Reflections' GridFallback)
 	float				gridSunTexel = 1.0f;		// world units per sun map texel
 	D3DXMATRIX			gridSunToGrid, gridToSun;

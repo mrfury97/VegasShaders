@@ -258,17 +258,22 @@ void AmbientLightEffect::EnsureGridBuffers() {
 // frame? Every 4th frame, at once when the grid has to move (the player walked into another cell), never with the sun down.
 bool AmbientLightEffect::WantsGridSunMap(const D3DXVECTOR3& sunDir) {
 	gridSunFresh = false;
+	gridSunPropagateDue = false;
 	gridSunActive = false;
 	SunGIFrame();	// UNOFFICIAL 2026-11-12 (sungi p4): the grid fallback's GridBounce is set before the sun map is asked for
 	if (!Enabled || !Effect || gridBounce <= 0.0f || sunDir.z < 0.03f || TheShaderManager->GameState.isUnderwater) return false;
 	EnsureGridBuffers();
 	if (!gridSunSurface || !gridSunDepth || !gridWaveSurface[0] || !gridWaveSurface[1] || !gridAccumSurface[0] || !gridAccumSurface[1] || !gridGeometrySurface) return false;
 	gridSunActive = true;
-	return GridMoveOrDue(true, &sunDir);
+	bool needSunMap = false;
+	const bool needPropagate = GridMoveOrDue(true, &sunDir, &needSunMap);
+	if (needSunMap) return true;
+	if (needPropagate) gridSunPropagateDue = true;
+	return false;
 }
 
 // The grid's corner for the camera now (with ±0.35-cell hysteresis to avoid cell-edge ping-pong), and event-driven rebuild due check.
-bool AmbientLightEffect::GridMoveOrDue(bool isSun, const D3DXVECTOR3* sunDir) {
+bool AmbientLightEffect::GridMoveOrDue(bool isSun, const D3DXVECTOR3* sunDir, bool* outNeedSunMap) {
 	const NiPoint3 camera = WorldSceneGraph->camera->m_worldTransform.pos;
 	const double cam[3] = { camera.x, camera.y, camera.z };
 	const double halfCells[3] = { 16.0, 16.0, 8.0 };
@@ -306,12 +311,16 @@ bool AmbientLightEffect::GridMoveOrDue(bool isSun, const D3DXVECTOR3* sunDir) {
 	gridFramesSinceUpdate++;
 	bool due = coarseMoved;
 	if (isSun) {
-		const bool sunMoved = !gridSunLastDirValid || !sunDir || D3DXVec3Dot(sunDir, &gridSunLastDir) < 0.99996f;	// ~0.5 deg
+		gridSunMapFramesSinceDraw++;
+		const bool sunMoved = !gridSunLastDirValid || !sunDir || D3DXVec3Dot(sunDir, &gridSunLastDir) < 0.99985f;	// ~1.0 deg
 		const D3DXVECTOR4& sc = TheShaderManager->ShaderConst.sunColor;
 		const bool colorMoved = fabsf(sc.x - gridSunLastColor.x) > 0.03f || fabsf(sc.y - gridSunLastColor.y) > 0.03f || fabsf(sc.z - gridSunLastColor.z) > 0.03f;
-		due = due || sunMoved || (colorMoved && gridFramesSinceUpdate >= 8u) || (gridFine && fineMoved && gridFramesSinceUpdate >= 12u) || (gridFramesSinceUpdate >= 60u);
+		const bool needSunMap = coarseMoved || sunMoved || !gridValid || !gridSunLastDirValid || (gridSunMapFramesSinceDraw >= 240u);
+		due = needSunMap || (colorMoved && gridFramesSinceUpdate >= 8u) || (gridFine && fineMoved && gridFramesSinceUpdate >= 12u) || (gridFramesSinceUpdate >= 60u);
+		if (outNeedSunMap) *outNeedSunMap = needSunMap;
 	} else {
 		due = due || (gridFramesSinceUpdate >= 10u);
+		if (outNeedSunMap) *outNeedSunMap = false;
 	}
 
 	if (coarseMoved) {	// UNOFFICIAL 2026-11-01 (SessionLog / frame journal)
@@ -379,6 +388,7 @@ D3DXMATRIX AmbientLightEffect::GridSunViewProj(const D3DXVECTOR3& sunDir) {
 	gridToSun = fromGrid * viewProj;
 	gridSunTexel = 2.0f * radius / size;
 	gridSunFresh = true;
+	gridSunMapFramesSinceDraw = 0;
 	return viewProj;
 }
 
@@ -1468,10 +1478,11 @@ void AmbientLightEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* Ren
 		EnsureGridBuffers();
 		const bool buffers = gridWaveSurface[0] && gridWaveSurface[1] && gridAccumSurface[0] && gridAccumSurface[1] && gridGeometrySurface;
 		if (buffers) {
-			if (gridSunActive) { if (gridSunFresh) RenderGrid(Device, true, false); }
+			if (gridSunActive) { if (gridSunFresh || gridSunPropagateDue) RenderGrid(Device, true, false); }
 			else if (GridMoveOrDue(false)) RenderGrid(Device, false, true);
 		}
 		gridSunFresh = false;
+		gridSunPropagateDue = false;
 		gridSunActive = false;	// WantsGridSunMap sets it again next frame while the sun map is in use
 	}
 	// UNOFFICIAL 2026-10-27 (NVR DXVK, deep/fork2-ssgi) ComputeGI: decided once a frame; the GI apply reads its strength as
