@@ -165,7 +165,7 @@ FrameChain = true
 GpuDrivenWorld = true
 GpuDrivenWorldDebug = 0
 GpuDrivenWorldOuterGrassRing = 0
-GpuDrivenWorldOuterRing = 8
+GpuDrivenWorldOuterRing = 9
 GpuDrivenWorldOuterTexMax = 1024
 GpuDrivenWorldTwoPass = true
 GrassTiming = 0
@@ -636,23 +636,23 @@ Enabled = false
 [_Shaders.AmbientLight]
 
 [_Shaders.AmbientLight.Main]
-AlbedoBuffer = true
+AlbedoBuffer = false
 AlbedoFallbackCap = 0.028481
-AmbientFloor = 0.112091
-AmbientFloorInterior = 0.247253
+AmbientFloor = 0.085443
+AmbientFloorInterior = 0.281646
 AmbientFloorNight = -1.0
-AmbientReplace = 0.8
-AmbientReplaceInterior = 0.6
+AmbientReplace = 0.787342
+AmbientReplaceInterior = 0.775316
 AmbientReplaceNight = -1.0
-BlurRadius = 0.961515
-BrightnessFade = 0.10989
+BlurRadius = 1.95836
+BrightnessFade = 0.0
 ComputeGI = false
 ComputeGIQuality = 2
 ComputeGIStrength = 20.0
 ComputeGITest = 0
 ComputeGIThickness = 20.0
 ComputeGIThinOcclusion = false
-DarkestOcclusion = 0.12
+DarkestOcclusion = 0.214937
 DebugGIExposure = 0.01
 DebugView = 0
 DrawDistance = 50000.0
@@ -660,8 +660,8 @@ EdgeReject = true
 ExteriorBalance = true
 GIGrassBlur = true
 GISingleHistory = true
-GridBlocking = 0.0
-GridBounce = 0.0
+GridBlocking = 0.101266
+GridBounce = 6.83549
 GridCellSize = 800.0
 GridColour = 0.566791
 GridFine = true
@@ -737,7 +737,7 @@ DebugView = 0
 Denoise = true
 DenoiseKernel = 3
 Distance = 120.0
-Enabled = true
+Enabled = false
 GI = true
 GIAmbient = 1.0
 GIAmbientInterior = 1.0
@@ -1063,15 +1063,15 @@ Enabled = false
 [_Shaders.BounceLight]
 
 [_Shaders.BounceLight.Main]
-BlurRadius = 1.5
+BlurRadius = 2.56509
 DrawDistance = 6000.0
 HalfSamples = false
 HardEdges = true
-MultiBounce = 1.0
-OffScreenLight = 1.0
+MultiBounce = 0.940828
+OffScreenLight = 1.43195
 QuarterResolution = true
 Radius = 150.0
-Strength = 55.0
+Strength = 0.532544
 Temporal = true
 TemporalJitterFix = true
 
@@ -1568,9 +1568,9 @@ StrengthStanding = 25.0
 
 [_Shaders.Grass.LOD]
 DetailStrength = 0.0
-DetailVertices = 1075.55
+DetailVertices = 2521.53
 Enabled = true
-FadePixels = 0.5
+FadePixels = 2.86095
 MinPixels = 0.0
 
 [_Shaders.Grass.Lights]
@@ -1777,7 +1777,7 @@ Enabled = false
 [_Shaders.LocalExposure]
 
 [_Shaders.LocalExposure.Main]
-Blur = 4.0
+Blur = 2.64349
 DebugView = 0
 EdgeGuard = 1.0
 Exteriors = true
@@ -1861,10 +1861,10 @@ SkylightingSaturation = 1.0
 SkylightingScale = 0.0
 
 [_Shaders.PBR.LampFalloff]
-Brightness = 1.0
-Exterior = false
+Brightness = 1.08077
+Exterior = true
 Falloff = 0.25
-Interior = false
+Interior = true
 MatchEverywhere = false
 
 [_Shaders.PBR.Linear]
@@ -1944,9 +1944,9 @@ World = 0.154
 WorldGreyMetal = 0.112
 
 [_Shaders.PBR.MicroShadow]
-Bounce = 0.3
+Bounce = 0.369825
 Enabled = true
-Strength = 1.0
+Strength = 0.718935
 
 [_Shaders.PBR.Night]
 AOScale = 1.0
@@ -1985,7 +1985,7 @@ SkylightingSaturation = 1.0
 SkylightingScale = 0.5
 
 [_Shaders.PBR.Rmaos]
-BudgetMB = 1024
+BudgetMB = 0
 DebugView = 0
 Enabled = true
 FadeIn = 0.5
@@ -2310,11 +2310,11 @@ PhysicalSunArc = true
 PhysicalSunStrength = 1.0
 RealSunPath = 1
 Shadows = true
-SunAzimuthOffset = 20.0
+SunAzimuthOffset = 0.828461
 SunColorFromLight = true
-SunNoonElevation = 49.7
-SunSheen = 1.04
-SunSheenRoughness = 0.64
+SunNoonElevation = 49.0491
+SunSheen = 1.05183
+SunSheenRoughness = 0.68142
 
 [_Shaders.ShadowsExteriors.Forms]
 Activators = true
@@ -2395,7 +2395,7 @@ DenoiserFixes = false
 DenoiserHistory = 32.0
 DenoiserMaxRadius = 32.0
 DenoiserStabilize = 4.0
-Enabled = true
+Enabled = false
 ForwardDepthTolerance = 0.02
 ForwardLookup = true
 HalfResolution = false
@@ -2437,7 +2437,7 @@ Sharp = false
 
 [_Shaders.ShadowsExteriors.ShadowMaps]
 Anisotropy = 0
-CascadeLambda = 0.9
+CascadeLambda = 0.988607
 CascadeResolution = 2
 CasterCulling = true
 CasterDrop = 2048.0
@@ -2650,7 +2650,7 @@ DenoiserHistory = 32.0
 DenoiserMaxRadius = 32.0
 DenoiserStabilize = 4.0
 DepthTolerance = 0.02
-Enabled = true
+Enabled = false
 ExteriorDebug = 0
 ExteriorForward = false
 ExteriorLampStop = 40.0
@@ -2749,11 +2749,11 @@ Width = 32.0878
 MuteGameHighlights = true
 OverrideVanillaPlusSkin = true
 RainWetness = 0.42
-Roughness = 0.692235
+Roughness = 0.777447
 Saturation = 1.0
 Scattering = 1.0
 ShadowScatter = 1.0
-SkyReflection = 1.15134
+SkyReflection = 1.08029
 SpecularStrength = 2.0
 Translucency = 2.0
 VanillaMatchedHighlights = 1.0
@@ -2774,11 +2774,11 @@ AlbedoDetail = 1.0
 DepthFollow = 0.285
 FalloffBlue = 0.3
 FalloffGreen = 0.37
-FalloffRed = 0.58
+FalloffRed = 0.527
 ScreenSpace = true
 StrengthBlue = 0.28
 StrengthGreen = 0.41
-StrengthRed = 0.765
+StrengthRed = 0.719
 Width = 28.0
 
 [_Shaders.Skin.Status]
@@ -2853,7 +2853,7 @@ Enabled = true
 
 [_Shaders.Snow.Main]
 Flakes = 0.5
-ForceSnow = false
+ForceSnow = true
 Speed = 1.4
 WorldCloudWind = 0.7
 WorldDensity = 1.0
@@ -2992,7 +2992,7 @@ ReactiveMask = 0.0
 ReactiveMax = 0.9
 ReactiveMaxDistance = 12000.0
 ReactiveThreshold = 0.04
-RenderScale = 0.67
+RenderScale = 1.0
 Sharpness = 0.4
 SmoothEffects = true
 WeaponReactive = 1.0
@@ -3233,7 +3233,7 @@ Enabled = true
 [_Shaders.VolumetricClouds]
 
 [_Shaders.VolumetricClouds.Main]
-AmbientStrength = 0.253165
+AmbientStrength = 0.316452
 Brightness = 0.367084
 CloudBase = 1401.2
 CoverageCloudy = 0.877215
@@ -3401,16 +3401,16 @@ WindAngle = 45.0
 WindSpeed = 0.3
 
 [_Shaders.VolumetricFog.NearFog]
-ClearWeatherScale = 0.3571
+ClearWeatherScale = 0.523669
 Enabled = true
-FoggyWeatherScale = 1.6
-HeightFalloff = 0.54142
+FoggyWeatherScale = 0.967456
+HeightFalloff = 0.58284
 NightScale = 0.65
 NoiseStrength = 0.320414
-Opacity = 0.200118
-Range = 6148.52
+Opacity = 0.153402
+Range = 8739.04
 Saturation = 0.921006
-StartDistance = 250.0
+StartDistance = 2514.84
 SunScatter = 0.627515
 
 [_Shaders.VolumetricFog.Night]
