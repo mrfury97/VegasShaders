@@ -12,7 +12,7 @@ layout(set = 1, binding = 4, std430) readonly buffer VertexBuf   { GpuWorldVerte
 
 layout(push_constant) uniform GrassShadowPush {
     vec4  vpRows[4]; // transposed cascade ShadowCameraToLight
-    uvec4 meta;      // x = maxVis
+    uvec4 meta;      // x = maxVis, y = isFarCascade (0=near, 1=mid/far)
 } pc;
 
 layout(location = 0) out vec2 v_uv;
@@ -42,7 +42,7 @@ void main() {
     const vec3 relPos = inst.xyz - f.camPos.xyz;
     vec3 posW, unusedN;
     float unusedLs, unusedBr;
-    ComputeGrassLocalOffset(inst, relPos, batch, f, vert, vertAlpha, thinWiden, false, posW, unusedN, unusedLs, unusedBr);
+    ComputeGrassLocalOffset(inst, relPos, batch, f, vert, vertAlpha, thinWiden, (pc.meta.y != 0u), posW, unusedN, unusedLs, unusedBr);
 
     const vec3 wp = posW + relPos;
     const vec4 clip = vec4(

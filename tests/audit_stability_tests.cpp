@@ -791,8 +791,8 @@ static void TestGrassCardLodAndThinning() {
 			"Vanilla 30-tri LOD1 invalid (tris=%u)", lods.lod1.triCount);
 		CHECK(lods.lod2.valid && lods.lod2.triCount > 0u && lods.lod2.triCount * 2u < 30u && lods.lod2.triCount < lods.lod1.triCount,
 			"Vanilla 30-tri LOD2 invalid (tris=%u vs lod1=%u)", lods.lod2.triCount, lods.lod1.triCount);
-		CHECK(lods.lod1.horizWiden >= 1.18f && lods.lod1.horizWiden <= 1.42f, "LOD1 widen out of range: %.3f", lods.lod1.horizWiden);
-		CHECK(lods.lod2.horizWiden >= 1.32f && lods.lod2.horizWiden <= 1.65f, "LOD2 widen out of range: %.3f", lods.lod2.horizWiden);
+		CHECK(lods.lod1.horizWiden >= 1.18f && lods.lod1.horizWiden <= 1.55f, "LOD1 widen out of range: %.3f", lods.lod1.horizWiden);
+		CHECK(lods.lod2.horizWiden >= 1.35f && lods.lod2.horizWiden <= 1.90f, "LOD2 widen out of range: %.3f", lods.lod2.horizWiden);
 
 		float maxZ1 = 0.0f, maxZ2 = 0.0f;
 		for (const auto& tv : lods.lod1.verts) if (tv.pz > maxZ1) maxZ1 = tv.pz;
@@ -807,10 +807,51 @@ static void TestGrassCardLodAndThinning() {
 	{
 		auto [v, i] = makeCarpet(120u, 65.0f, 40.0f);
 		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
-		CHECK(lods.lod1.valid && lods.lod1.triCount <= 180u && lods.lod1.triCount >= 90u,
+		CHECK(lods.lod1.valid && lods.lod1.triCount <= 48u && lods.lod1.triCount >= 24u,
 			"Dense 240-tri LOD1 tri count unexpected (%u)", lods.lod1.triCount);
-		CHECK(lods.lod2.valid && lods.lod2.triCount <= 90u && lods.lod2.triCount >= 40u && lods.lod2.triCount < lods.lod1.triCount,
+		CHECK(lods.lod2.valid && lods.lod2.triCount <= 18u && lods.lod2.triCount >= 8u && lods.lod2.triCount < lods.lod1.triCount,
 			"Dense 240-tri LOD2 tri count unexpected (%u)", lods.lod2.triCount);
+	}
+
+	// 2b. Welded single-component 240-tri mesh (all quads welded into 1 component) -> must still decimate cleanly
+	{
+		std::vector<TestVert> v;
+		std::vector<uint32_t> idx;
+		const uint32_t cols = 12u, rows = 10u; // 120 quads = 240 tris, fully connected
+		for (uint32_t r = 0u; r <= rows; r++) {
+			for (uint32_t c = 0u; c <= cols; c++) {
+				const float x = (float)c * 6.0f - 36.0f;
+				const float y = (float)r * 6.0f - 30.0f;
+				float z = ((r + c) % 3u == 0u) ? 28.0f : 12.0f;
+				if (r == 5u && c == 6u) z = 57.0f;
+				if (r == 2u && c == 3u) z = 51.0f;
+				const float u = (float)c / (float)cols;
+				const float tv = (float)r / (float)rows;
+				v.push_back({ x, y, z, u, tv, 0u, 0u, 0xFFFFFFFFu, 0u, 0u });
+			}
+		}
+		for (uint32_t r = 0u; r < rows; r++) {
+			for (uint32_t c = 0u; c < cols; c++) {
+				const uint32_t i0 = r * (cols + 1u) + c;
+				const uint32_t i1 = i0 + 1u;
+				const uint32_t i2 = i0 + (cols + 1u) + 1u;
+				const uint32_t i3 = i0 + (cols + 1u);
+				idx.push_back(i0); idx.push_back(i1); idx.push_back(i2);
+				idx.push_back(i0); idx.push_back(i2); idx.push_back(i3);
+			}
+		}
+		const auto lods = GrassCardLod::BuildLod1AndLod2(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size());
+		CHECK(lods.lod1.valid && lods.lod1.triCount <= 48u && lods.lod1.triCount >= 24u,
+			"Welded 240-tri LOD1 invalid (tris=%u)", lods.lod1.triCount);
+		CHECK(lods.lod2.valid && lods.lod2.triCount <= 18u && lods.lod2.triCount >= 8u && lods.lod2.triCount < lods.lod1.triCount,
+			"Welded 240-tri LOD2 invalid (tris=%u vs lod1=%u)", lods.lod2.triCount, lods.lod1.triCount);
+		float maxZ1 = 0.0f, maxZ2 = 0.0f;
+		for (const auto& tv : lods.lod1.verts) if (tv.pz > maxZ1) maxZ1 = tv.pz;
+		for (const auto& tv : lods.lod2.verts) if (tv.pz > maxZ2) maxZ2 = tv.pz;
+		CHECK(fabsf(maxZ1 - 57.0f) < 0.01f && fabsf(maxZ2 - 57.0f) < 0.01f,
+			"Welded tallest anchor lost (maxZ1=%.2f maxZ2=%.2f expected 57.00)", maxZ1, maxZ2);
+		for (uint32_t idxVal : lods.lod1.indices) CHECK(idxVal < lods.lod1.verts.size(), "Welded LOD1 index OOB");
+		for (uint32_t idxVal : lods.lod2.indices) CHECK(idxVal < lods.lod2.verts.size(), "Welded LOD2 index OOB");
 	}
 
 	// 3. Tiny 6-tri tuft -> must skip LOD1 & LOD2 cleanly
@@ -825,6 +866,31 @@ static void TestGrassCardLodAndThinning() {
 		const auto tp = GrassCardLod::ComputeThinLodParams(fs, 2000.0f);
 		CHECK(tp.nearEnd > 0.0f && tp.nearEnd < tp.lod1Dist && tp.lod1Dist < tp.lod2Dist && tp.thinStart < tp.thinEnd && tp.thinStrength > 0.0f && tp.thinStrength <= 0.85f,
 			"ThinLodParams invalid for fadeStart=%.0f", fs);
+	}
+
+	// 4b. Density- and polycount-aware ComputeThinLodParams & ComputeShadowThinStrength
+	{
+		const auto tpMojave = GrassCardLod::ComputeThinLodParams(3000.0f, 1000.0f, 40000u, 24.0f);
+		CHECK(fabsf(tpMojave.thinStrength - 0.25f) < 1.0e-5f && tpMojave.thinStart >= 2600.0f,
+			"Mojave baseline altered (thinStart=%.0f strength=%.3f)", tpMojave.thinStart, tpMojave.thinStrength);
+
+		const auto tpDense = GrassCardLod::ComputeThinLodParams(11200.0f, 6000.0f, 243960u, 240.0f);
+		CHECK(tpDense.nearEnd > 0.0f && tpDense.nearEnd < tpDense.lod1Dist && tpDense.lod1Dist < tpDense.lod2Dist && tpDense.thinStart < tpDense.thinEnd,
+			"Dense ThinLodParams ordering invalid");
+		CHECK(tpDense.lod1Dist <= 1200.0f && tpDense.lod2Dist <= 2400.0f && tpDense.thinStart <= 2500.0f,
+			"Dense ThinLodParams not pulled in (lod1=%.0f lod2=%.0f thinStart=%.0f)", tpDense.lod1Dist, tpDense.lod2Dist, tpDense.thinStart);
+		CHECK(tpDense.thinStrength >= 0.70f && tpDense.thinStrength <= 0.85f,
+			"Dense ThinLodParams strength out of range (%.3f)", tpDense.thinStrength);
+
+		const auto tpUltra = GrassCardLod::ComputeThinLodParams(11200.0f, 6000.0f, 580000u, 240.0f);
+		CHECK(fabsf(tpUltra.thinStrength - 0.85f) < 1.0e-5f &&
+			tpUltra.nearEnd < tpUltra.lod1Dist && tpUltra.lod1Dist < tpUltra.lod2Dist && tpUltra.thinStart < tpUltra.thinEnd,
+			"Ultra-dense ThinLodParams invalid (strength=%.3f)", tpUltra.thinStrength);
+
+		const float shMojave = GrassCardLod::ComputeShadowThinStrength(30000u, 20.0f);
+		const float shDense  = GrassCardLod::ComputeShadowThinStrength(243960u, 240.0f);
+		CHECK(fabsf(shMojave - 0.50f) < 1.0e-5f, "Shadow thin Mojave unexpected (%.3f)", shMojave);
+		CHECK(shDense >= 0.80f && shDense <= 0.88f, "Shadow thin dense unexpected (%.3f)", shDense);
 	}
 
 	// 5. World-locked HashUnit3 determinism & uniformity

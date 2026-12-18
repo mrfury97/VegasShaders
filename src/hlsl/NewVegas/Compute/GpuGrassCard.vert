@@ -17,9 +17,26 @@ layout(location = 3) out vec4 v_color;
 layout(location = 4) out vec4 v_amount;       // x = lightScale, y = lightScale*ndotl*addl, z = lightScale*addl, w = translucentF
 layout(location = 5) out vec4 v_fogAndFade;   // xyz = stored fogColor, w = fade
 layout(location = 6) out float v_fogAmt;
-layout(location = 7) out float v_bendDebug;
+layout(location = 7) out vec3 v_ambSky;
 layout(location = 8) flat out uint v_batchIdx;
 layout(location = 9) out vec4 v_canopy;         // xyz = canopyAO * tuftVarTint, w = rootAo
+
+vec3 LinColorVS(vec3 c, float gamma) {
+    return (gamma > 1.0) ? pow(max(c, vec3(0.0)), vec3(gamma)) : c;
+}
+vec3 SkyAmbientVS(vec3 N, float valid, float gamma) {
+    if (valid <= 0.0 || f.pbrMisc.w <= 0.0) return vec3(0.0);
+    const vec3 E = f.skySH[0].rgb
+                 + f.skySH[1].rgb * N.y
+                 + f.skySH[2].rgb * N.z
+                 + f.skySH[3].rgb * N.x
+                 + f.skySH[4].rgb * (N.x * N.y)
+                 + f.skySH[5].rgb * (N.y * N.z)
+                 + f.skySH[6].rgb * (3.0 * N.z * N.z - 1.0)
+                 + f.skySH[7].rgb * (N.x * N.z)
+                 + f.skySH[8].rgb * (N.x * N.x - N.y * N.y);
+    return ((gamma > 1.0) ? pow(max(E, vec3(0.0)), vec3(0.5 * gamma)) : sqrt(max(E, vec3(0.0)))) * f.pbrMisc.w * valid;
+}
 
 float FoliageTranslucency(vec3 N, vec3 lback, vec3 pt, vec3 lsun) {
     const vec3 V = -pt / max(length(pt), 1.0e-6);
@@ -36,7 +53,7 @@ void main() {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
         v_worldPos = vec3(0.0); v_lightNormal = vec3(0.0, 0.0, 1.0);
         v_uv = vec2(0.0); v_color = vec4(1.0); v_amount = vec4(0.0);
-        v_fogAndFade = vec4(0.0); v_fogAmt = 0.0; v_bendDebug = 0.0; v_batchIdx = 0u;
+        v_fogAndFade = vec4(0.0); v_fogAmt = 0.0; v_ambSky = vec3(0.0); v_batchIdx = 0u;
         v_canopy = vec4(1.0);
         return;
     }
@@ -109,15 +126,29 @@ void main() {
         fogAmt = (rawFog > 0.0) ? pow(rawFog, max(f.fogParams.z, 1.0e-4)) : 0.0;
     }
 
+    const float gamma = f.ambientColor.w;
+    const vec3 linVcol = hasVCol ? LinColorVS(vcol.rgb, gamma) : vec3(1.0);
+    const vec3 sunColVS = hasVCol ? (linVcol * f.linSunBase.xyz) : f.linSunBase.xyz;
+    const float sunLumVS = hasVCol ? dot(sunColVS, vec3(0.2126, 0.7152, 0.0722)) : f.linSunBase.w;
+    const float sunNightScaleVS = mix(1.0, f.brightness.y, clamp(1.0 - sunLumVS * 2.5, 0.0, 1.0));
+
+    const vec3 baseN = normalize(lightN + vec3(0.0, 0.0, 1.0e-7));
+    const vec3 skyN = normalize(mix(baseN, vec3(0.0, 0.0, 1.0), 0.35));
+    const float skyScale = (f.sunColor.w > 0.5) ? lightScale : 1.0;
+    const float bendDbg = bendReach * f.materialParams.w;
+    const vec3 linAmb = (bendDbg <= 0.0)
+        ? f.linAmbBase.xyz
+        : LinColorVS(mix(f.ambientColor.rgb, vec3(1.0, 0.0, 0.0), bendDbg) * f.pbrMisc.z, gamma);
+
     const float addlX = f.sunDir.w;
     v_worldPos    = wp;
     v_lightNormal = lightN;
     v_uv          = vec2(vert.u, vert.v);
-    v_color       = vcol;
+    v_color       = vec4(linVcol, sunNightScaleVS);
     v_amount      = vec4(lightScale, lightScale * ndotl * addlX, lightScale * addlX, transF);
     v_fogAndFade  = vec4(f.fogColor.rgb, fade);
     v_fogAmt      = fogAmt;
-    v_bendDebug   = bendReach * f.materialParams.w;
+    v_ambSky      = (linAmb * lightScale + SkyAmbientVS(skyN, skyScale, gamma)) * f.brightness.y;
     v_batchIdx    = (vinfo.data.x & 0x1FFFFFFFu) | ((ring & 3u) << 29u) | (isFarLod ? 0x80000000u : 0u);
     v_canopy      = vec4(varTint * rootAo, rootAo);
 }

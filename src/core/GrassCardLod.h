@@ -41,15 +41,48 @@ namespace GrassCardLod {
 		float thinStrength; // Max cull fraction at thinEnd [0..0.85]
 	};
 
-	inline ThinLodParams ComputeThinLodParams(float fadeStart, float fadeRange) {
+	inline ThinLodParams ComputeThinLodParams(float fadeStart, float fadeRange, uint32_t totalTufts = 0u, float avgLod0Tris = 0.0f) {
 		const float fs = (fadeStart > 100.0f) ? fadeStart : 3000.0f;
 		const float fe = fs + ((fadeRange > 1.0f) ? fadeRange : 1000.0f);
-		const float lod1 = (std::max)(1600.0f, (std::min)(3600.0f, fs * 0.65f));
-		const float lod2 = (std::max)(lod1 * 1.85f, lod1 + 2600.0f);
-		const float nearEnd = (std::min)(800.0f, lod1 * 0.35f);
-		const float thinStart = (std::max)(lod2 * 0.85f, 5200.0f);
-		const float thinEnd = (std::max)(thinStart + 2000.0f, (std::min)(fe, thinStart + 7000.0f));
-		return { nearEnd, lod1, lod2, thinStart, thinEnd, 0.25f };
+		const float baseLod1 = (std::max)(1600.0f, (std::min)(3600.0f, fs * 0.65f));
+		const float baseLod2 = (std::max)(baseLod1 * 1.85f, baseLod1 + 2600.0f);
+		const float baseNearEnd = (std::min)(800.0f, baseLod1 * 0.35f);
+		const float baseThinStart = (std::max)(baseLod2 * 0.85f, 5200.0f);
+		const float baseThinEnd = (std::max)(baseThinStart + 2000.0f, (std::min)(fe, baseThinStart + 7000.0f));
+		const float baseThinStrength = 0.25f;
+
+		if (totalTufts <= 55000u && avgLod0Tris <= 48.0f) {
+			return { baseNearEnd, baseLod1, baseLod2, baseThinStart, baseThinEnd, baseThinStrength };
+		}
+
+		// 360-degree camera-rotation-invariant pressure from scene tuft count and average LOD0 complexity
+		const float tuftPressure = (totalTufts > 55000u)
+			? std::clamp((static_cast<float>(totalTufts) - 55000.0f) / 180000.0f, 0.0f, 1.0f)
+			: 0.0f;
+		const float polyPressure = (avgLod0Tris > 48.0f)
+			? std::clamp((avgLod0Tris - 48.0f) / 160.0f, 0.0f, 1.0f)
+			: 0.0f;
+		const float pressure = std::clamp((std::max)(tuftPressure, polyPressure * 0.75f), 0.0f, 1.0f);
+
+		const float lod1 = baseLod1 + ((std::min)(baseLod1, 950.0f) - baseLod1) * pressure;
+		const float lod2 = (std::max)(lod1 + 600.0f, baseLod2 + ((std::min)(baseLod2, 2100.0f) - baseLod2) * pressure);
+		const float nearEnd = (std::min)(600.0f, lod1 * 0.40f);
+		const float targetThinStart = (std::min)(baseThinStart, (std::max)(lod2 * 0.90f, 1800.0f));
+		const float thinStart = baseThinStart + (targetThinStart - baseThinStart) * pressure;
+		const float targetThinEnd = (std::max)(thinStart + 2000.0f, (std::min)(fe, thinStart + 4200.0f));
+		const float thinEnd = (std::max)(thinStart + 2000.0f, baseThinEnd + (targetThinEnd - baseThinEnd) * pressure);
+		const float budgetThin = (totalTufts > 55000u) ? (1.0f - 55000.0f / static_cast<float>(totalTufts)) : 0.0f;
+		const float polyThin = polyPressure * 0.45f;
+		const float thinStrength = std::clamp((std::max)(baseThinStrength, (std::max)(budgetThin, polyThin)), 0.25f, 0.85f);
+		return { nearEnd, lod1, lod2, thinStart, thinEnd, thinStrength };
+	}
+
+	inline float ComputeShadowThinStrength(uint32_t totalTufts, float avgLod0Tris) {
+		const float budgetThin = (totalTufts > 40000u) ? (1.0f - 35000.0f / static_cast<float>(totalTufts)) : 0.0f;
+		const float polyThin = (avgLod0Tris > 48.0f)
+			? (0.50f + 0.25f * std::clamp((avgLod0Tris - 48.0f) / 160.0f, 0.0f, 1.0f))
+			: 0.50f;
+		return std::clamp((std::max)(0.50f, (std::max)(budgetThin, polyThin)), 0.50f, 0.88f);
 	}
 
 	// IEEE 754 binary32 -> binary16 (round-to-nearest-even, finite clamp) matching GLSL unpackHalf2x16.
@@ -238,32 +271,6 @@ namespace GrassCardLod {
 			}
 		}
 
-		// Need at least 2 components to decimate by connected component cleanly
-		if (comps.size() < 2u) return out;
-
-		float maxH = 1.0e-4f;
-		float totalArea = 0.0f;
-		for (Comp& c : comps) {
-			const double invW = (c.wSum > 0.0) ? (1.0 / c.wSum) : 0.0;
-			c.cx = static_cast<float>(c.cxSum * invW);
-			c.cy = static_cast<float>(c.cySum * invW);
-			c.hSpan = (std::max)(c.zMax - c.zMin, 0.0f);
-			if (c.hSpan > maxH) maxH = c.hSpan;
-			totalArea += c.area;
-
-			const float avgU = static_cast<float>(c.uSum * invW);
-			const float avgV = static_cast<float>(c.vSum * invW);
-			const float fu = avgU - floorf(avgU);
-			const float fv = avgV - floorf(avgV);
-			const uint32_t bu = static_cast<uint32_t>(std::clamp(static_cast<int>(floorf(fu * 4.0f)), 0, 3));
-			const uint32_t bv = static_cast<uint32_t>(std::clamp(static_cast<int>(floorf(fv * 4.0f)), 0, 3));
-			c.uvTile = bv * 4u + bu;
-		}
-		for (Comp& c : comps) {
-			const float nTris = static_cast<float>(c.tris.size());
-			c.eff = (c.area / sqrtf((std::max)(nTris, 1.0f))) * (0.35f + c.hSpan / maxH);
-		}
-
 		const uint32_t maxAllowedByRatio = (cfg.maxRatioDenom > 0u && inputTris > 1u)
 			? ((inputTris - 1u) / cfg.maxRatioDenom)
 			: inputTris;
@@ -271,106 +278,182 @@ namespace GrassCardLod {
 		if (cfg.maxKeptTris > 0u) budget = (std::min)(budget, cfg.maxKeptTris);
 		if (budget == 0u) return out;
 
-		uint32_t keptTris = 0u;
-		float keptArea = 0.0f;
-		auto tryKeep = [&](size_t cid) -> bool {
-			Comp& c = comps[cid];
-			if (c.kept) return false;
-			const uint32_t ct = static_cast<uint32_t>(c.tris.size());
-			if (keptTris + ct > budget) return false;
-			c.kept = true;
-			keptTris += ct;
-			keptArea += c.area;
-			return true;
+		auto finalizeComps = [&](std::vector<Comp>& compList, float& outTotalArea) {
+			float maxH = 1.0e-4f;
+			float totalArea = 0.0f;
+			for (Comp& c : compList) {
+				const double invW = (c.wSum > 0.0) ? (1.0 / c.wSum) : 0.0;
+				c.cx = static_cast<float>(c.cxSum * invW);
+				c.cy = static_cast<float>(c.cySum * invW);
+				c.hSpan = (std::max)(c.zMax - c.zMin, 0.0f);
+				if (c.hSpan > maxH) maxH = c.hSpan;
+				totalArea += c.area;
+
+				const float avgU = static_cast<float>(c.uSum * invW);
+				const float avgV = static_cast<float>(c.vSum * invW);
+				const float fu = avgU - floorf(avgU);
+				const float fv = avgV - floorf(avgV);
+				const uint32_t bu = static_cast<uint32_t>(std::clamp(static_cast<int>(floorf(fu * 4.0f)), 0, 3));
+				const uint32_t bv = static_cast<uint32_t>(std::clamp(static_cast<int>(floorf(fv * 4.0f)), 0, 3));
+				c.uvTile = bv * 4u + bu;
+			}
+			for (Comp& c : compList) {
+				const float nTris = static_cast<float>(c.tris.size());
+				c.eff = (c.area / sqrtf((std::max)(nTris, 1.0f))) * (0.35f + c.hSpan / maxH);
+			}
+			outTotalArea = totalArea;
 		};
 
-		// Step 1: Anchor the top-2 tallest components to preserve silhouette height 1:1
-		std::vector<size_t> byHeight(comps.size());
-		std::iota(byHeight.begin(), byHeight.end(), 0u);
-		std::sort(byHeight.begin(), byHeight.end(), [&](size_t a, size_t b) {
-			if (comps[a].zMax != comps[b].zMax) return comps[a].zMax > comps[b].zMax;
-			return comps[a].eff > comps[b].eff;
-		});
-		uint32_t anchored = 0u;
-		for (size_t cid : byHeight) {
-			if (anchored >= 2u) break;
-			if (tryKeep(cid)) anchored++;
-		}
+		auto selectComps = [&](std::vector<Comp>& compList, float totalArea, uint32_t& outKeptTris, float& outKeptArea) {
+			uint32_t keptTris = 0u;
+			float keptArea = 0.0f;
+			auto tryKeep = [&](size_t cid) -> bool {
+				Comp& c = compList[cid];
+				if (c.kept) return false;
+				const uint32_t ct = static_cast<uint32_t>(c.tris.size());
+				if (keptTris + ct > budget) return false;
+				c.kept = true;
+				keptTris += ct;
+				keptArea += c.area;
+				return true;
+			};
 
-		// Step 2: UV-tile area-proportional quota with 4x4 (narrow) or 5x5 (wide carpet) spatial stratification
-		const int gridN = (maxR > 40.0f) ? 5 : 4;
-		const float spanX = (std::max)(maxX - minX, 1.0e-3f);
-		const float spanY = (std::max)(maxY - minY, 1.0e-3f);
-
-		std::vector<size_t> tileComps[16];
-		float tileArea[16] = {};
-		for (size_t cid = 0u; cid < comps.size(); cid++) {
-			const uint32_t tile = comps[cid].uvTile & 15u;
-			tileComps[tile].push_back(cid);
-			tileArea[tile] += comps[cid].area;
-		}
-		uint32_t tileOrder[16];
-		std::iota(tileOrder, tileOrder + 16, 0u);
-		std::sort(tileOrder, tileOrder + 16, [&](uint32_t a, uint32_t b) {
-			return tileArea[a] > tileArea[b];
-		});
-
-		const float safeTotalArea = (totalArea > 1.0e-6f) ? totalArea : 1.0f;
-		for (uint32_t tile : tileOrder) {
-			if (keptTris >= budget) break;
-			auto& list = tileComps[tile];
-			if (list.empty()) continue;
-
-			const float share = tileArea[tile] / safeTotalArea;
-			uint32_t tileQuota = static_cast<uint32_t>(floorf(static_cast<float>(budget) * share + 0.5f));
-			if (tileQuota == 0u) tileQuota = 1u;
-			uint32_t tileUsed = 0u;
-			for (size_t cid : list) {
-				if (comps[cid].kept) tileUsed += static_cast<uint32_t>(comps[cid].tris.size());
-			}
-			if (tileUsed >= tileQuota) continue;
-
-			// Pick highest-efficiency unselected component per occupied spatial cell first
-			int32_t cellBest[25];
-			for (int i = 0; i < 25; i++) cellBest[i] = -1;
-			for (size_t cid : list) {
-				if (comps[cid].kept) continue;
-				const int gx = std::clamp(static_cast<int>(floorf(((comps[cid].cx - minX) / spanX) * static_cast<float>(gridN))), 0, gridN - 1);
-				const int gy = std::clamp(static_cast<int>(floorf(((comps[cid].cy - minY) / spanY) * static_cast<float>(gridN))), 0, gridN - 1);
-				const int cell = gy * gridN + gx;
-				if (cellBest[cell] < 0 || comps[cid].eff > comps[static_cast<size_t>(cellBest[cell])].eff)
-					cellBest[cell] = static_cast<int32_t>(cid);
-			}
-			std::vector<size_t> strat;
-			strat.reserve(25u);
-			for (int i = 0; i < gridN * gridN; i++) {
-				if (cellBest[i] >= 0) strat.push_back(static_cast<size_t>(cellBest[i]));
-			}
-			std::sort(strat.begin(), strat.end(), [&](size_t a, size_t b) { return comps[a].eff > comps[b].eff; });
-			for (size_t cid : strat) {
-				if (tileUsed >= tileQuota || keptTris >= budget) break;
-				if (tryKeep(cid)) tileUsed += static_cast<uint32_t>(comps[cid].tris.size());
+			// Step 1: Anchor the top-2 tallest components to preserve silhouette height 1:1
+			std::vector<size_t> byHeight(compList.size());
+			std::iota(byHeight.begin(), byHeight.end(), 0u);
+			std::sort(byHeight.begin(), byHeight.end(), [&](size_t a, size_t b) {
+				if (compList[a].zMax != compList[b].zMax) return compList[a].zMax > compList[b].zMax;
+				return compList[a].eff > compList[b].eff;
+			});
+			uint32_t anchored = 0u;
+			for (size_t cid : byHeight) {
+				if (anchored >= 2u) break;
+				if (tryKeep(cid)) anchored++;
 			}
 
-			// Top up remaining tile quota by efficiency
-			if (tileUsed < tileQuota && keptTris < budget) {
-				std::sort(list.begin(), list.end(), [&](size_t a, size_t b) { return comps[a].eff > comps[b].eff; });
+			// Step 2: UV-tile area-proportional quota with 4x4 (narrow) or 5x5 (wide carpet) spatial stratification
+			const int gridN = (maxR > 40.0f) ? 5 : 4;
+			const float spanX = (std::max)(maxX - minX, 1.0e-3f);
+			const float spanY = (std::max)(maxY - minY, 1.0e-3f);
+
+			std::vector<size_t> tileComps[16];
+			float tileArea[16] = {};
+			for (size_t cid = 0u; cid < compList.size(); cid++) {
+				const uint32_t tile = compList[cid].uvTile & 15u;
+				tileComps[tile].push_back(cid);
+				tileArea[tile] += compList[cid].area;
+			}
+			uint32_t tileOrder[16];
+			std::iota(tileOrder, tileOrder + 16, 0u);
+			std::sort(tileOrder, tileOrder + 16, [&](uint32_t a, uint32_t b) {
+				return tileArea[a] > tileArea[b];
+			});
+
+			const float safeTotalArea = (totalArea > 1.0e-6f) ? totalArea : 1.0f;
+			for (uint32_t tile : tileOrder) {
+				if (keptTris >= budget) break;
+				auto& list = tileComps[tile];
+				if (list.empty()) continue;
+
+				const float share = tileArea[tile] / safeTotalArea;
+				uint32_t tileQuota = static_cast<uint32_t>(floorf(static_cast<float>(budget) * share + 0.5f));
+				if (tileQuota == 0u) tileQuota = 1u;
+				uint32_t tileUsed = 0u;
 				for (size_t cid : list) {
+					if (compList[cid].kept) tileUsed += static_cast<uint32_t>(compList[cid].tris.size());
+				}
+				if (tileUsed >= tileQuota) continue;
+
+				// Pick highest-efficiency unselected component per occupied spatial cell first
+				int32_t cellBest[25];
+				for (int i = 0; i < 25; i++) cellBest[i] = -1;
+				for (size_t cid : list) {
+					if (compList[cid].kept) continue;
+					const int gx = std::clamp(static_cast<int>(floorf(((compList[cid].cx - minX) / spanX) * static_cast<float>(gridN))), 0, gridN - 1);
+					const int gy = std::clamp(static_cast<int>(floorf(((compList[cid].cy - minY) / spanY) * static_cast<float>(gridN))), 0, gridN - 1);
+					const int cell = gy * gridN + gx;
+					if (cellBest[cell] < 0 || compList[cid].eff > compList[static_cast<size_t>(cellBest[cell])].eff)
+						cellBest[cell] = static_cast<int32_t>(cid);
+				}
+				std::vector<size_t> strat;
+				strat.reserve(25u);
+				for (int i = 0; i < gridN * gridN; i++) {
+					if (cellBest[i] >= 0) strat.push_back(static_cast<size_t>(cellBest[i]));
+				}
+				std::sort(strat.begin(), strat.end(), [&](size_t a, size_t b) { return compList[a].eff > compList[b].eff; });
+				for (size_t cid : strat) {
 					if (tileUsed >= tileQuota || keptTris >= budget) break;
-					if (tryKeep(cid)) tileUsed += static_cast<uint32_t>(comps[cid].tris.size());
+					if (tryKeep(cid)) tileUsed += static_cast<uint32_t>(compList[cid].tris.size());
+				}
+
+				// Top up remaining tile quota by efficiency
+				if (tileUsed < tileQuota && keptTris < budget) {
+					std::sort(list.begin(), list.end(), [&](size_t a, size_t b) { return compList[a].eff > compList[b].eff; });
+					for (size_t cid : list) {
+						if (tileUsed >= tileQuota || keptTris >= budget) break;
+						if (tryKeep(cid)) tileUsed += static_cast<uint32_t>(compList[cid].tris.size());
+					}
 				}
 			}
+
+			// Global efficiency top-up for any remaining budget
+			if (keptTris < budget) {
+				std::vector<size_t> byEff(compList.size());
+				std::iota(byEff.begin(), byEff.end(), 0u);
+				std::sort(byEff.begin(), byEff.end(), [&](size_t a, size_t b) { return compList[a].eff > compList[b].eff; });
+				for (size_t cid : byEff) {
+					if (keptTris >= budget) break;
+					tryKeep(cid);
+				}
+			}
+			outKeptTris = keptTris;
+			outKeptArea = keptArea;
+		};
+
+		float totalArea = 0.0f;
+		uint32_t keptTris = 0u;
+		float keptArea = 0.0f;
+		if (comps.size() >= 2u) {
+			finalizeComps(comps, totalArea);
+			selectComps(comps, totalArea, keptTris, keptArea);
 		}
 
-		// Global efficiency top-up for any remaining budget
-		if (keptTris < budget) {
-			std::vector<size_t> byEff(comps.size());
-			std::iota(byEff.begin(), byEff.end(), 0u);
-			std::sort(byEff.begin(), byEff.end(), [&](size_t a, size_t b) { return comps[a].eff > comps[b].eff; });
-			for (size_t cid : byEff) {
-				if (keptTris >= budget) break;
-				tryKeep(cid);
+		// Welded-mesh / oversized-component fallback: treat each valid triangle as its own component so
+		// single-component high-poly mod grass still hits its LOD1/LOD2 triangle budget instead of falling back to LOD0.
+		if ((comps.size() < 2u || keptTris == 0u) &&
+			inputTris >= cfg.minInputTris && budget >= 2u && budget * cfg.maxRatioDenom < inputTris) {
+			comps.clear();
+			comps.reserve(validTris.size());
+			for (uint32_t t : validTris) {
+				const uint32_t i0 = indices[t * 3u + 0u];
+				const uint32_t i1 = indices[t * 3u + 1u];
+				const uint32_t i2 = indices[t * 3u + 2u];
+				const VertexT& v0 = verts[i0];
+				const VertexT& v1 = verts[i1];
+				const VertexT& v2 = verts[i2];
+
+				const float e1x = v1.px - v0.px, e1y = v1.py - v0.py, e1z = v1.pz - v0.pz;
+				const float e2x = v2.px - v0.px, e2y = v2.py - v0.py, e2z = v2.pz - v0.pz;
+				const float nx = e1y * e2z - e1z * e2y;
+				const float ny = e1z * e2x - e1x * e2z;
+				const float nz = e1x * e2y - e1y * e2x;
+				const float triArea = 0.5f * sqrtf(nx * nx + ny * ny + nz * nz);
+				const float w = (triArea > 1.0e-6f) ? triArea : 1.0e-6f;
+
+				Comp c;
+				c.tris.push_back(t);
+				c.area = triArea;
+				c.cxSum = (static_cast<double>(v0.px) + v1.px + v2.px) * (1.0 / 3.0) * w;
+				c.cySum = (static_cast<double>(v0.py) + v1.py + v2.py) * (1.0 / 3.0) * w;
+				c.uSum  = (static_cast<double>(v0.u)  + v1.u  + v2.u)  * (1.0 / 3.0) * w;
+				c.vSum  = (static_cast<double>(v0.v)  + v1.v  + v2.v)  * (1.0 / 3.0) * w;
+				c.wSum  = w;
+				c.zMin  = (std::min)(v0.pz, (std::min)(v1.pz, v2.pz));
+				c.zMax  = (std::max)(v0.pz, (std::max)(v1.pz, v2.pz));
+				comps.push_back(std::move(c));
 			}
+			finalizeComps(comps, totalArea);
+			selectComps(comps, totalArea, keptTris, keptArea);
 		}
 
 		if (keptTris == 0u || keptTris * cfg.maxRatioDenom >= inputTris) return out;
@@ -378,7 +461,7 @@ namespace GrassCardLod {
 
 		// Step 3: Gently widen each kept component horizontally around its own (cx, cy) while keeping UVs/normals/vcolors verbatim
 		const float areaRatio = (totalArea > 1.0e-6f) ? (keptArea / totalArea) : 1.0f;
-		const float horizWiden = std::clamp(powf(1.0f / (std::max)(areaRatio, 0.20f), 0.35f), cfg.widenMin, cfg.widenMax);
+		const float horizWiden = std::clamp(powf(1.0f / (std::max)(areaRatio, 0.12f), 0.35f), cfg.widenMin, cfg.widenMax);
 
 		std::vector<int32_t> remap(vertCount, -1);
 		out.verts.reserve(keptTris * 2u);
@@ -428,21 +511,21 @@ namespace GrassCardLod {
 
 		TierConfig c1;
 		c1.minInputTris  = 9u;
-		c1.targetTris    = (std::min)(std::clamp((triCount * 55u) / 100u, 14u, 180u), (triCount * 65u) / 100u);
+		c1.targetTris    = (std::min)(std::clamp((triCount * 45u) / 100u, 14u, 48u), (triCount * 65u) / 100u);
 		c1.maxRatioDenom = 1u;
 		c1.maxKeptTris   = (triCount * 70u) / 100u;
 		c1.widenMin      = 1.18f;
-		c1.widenMax      = 1.42f;
+		c1.widenMax      = 1.55f;
 		res.lod1 = BuildTier(verts, vertCount, indices, indexCount, c1);
 
 		if (triCount >= 24u) {
 			TierConfig c2;
 			c2.minInputTris  = 24u;
-			c2.targetTris    = (std::min)(std::clamp((triCount * 30u) / 100u, 8u, 90u), (triCount - 1u) / 2u);
+			c2.targetTris    = (std::min)(std::clamp((triCount * 20u) / 100u, 8u, 18u), (triCount - 1u) / 2u);
 			c2.maxRatioDenom = 2u;
 			c2.maxKeptTris   = res.lod1.valid ? (res.lod1.triCount > 1u ? res.lod1.triCount - 1u : 0u) : 0u;
-			c2.widenMin      = 1.32f;
-			c2.widenMax      = 1.65f;
+			c2.widenMin      = 1.35f;
+			c2.widenMax      = 1.90f;
 			if (!res.lod1.valid || c2.maxKeptTris > 0u) {
 				res.lod2 = BuildTier(verts, vertCount, indices, indexCount, c2);
 			}

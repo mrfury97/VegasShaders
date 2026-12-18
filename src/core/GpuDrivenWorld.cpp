@@ -973,7 +973,7 @@ namespace {
 	std::vector<GrassBatchLodGeom> sGrassBatchLods;
 	std::vector<float>           sGrassBatchDistSq;
 	std::vector<DrawIndexedIndirectCmd> sGrassInitCmds;       // kGrassRingCount * batchCount (front-to-back rings)
-	std::vector<DrawIndexedIndirectCmd> sGrassShadowInitCmds; // batchCount (routed to LOD1 when available)
+	std::vector<DrawIndexedIndirectCmd> sGrassShadowInitCmds; // batchCount (routed to LOD2 when available)
 	UInt32                       sGrassBackBatches       = 0;
 	UInt32                       sGrassTwoBatches        = 0;
 	bool                         sGrassActive            = false;
@@ -989,6 +989,9 @@ namespace {
 	UInt32                       sGrassClaimed           = 0;
 	UInt32                       sGrassTufts             = 0;
 	UInt32                       sGrassFallback          = 0;
+	float                        sSmoothedGrassTufts     = 0.0f;
+	float                        sSmoothedGrassAvgTris   = 0.0f;
+	GrassCardLod::ThinLodParams  sLastGrassThinLod       = {};
 	float                        sGrassMs                = 0.0f;
 	double                       sGrassMsSum             = 0.0;
 	UInt32                       sFramesSinceReset       = 0;
@@ -1202,6 +1205,9 @@ namespace {
 		sRetiredVerts = 0u;
 		sRetiredIndices = 0u;
 		sGrassTuftCursor = 0;
+		sSmoothedGrassTufts = 0.0f;
+		sSmoothedGrassAvgTris = 0.0f;
+		sLastGrassThinLod = {};
 		sTextureSlots = 0;
 		sFramesSinceReset = 0;
 		sOuterTickedThisFrame = false;
@@ -3637,7 +3643,23 @@ namespace {
 			}
 		}
 
-		const GrassCardLod::ThinLodParams tp = GrassCardLod::ComputeThinLodParams(frame.alphaParam[2], frame.alphaParam[3]);
+		double triSum = 0.0;
+		for (const GpuGrassBatch& b : sGrassBatches)
+			triSum += (double)b.texAndTufts[3] * (double)(b.geom[1] / 3u);
+		const float curTufts   = (float)sGrassTufts;
+		const float curAvgTris = (sGrassTufts > 0u) ? (float)(triSum / (double)sGrassTufts) : 0.0f;
+		if (sSmoothedGrassTufts <= 0.0f) {
+			sSmoothedGrassTufts   = curTufts;
+			sSmoothedGrassAvgTris = curAvgTris;
+		} else if (forceFrameUpload) {
+			// Smooth cell-boundary transitions (~1 s EMA); camera rotation does not change sGrassTufts
+			sSmoothedGrassTufts   += (curTufts   - sSmoothedGrassTufts)   * 0.08f;
+			sSmoothedGrassAvgTris += (curAvgTris - sSmoothedGrassAvgTris) * 0.08f;
+		}
+		const GrassCardLod::ThinLodParams tp = GrassCardLod::ComputeThinLodParams(
+			frame.alphaParam[2], frame.alphaParam[3],
+			(uint32_t)lrintf((std::max)(sSmoothedGrassTufts, 0.0f)), sSmoothedGrassAvgTris);
+		sLastGrassThinLod = tp;
 		frame.thinLodParams[0]  = tp.thinStart;
 		frame.thinLodParams[1]  = tp.thinStrength;
 		frame.thinLodParams[2]  = tp.lod1Dist;
@@ -4063,10 +4085,11 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 			sGrassTwoBatches  = (UInt32)sGrassBatches.size() - backCnt;
 
 			const size_t nBatches = sGrassBatches.size();
-			std::vector<UInt32> batchVisBase(nBatches);
+			static std::vector<UInt32> sBatchVisBase;
+			sBatchVisBase.resize(nBatches);
 			UInt32 totalTufts = 0u;
 			for (size_t i = 0u; i < nBatches; i++) {
-				batchVisBase[i] = totalTufts;
+				sBatchVisBase[i] = totalTufts;
 				totalTufts += sGrassBatches[i].texAndTufts[3];
 			}
 
@@ -4099,16 +4122,18 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 						cmd.vertexOffset = (SInt32)b.geom[2];
 					}
 					cmd.instanceCount = 0u;
-					cmd.firstInstance = r * totalTufts + batchVisBase[i];
+					cmd.firstInstance = r * totalTufts + sBatchVisBase[i];
 				}
 
-				// Shadow cascades route directly to LOD1 when available (3-4x shadow vertex cut)
+				// Shadow cascades route directly to LOD2 when available (falling back to LOD1, then LOD0)
 				DrawIndexedIndirectCmd& scmd = sGrassShadowInitCmds[i];
-				scmd.firstIndex    = hasLod1 ? lod.lod1FirstIndex : b.geom[0];
-				scmd.indexCount    = hasLod1 ? lod.lod1IndexCount : b.geom[1];
-				scmd.vertexOffset  = (SInt32)(hasLod1 ? lod.lod1VertexOffset : b.geom[2]);
+				const bool useLod2 = hasLod2;
+				const bool useLod1 = !useLod2 && hasLod1;
+				scmd.firstIndex    = useLod2 ? lod.lod2FirstIndex   : (useLod1 ? lod.lod1FirstIndex   : b.geom[0]);
+				scmd.indexCount    = useLod2 ? lod.lod2IndexCount   : (useLod1 ? lod.lod1IndexCount   : b.geom[1]);
+				scmd.vertexOffset  = (SInt32)(useLod2 ? lod.lod2VertexOffset : (useLod1 ? lod.lod1VertexOffset : b.geom[2]));
 				scmd.instanceCount = 0u;
-				scmd.firstInstance = batchVisBase[i];
+				scmd.firstInstance = sBatchVisBase[i];
 			}
 		}
 		sGrassActive = !sGrassBatches.empty();
@@ -6527,10 +6552,13 @@ void RenderGrassShadows(IDirect3DDevice9* dev) {
 			cullPc.shadowParams[0] = reachEnd * reachEnd;
 			cullPc.shadowParams[1] = reachStart;
 			cullPc.shadowParams[2] = 1.0f / (reachEnd - reachStart);
+			cullPc.shadowParams[3] = GrassCardLod::ComputeShadowThinStrength(
+				(uint32_t)lrintf((std::max)(sSmoothedGrassTufts, 0.0f)), sSmoothedGrassAvgTris);
 		}
 		cullPc.meta[0] = 1u;
 		cullPc.meta[1] = 2u * kMaxGrassVisPerBucket;
 		cullPc.meta[2] = 0u;
+		cullPc.meta[3] = (UInt32)cascade;
 
 		NVR_EXT_DISPATCH_DESC dd = {};
 		dd.pPipeline    = sGrassCullPipe;
@@ -6546,6 +6574,7 @@ void RenderGrassShadows(IDirect3DDevice9* dev) {
 		GrassShadowPushData drawPc = {};
 		std::memcpy(drawPc.vpRows, cullPc.shadowVpRows, sizeof(drawPc.vpRows));
 		drawPc.meta[0] = 2u * kMaxGrassVisPerBucket;
+		drawPc.meta[1] = (cascade > ShadowsExteriorEffect::MapNear) ? 1u : 0u;
 
 		NVR_EXT_BINDLESS_DRAW_DESC drawDesc = {};
 		drawDesc.pPipeline          = sGrassShadowPipe;
@@ -6824,11 +6853,13 @@ void RenderGrassCards(IDirect3DDevice9* dev) {
 	if (!sLoggedFirstGrassDraw) {
 		sLoggedFirstGrassDraw = true;
 		const GpuGrassBatch& b0 = sGrassBatches[0];
-		Logger::Log("UNOFFICIAL GpuDrivenWorld: first grass draw (batches=%u[back=%u two=%u] tufts=%u groupsY=%u cam=(%.1f,%.1f,%.1f) vp=%ux%u tex=(%u,%u) lod=(%.2f,%.2f,%.1f,%.2f) fade=%.1f hr=(0x%08X,0x%08X,0x%08X))",
+		Logger::Log("UNOFFICIAL GpuDrivenWorld: first grass draw (batches=%u[back=%u two=%u] tufts=%u groupsY=%u cam=(%.1f,%.1f,%.1f) vp=%ux%u tex=(%u,%u) lod=(%.2f,%.2f,%.1f,%.2f) fade=%.1f avgTris=%.0f lodDist=(%.0f,%.0f) thin=(%.0f,%.2f) hr=(0x%08X,0x%08X,0x%08X))",
 			batchCount, sGrassBackBatches, sGrassTwoBatches, sGrassTufts, groupsY,
 			(float)sCamOrigin[0], (float)sCamOrigin[1], (float)sCamOrigin[2],
 			activeW, activeH, b0.texAndTufts[0], b0.texAndTufts[1],
 			b0.lodBatch[0], b0.lodBatch[1], b0.lodBatch[2], b0.lodBatch[3], sGrassFadeStart,
+			sSmoothedGrassAvgTris, sLastGrassThinLod.lod1Dist, sLastGrassThinLod.lod2Dist,
+			sLastGrassThinLod.thinStart, sLastGrassThinLod.thinStrength,
 			(unsigned)hrDisp, (unsigned)hrDraw0, (unsigned)hrDraw1);
 	}
 
@@ -6937,6 +6968,9 @@ void ReleaseResources() {
 	sGrassShadowInitCmds.clear(); sGrassShadowInitCmds.shrink_to_fit();
 	sGrassBackBatches = 0;
 	sGrassTwoBatches = 0;
+	sSmoothedGrassTufts = 0.0f;
+	sSmoothedGrassAvgTris = 0.0f;
+	sLastGrassThinLod = {};
 	sFrameTexCache.Clear();
 	sFrameRawTexCache.Release();
 	sSteadyTexSlots.clear();

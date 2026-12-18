@@ -19,7 +19,7 @@ layout(location = 3) in vec4 v_color;
 layout(location = 4) in vec4 v_amount;
 layout(location = 5) in vec4 v_fogAndFade;
 layout(location = 6) in float v_fogAmt;
-layout(location = 7) in float v_bendDebug;
+layout(location = 7) in vec3 v_ambSky;
 layout(location = 8) flat in uint v_batchIdx;
 layout(location = 9) in vec4 v_canopy;
 
@@ -36,19 +36,6 @@ vec3 LinEncode(vec3 c, float gamma, float invGamma) {
 }
 float LinFalloff(float a, float gamma, float falloffExp) {
     return (gamma > 1.0) ? pow(max(a, 0.0), falloffExp) : a;
-}
-vec3 SkyAmbient(vec3 N, float valid, float gamma) {
-    if (valid <= 0.0 || f.pbrMisc.w <= 0.0) return vec3(0.0);
-    const vec3 E = f.skySH[0].rgb
-                 + f.skySH[1].rgb * N.y
-                 + f.skySH[2].rgb * N.z
-                 + f.skySH[3].rgb * N.x
-                 + f.skySH[4].rgb * (N.x * N.y)
-                 + f.skySH[5].rgb * (N.y * N.z)
-                 + f.skySH[6].rgb * (3.0 * N.z * N.z - 1.0)
-                 + f.skySH[7].rgb * (N.x * N.z)
-                 + f.skySH[8].rgb * (N.x * N.x - N.y * N.y);
-    return ((gamma > 1.0) ? pow(max(E, vec3(0.0)), vec3(0.5 * gamma)) : sqrt(max(E, vec3(0.0)))) * f.pbrMisc.w * valid;
 }
 vec2 OctEncode(vec3 n) {
     n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-6);
@@ -146,15 +133,11 @@ void main() {
     const vec3 canopyMul = v_canopy.rgb;
     const float rootAo = v_canopy.a;
 
-    const float skyScale = (f.sunColor.w > 0.5) ? v_amount.x : 1.0;
     const vec3 fdSunBaseCol = f.linSunBase.xyz;
     const vec3 sunCol = ((batch.geom.w & 8u) == 0u)
         ? fdSunBaseCol
-        : (LinColor(v_color.rgb, gamma) * fdSunBaseCol);
-    const float sunLum = ((batch.geom.w & 8u) == 0u)
-        ? f.linSunBase.w
-        : dot(sunCol, vec3(0.2126, 0.7152, 0.0722));
-    const float sunNightScale = mix(1.0, f.brightness.y, clamp(1.0 - sunLum * 2.5, 0.0, 1.0));
+        : (v_color.rgb * fdSunBaseCol);
+    const float sunNightScale = v_color.a;
 
     // Specular highlight (smooth radial fade + root canopy weighting; no hard 250-unit pop)
     vec3 fdSpec = vec3(0.0);
@@ -164,13 +147,8 @@ void main() {
         fdSpec = sunCol * (v_amount.z * pow(clamp(dot(normal.xyz, fdH), 0.0, 1.0), f.materialParams.z) * clamp(dot(normal.xyz, fdL), 0.0, 1.0) * f.materialParams.y * normal.w * detailFade * rootAo);
     }
 
-    // View-invariant SkyAmbient across ALL rings (no camera-flipped card normal or LOD2 DC snap)
-    const vec3 linAmb = (v_bendDebug <= 0.0)
-        ? f.linAmbBase.xyz
-        : LinColor(mix(f.ambientColor.rgb, vec3(1.0, 0.0, 0.0), v_bendDebug) * f.pbrMisc.z, gamma);
-    const vec3 skyN = normalize(mix(baseN, vec3(0.0, 0.0, 1.0), 0.35));
-    const vec3 skyAmb = SkyAmbient(skyN, skyScale, gamma);
-    vec3 fdRest = (linAmb * v_amount.x + skyAmb) * f.brightness.y;
+    // View-invariant SkyAmbient & ambient base hoisted per-vertex across ALL rings
+    vec3 fdRest = v_ambSky;
     if (!isFarLod && f.lightData.x > 0.0 && f.lightData.z < 0.5) {
         const int count = int(min(f.lightData.x, 8.0));
         vec3 lamps = vec3(0.0);

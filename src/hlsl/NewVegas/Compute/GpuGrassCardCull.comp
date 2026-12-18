@@ -17,8 +17,8 @@ layout(set = 0, binding = 6, std430) buffer CountBuf             { uint counts[]
 
 layout(push_constant) uniform GrassCullPush {
     vec4  shadowVpRows[4];
-    vec4  shadowParams; // x = maxReachSq (0 = no cap), y = reachStart, z = invReachFadeRange
-    uvec4 meta;         // x = mode (0=main, 1=shadow), y = maxVisibleTotal, z = recordStats (1=yes, 0=no)
+    vec4  shadowParams; // x = maxReachSq (0 = no cap), y = reachStart, z = invReachFadeRange, w = shadowThinStrength
+    uvec4 meta;         // x = mode (0=main, 1=shadow), y = maxVisibleTotal, z = recordStats (1=yes, 0=no), w = cascadeIdx (0=near, >0=mid/far)
 } pc;
 
 void main() {
@@ -57,7 +57,7 @@ void main() {
             if (pc.meta.x == 0u && pc.meta.z != 0u) atomicAdd(counts[8], 1u);
             return;
         }
-        thinWiden = clamp(inversesqrt(max(keep, 0.15)), 1.0, 1.75);
+        thinWiden = clamp(inversesqrt(max(keep, 0.12)), 1.0, 2.15);
     }
 
     const uint cap = pc.meta.y;
@@ -155,7 +155,7 @@ void main() {
             else atomicAdd(counts[11], 1u);
         }
     } else {
-        // Shadow cascade cull (never Hi-Z culled; commands pre-bound to LOD1 geometry when available)
+        // Shadow cascade cull (never Hi-Z culled; commands pre-bound to LOD2 geometry when available)
         float shadowFade = fade;
         if (pc.shadowParams.x > 0.0) {
             const float distSq = dot(relPos, relPos);
@@ -167,6 +167,14 @@ void main() {
                 if (shadowFade <= 0.002) return;
             }
         }
+        // World-locked distance/density thinning for cached mid/far cascades (camera-rotation-invariant)
+        if (pc.shadowParams.w > 0.001) {
+            const float sDist = sqrt(max(dot(relPos, relPos), 0.0));
+            const float st = clamp((sDist - 400.0) / max(pc.shadowParams.y - 400.0, 800.0), 0.0, 1.0);
+            const float sKeep = 1.0 - pc.shadowParams.w * (st * st * (3.0 - 2.0 * st));
+            if (HashUnit3(ivec3(floor(inst.xyz * 0.25)) + ivec3(31, 71, 113)) >= sKeep) return;
+            thinWiden = max(thinWiden, clamp(inversesqrt(max(sKeep, 0.12)), 1.0, 2.15));
+        }
 
         const vec4 sclip = vec4(
             dot(pc.shadowVpRows[0].xyz, relPos) + pc.shadowVpRows[0].w,
@@ -174,7 +182,8 @@ void main() {
             dot(pc.shadowVpRows[2].xyz, relPos) + pc.shadowVpRows[2].w,
             dot(pc.shadowVpRows[3].xyz, relPos) + pc.shadowVpRows[3].w);
         const float sw = max(abs(sclip.w), 1.0e-4);
-        if (abs(sclip.x) > sw + 0.35 || abs(sclip.y) > sw + 0.35) return;
+        const float pad = (pc.meta.w == 0u) ? 0.18 : 0.06;
+        if (abs(sclip.x) > sw + pad || abs(sclip.y) > sw + pad) return;
 
         const uint localSlot = atomicAdd(cmds[batchIdx].instanceCount, 1u);
         const uint outIdx = cmds[batchIdx].firstInstance + localSlot;
