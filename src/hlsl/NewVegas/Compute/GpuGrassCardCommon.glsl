@@ -112,7 +112,8 @@ void ComputeGrassLocalOffset(
     vec3 scl = (0.01 * inst.w) * batch.scaleMask.xyz + 1.0;
     // Gently thicken non-static grass cards horizontally (+22%) to close spindly gaps between blades
     scl.xy *= max(thinWiden, 1.0) * ((isStaticFlag < 0.5) ? 1.22 : 1.0);
-    const vec3 localP = scl * vert.pos_u.xyz;
+    const vec3 localP = scl * vec3(vert.px, vert.py, vert.pz);
+    const vec3 vn = UnpackOctSnorm2x16(vert.normOct);
 
     vec3 basePos;
     if (variant >= 2u) {
@@ -122,11 +123,11 @@ void ComputeGrassLocalOffset(
         const vec3 binVec = cross(tanVec, locOrient);
         basePos = binVec * localP.x + tanVec * localP.y + locOrient * localP.z;
         outLightNormal = (variant == 3u)
-            ? (binVec * vert.norm_v.x + tanVec * vert.norm_v.y + locOrient * vert.norm_v.z)
+            ? (binVec * vn.x + tanVec * vn.y + locOrient * vn.z)
             : locOrient;
     } else {
         basePos = localP;
-        outLightNormal = (variant == 1u) ? vert.norm_v.xyz : locOrient;
+        outLightNormal = (variant == 1u) ? vn : locOrient;
     }
 
     float ph = (inst.x + inst.y) * 0.0078125 + f.windData.w;

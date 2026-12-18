@@ -33,7 +33,7 @@ layout(location = 4) out vec3 v_vcol;
 void main() {
     const uint instIdx = uint(gl_InstanceIndex);
     const uint vtxIdx  = uint(gl_VertexIndex);
-    const uint maxVerts = (pc.meta.y != 0u) ? pc.meta.y : 4194304u;
+    const uint maxVerts = (pc.meta.y != 0u) ? pc.meta.y : 8388608u;
     if (instIdx >= pc.meta.x || vtxIdx >= maxVerts) {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         v_worldN_dist = vec4(0.0, 0.0, 1.0, 0.0);
@@ -60,8 +60,8 @@ void main() {
     const GpuWorldVertex vert = vertices[vtxIdx];
     if ((inst.info.x & GW_FLAG_SKINNED) != 0u) {
         const uint boneBase = inst.info.z;
-        const uint bIdx = vert.extra.y;
-        const uint bWt  = vert.extra.z;
+        const uint bIdx = vert.boneIdx;
+        const uint bWt  = vert.boneWt;
         const uint i0 = bIdx & 0xFFu;
         const uint i1 = (bIdx >> 8u)  & 0xFFu;
         const uint i2 = (bIdx >> 16u) & 0xFFu;
@@ -82,10 +82,10 @@ void main() {
         r2 = boneRows[o0 + 2u] * w.x + boneRows[o1 + 2u] * w.y + boneRows[o2 + 2u] * w.z + boneRows[o3 + 2u] * w.w;
     }
 
-    const vec3 lp = vert.pos_u.xyz;
-    const vec3 ln = vert.norm_v.xyz;
-    const vec2 uv = vec2(vert.pos_u.w, vert.norm_v.w);
-    const uint c  = vert.extra.x;
+    const vec3 lp = vec3(vert.px, vert.py, vert.pz);
+    const vec3 ln = UnpackOctSnorm2x16(vert.normOct);
+    const vec2 uv = vec2(vert.u, vert.v);
+    const uint c  = vert.color;
 #endif
     const vec3 wp = vec3(
         dot(r0.xyz, lp) + r0.w,

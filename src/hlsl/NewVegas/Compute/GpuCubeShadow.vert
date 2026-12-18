@@ -28,7 +28,7 @@ layout(location = 2) flat out uint v_texSlot;
 void main() {
     const uint instIdx = uint(gl_InstanceIndex);
     const uint vtxIdx  = uint(gl_VertexIndex);
-    if (instIdx >= pc.meta.x || vtxIdx >= 4194304u) {
+    if (instIdx >= pc.meta.x || vtxIdx >= 8388608u) {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         v_toLight = vec3(0.0);
         v_uv = vec2(0.0);
@@ -44,8 +44,8 @@ void main() {
     vec4 r2 = inst.row2;
     if ((inst.info.x & GW_FLAG_SKINNED) != 0u) {
         const uint boneBase = inst.info.z;
-        const uint bIdx = vert.extra.y;
-        const uint bWt  = vert.extra.z;
+        const uint bIdx = vert.boneIdx;
+        const uint bWt  = vert.boneWt;
         const uint i0 = bIdx & 0xFFu;
         const uint i1 = (bIdx >> 8u)  & 0xFFu;
         const uint i2 = (bIdx >> 16u) & 0xFFu;
@@ -66,7 +66,7 @@ void main() {
         r2 = boneRows[o0 + 2u] * w.x + boneRows[o1 + 2u] * w.y + boneRows[o2 + 2u] * w.z + boneRows[o3 + 2u] * w.w;
     }
 
-    const vec3 lp = vert.pos_u.xyz;
+    const vec3 lp = vec3(vert.px, vert.py, vert.pz);
     const vec3 wp = vec3(
         dot(r0.xyz, lp) + r0.w,
         dot(r1.xyz, lp) + r1.w,
@@ -81,6 +81,6 @@ void main() {
     gl_Position = vec4(clip.x, -clip.y, clip.z, clip.w);
 
     v_toLight = pc.lightPosRange.xyz - wp;
-    v_uv = vec2(vert.pos_u.w, vert.norm_v.w);
+    v_uv = vec2(vert.u, vert.v);
     v_texSlot = inst.info.y;
 }

@@ -202,17 +202,17 @@ namespace GrassCardLod {
 			const VertexT& v1 = verts[i1];
 			const VertexT& v2 = verts[i2];
 
-			const float e1x = v1.posU[0] - v0.posU[0], e1y = v1.posU[1] - v0.posU[1], e1z = v1.posU[2] - v0.posU[2];
-			const float e2x = v2.posU[0] - v0.posU[0], e2y = v2.posU[1] - v0.posU[1], e2z = v2.posU[2] - v0.posU[2];
+			const float e1x = v1.px - v0.px, e1y = v1.py - v0.py, e1z = v1.pz - v0.pz;
+			const float e2x = v2.px - v0.px, e2y = v2.py - v0.py, e2z = v2.pz - v0.pz;
 			const float nx = e1y * e2z - e1z * e2y;
 			const float ny = e1z * e2x - e1x * e2z;
 			const float nz = e1x * e2y - e1y * e2x;
 			const float triArea = 0.5f * sqrtf(nx * nx + ny * ny + nz * nz);
 			const float w = (triArea > 1.0e-6f) ? triArea : 1.0e-6f;
-			const double tcx = (static_cast<double>(v0.posU[0]) + v1.posU[0] + v2.posU[0]) * (1.0 / 3.0);
-			const double tcy = (static_cast<double>(v0.posU[1]) + v1.posU[1] + v2.posU[1]) * (1.0 / 3.0);
-			const double tcu = (static_cast<double>(v0.posU[3]) + v1.posU[3] + v2.posU[3]) * (1.0 / 3.0);
-			const double tcv = (static_cast<double>(v0.normV[3]) + v1.normV[3] + v2.normV[3]) * (1.0 / 3.0);
+			const double tcx = (static_cast<double>(v0.px) + v1.px + v2.px) * (1.0 / 3.0);
+			const double tcy = (static_cast<double>(v0.py) + v1.py + v2.py) * (1.0 / 3.0);
+			const double tcu = (static_cast<double>(v0.u) + v1.u + v2.u) * (1.0 / 3.0);
+			const double tcv = (static_cast<double>(v0.v) + v1.v + v2.v) * (1.0 / 3.0);
 
 			c.area += triArea;
 			c.cxSum += tcx * w;
@@ -221,13 +221,13 @@ namespace GrassCardLod {
 			c.vSum  += tcv * w;
 			c.wSum  += w;
 
-			const float zs[3] = { v0.posU[2], v1.posU[2], v2.posU[2] };
+			const float zs[3] = { v0.pz, v1.pz, v2.pz };
 			for (int k = 0; k < 3; k++) {
 				if (zs[k] < c.zMin) c.zMin = zs[k];
 				if (zs[k] > c.zMax) c.zMax = zs[k];
 			}
-			const float xs[3] = { v0.posU[0], v1.posU[0], v2.posU[0] };
-			const float ys[3] = { v0.posU[1], v1.posU[1], v2.posU[1] };
+			const float xs[3] = { v0.px, v1.px, v2.px };
+			const float ys[3] = { v0.py, v1.py, v2.py };
 			for (int k = 0; k < 3; k++) {
 				if (xs[k] < minX) minX = xs[k];
 				if (xs[k] > maxX) maxX = xs[k];
@@ -392,8 +392,8 @@ namespace GrassCardLod {
 					int32_t ni = remap[oldIdx];
 					if (ni < 0) {
 						VertexT v = verts[oldIdx];
-						v.posU[0] = c.cx + (v.posU[0] - c.cx) * horizWiden;
-						v.posU[1] = c.cy + (v.posU[1] - c.cy) * horizWiden;
+						v.px = c.cx + (v.px - c.cx) * horizWiden;
+						v.py = c.cy + (v.py - c.cy) * horizWiden;
 						ni = static_cast<int32_t>(out.verts.size());
 						remap[oldIdx] = ni;
 						out.verts.push_back(v);

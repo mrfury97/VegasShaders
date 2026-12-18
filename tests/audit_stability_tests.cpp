@@ -750,10 +750,13 @@ static void TestGdwGrassRtMirror() {
 
 static void TestGrassCardLodAndThinning() {
 	struct TestVert {
-		float posU[4];
-		float normV[4];
-		float tanSign[4];
-		uint32_t extra[4];
+		float px, py, pz;
+		float u, v;
+		uint32_t normOct;
+		uint32_t tanSnorm;
+		uint32_t color;
+		uint32_t boneIdx;
+		uint32_t boneWt;
 	};
 	auto makeCarpet = [](uint32_t numQuads, float spread, float baseH) {
 		std::vector<TestVert> verts;
@@ -770,10 +773,10 @@ static void TestGrassCardLodAndThinning() {
 			const float v0 = (float)((q / 4u) % 4u) * 0.25f + 0.02f;
 			const uint32_t col = 0xFF000000u | ((q * 37u) & 0xFFFFFFu);
 			const uint32_t base = (uint32_t)verts.size();
-			verts.push_back({ { cx - w, cy, 0.0f, u0 },        { 0.0f, 0.0f, 1.0f, v0 + 0.20f }, { 0,0,0,0 }, { col, 0, 0, 0 } });
-			verts.push_back({ { cx + w, cy, 0.0f, u0 + 0.20f },{ 0.0f, 0.0f, 1.0f, v0 + 0.20f }, { 0,0,0,0 }, { col, 0, 0, 0 } });
-			verts.push_back({ { cx + w, cy, h,    u0 + 0.20f },{ 0.0f, 0.0f, 1.0f, v0 },         { 0,0,0,0 }, { col, 0, 0, 0 } });
-			verts.push_back({ { cx - w, cy, h,    u0 },        { 0.0f, 0.0f, 1.0f, v0 },         { 0,0,0,0 }, { col, 0, 0, 0 } });
+			verts.push_back({ cx - w, cy, 0.0f, u0,         v0 + 0.20f, 0u, 0u, col, 0u, 0u });
+			verts.push_back({ cx + w, cy, 0.0f, u0 + 0.20f, v0 + 0.20f, 0u, 0u, col, 0u, 0u });
+			verts.push_back({ cx + w, cy, h,    u0 + 0.20f, v0,         0u, 0u, col, 0u, 0u });
+			verts.push_back({ cx - w, cy, h,    u0,         v0,         0u, 0u, col, 0u, 0u });
 			idx.push_back(base + 0u); idx.push_back(base + 1u); idx.push_back(base + 2u);
 			idx.push_back(base + 0u); idx.push_back(base + 2u); idx.push_back(base + 3u);
 		}
@@ -792,8 +795,8 @@ static void TestGrassCardLodAndThinning() {
 		CHECK(lods.lod2.horizWiden >= 1.32f && lods.lod2.horizWiden <= 1.65f, "LOD2 widen out of range: %.3f", lods.lod2.horizWiden);
 
 		float maxZ1 = 0.0f, maxZ2 = 0.0f;
-		for (const auto& tv : lods.lod1.verts) if (tv.posU[2] > maxZ1) maxZ1 = tv.posU[2];
-		for (const auto& tv : lods.lod2.verts) if (tv.posU[2] > maxZ2) maxZ2 = tv.posU[2];
+		for (const auto& tv : lods.lod1.verts) if (tv.pz > maxZ1) maxZ1 = tv.pz;
+		for (const auto& tv : lods.lod2.verts) if (tv.pz > maxZ2) maxZ2 = tv.pz;
 		CHECK(fabsf(maxZ1 - 57.0f) < 0.01f && fabsf(maxZ2 - 57.0f) < 0.01f,
 			"Tallest blade anchor lost (maxZ1=%.2f maxZ2=%.2f expected 57.00)", maxZ1, maxZ2);
 		for (uint32_t idxVal : lods.lod1.indices) CHECK(idxVal < lods.lod1.verts.size(), "LOD1 index OOB");

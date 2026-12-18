@@ -1772,7 +1772,7 @@ namespace Occlusion {
 		if (lockLod0) ((NiCamera*)camera)->LODAdjust = savedLodAdj;
 		InMain = false;
 	}
-	inline UInt32 SafeReadFadeRefFid(void* node) {
+	__declspec(noinline) inline UInt32 SafeReadFadeRefFid(void* node) {
 		__try {
 			if (!node) return 0u;
 			const void* r = At<const void*>(node, Game::Fade_LinkedRef);
@@ -1780,8 +1780,7 @@ namespace Occlusion {
 		} __except (EXCEPTION_EXECUTE_HANDLER) {}
 		return 0u;
 	}
-	inline void SafeSnapFadeAlphaIfOuter(void* node) {
-		if (!node || At<float>(node, Game::Fade_Alpha) >= 1.0f) return;
+	__declspec(noinline) inline void SafeSnapFadeAlphaIfOuterSlow(void* node) {
 		const UInt32 fid = SafeReadFadeRefFid(node);
 		if (fid == 0u || !GpuDrivenWorld::IsOuterRefCovered(fid)) return;
 		__try {
@@ -1805,9 +1804,13 @@ namespace Occlusion {
 			}
 		} __except (EXCEPTION_EXECUTE_HANDLER) {}
 	}
+	inline void SafeSnapFadeAlphaIfOuter(void* node) {
+		if (!node || At<float>(node, Game::Fade_Alpha) >= 1.0f) return;
+		SafeSnapFadeAlphaIfOuterSlow(node);
+	}
 	inline void __fastcall FadeOnVisibleHook(void* node, void*, void* culler) {
-		if (FadeDepth == 0 && GpuDrivenWorld::IsOuterActive())
-			SafeSnapFadeAlphaIfOuter(node);
+		if (FadeDepth == 0 && node && At<float>(node, Game::Fade_Alpha) < 1.0f && GpuDrivenWorld::IsOuterActive())
+			SafeSnapFadeAlphaIfOuterSlow(node);
 		if (Active(culler)) {
 			if (FadeDepth == 0 && TimedFade(node, false)) return;
 			++FadeDepth; OrigFade(node, culler); --FadeDepth;
@@ -1816,8 +1819,8 @@ namespace Occlusion {
 		OrigFade(node, culler);
 	}
 	inline void __fastcall TreeOnVisibleHook(void* node, void*, void* culler) {
-		if (FadeDepth == 0 && GpuDrivenWorld::IsOuterActive())
-			SafeSnapFadeAlphaIfOuter(node);
+		if (FadeDepth == 0 && node && At<float>(node, Game::Fade_Alpha) < 1.0f && GpuDrivenWorld::IsOuterActive())
+			SafeSnapFadeAlphaIfOuterSlow(node);
 		if (Active(culler)) {
 			if (FadeDepth == 0 && TimedFade(node, true)) return;
 			if (FadeDepth == 0 && GpuDrivenWorld::IsOuterActive()) {

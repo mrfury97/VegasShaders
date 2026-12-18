@@ -66,7 +66,7 @@ namespace {
 	constexpr UInt32 kDefaultNormalMap    = 0x011F9510u;
 	constexpr UInt32 kDefaultNormalGloss  = 0x011F9518u;
 
-	constexpr UInt32 kMaxVertices         = 4194304u; // 256 MiB vertex mega-buffer
+	constexpr UInt32 kMaxVertices         = 6710886u; // ~256 MiB packed 40 B vertex mega-buffer
 	constexpr UInt32 kMaxIndices          = 16777216u; // 64 MiB index mega-buffer
 	constexpr UInt32 kMaxInstances        = 65536u;
 	constexpr UInt32 kMaxOuterInstances   = 131072u;   // 18 MiB persistent outer instance buffer
@@ -105,13 +105,51 @@ namespace {
 	constexpr UInt32 kFlagPlantWind       = 0x40000000u;
 	constexpr UInt32 kFlagModelSpaceNorm  = 0x80000000u;
 
-	struct alignas(16) GpuWorldVertex {
-		float  posU[4];
-		float  normV[4];
-		float  tanSign[4];
-		UInt32 extra[4];
+	inline UInt32 PackOctSnorm2x16(float nx, float ny, float nz) {
+		const float len = sqrtf(nx * nx + ny * ny + nz * nz);
+		if (!(len > 1.0e-6f)) { nx = 0.0f; ny = 0.0f; nz = 1.0f; }
+		else { nx /= len; ny /= len; nz /= len; }
+		const float l1 = fabsf(nx) + fabsf(ny) + fabsf(nz);
+		float ox = nx / l1;
+		float oy = ny / l1;
+		if (nz < 0.0f) {
+			const float sx = (1.0f - fabsf(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+			const float sy = (1.0f - fabsf(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+			ox = sx;
+			oy = sy;
+		}
+		const int16_t qx = (int16_t)std::clamp((int)lrintf(std::clamp(ox, -1.0f, 1.0f) * 32767.0f), -32767, 32767);
+		const int16_t qy = (int16_t)std::clamp((int)lrintf(std::clamp(oy, -1.0f, 1.0f) * 32767.0f), -32767, 32767);
+		return (UInt32)(uint16_t)qx | ((UInt32)(uint16_t)qy << 16u);
+	}
+
+	inline UInt32 PackSnorm4x8(float tx, float ty, float tz, float hasTan) {
+		int8_t q[4] = {};
+		if (hasTan > 0.5f) {
+			const float len = sqrtf(tx * tx + ty * ty + tz * tz);
+			if (!(len > 1.0e-6f)) { tx = 1.0f; ty = 0.0f; tz = 0.0f; }
+			else { tx /= len; ty /= len; tz /= len; }
+			q[0] = (int8_t)std::clamp((int)lrintf(std::clamp(tx, -1.0f, 1.0f) * 127.0f), -127, 127);
+			q[1] = (int8_t)std::clamp((int)lrintf(std::clamp(ty, -1.0f, 1.0f) * 127.0f), -127, 127);
+			q[2] = (int8_t)std::clamp((int)lrintf(std::clamp(tz, -1.0f, 1.0f) * 127.0f), -127, 127);
+			q[3] = 127;
+		}
+		return (UInt32)(uint8_t)q[0]
+		     | ((UInt32)(uint8_t)q[1] << 8u)
+		     | ((UInt32)(uint8_t)q[2] << 16u)
+		     | ((UInt32)(uint8_t)q[3] << 24u);
+	}
+
+	struct alignas(4) GpuWorldVertex {
+		float  px, py, pz;
+		float  u, v;
+		UInt32 normOct;
+		UInt32 tanSnorm;
+		UInt32 color;
+		UInt32 boneIdx;
+		UInt32 boneWt;
 	};
-	static_assert(sizeof(GpuWorldVertex) == 64, "GpuWorldVertex must match GpuWorldCommon.glsl (64 bytes)");
+	static_assert(sizeof(GpuWorldVertex) == 40, "GpuWorldVertex must match GpuWorldCommon.glsl (40 bytes)");
 
 	struct alignas(16) GpuWorldInstance {
 		float  row0[4];
@@ -309,6 +347,7 @@ namespace {
 		UInt32 lod2IndexCount = 0;
 		UInt32 lod2VertexOffset = 0;
 		mutable UInt32 lastUsedFrame = 0;
+		mutable UInt32 lastMainFrame = 0;
 		float  bmin[3] = {};
 		float  bmax[3] = {};
 		bool   hasTangent = false;
@@ -454,6 +493,9 @@ namespace {
 	ID3D9NvrExtBuffer*           sFrameBuf         = nullptr;
 	ID3D9NvrExtBuffer*           sIndirectBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sCountBuf         = nullptr;
+	ID3D9NvrExtBuffer*           sOuterFrameBuf    = nullptr;
+	ID3D9NvrExtBuffer*           sOuterIndirectBuf = nullptr;
+	ID3D9NvrExtBuffer*           sOuterCountBuf    = nullptr;
 	ID3D9NvrExtBuffer*           sRejectedBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sMidHizBuf        = nullptr;
 	ID3D9NvrExtBuffer*           sGrassHizBuf      = nullptr;
@@ -786,6 +828,7 @@ namespace {
 	FlatPtrSet                   sClaimedAdGeom;
 	FlatPtrSet                   sClaimedL30Geom;
 	FrameTexCache                sFrameTexCache;
+	FlatGenPtrMap<IDirect3DTexture9, UINT, 4096u> sFrameRawTexCache;
 	struct CachedMesh;
 	struct GeoClaimCacheEntry {
 		const void* gd = nullptr;
@@ -798,6 +841,7 @@ namespace {
 		const NiSourceTexture* diff = nullptr;
 		CachedMesh* cachedMesh = nullptr;
 		UInt32 meshEpoch = 0u;
+		UInt32 meshMissFrame = 0u;
 		bool isSkinned = false;
 		bool hasOuterRef = false;
 		UInt32 outerRefFid = 0u;
@@ -810,7 +854,6 @@ namespace {
 	std::unordered_map<const NiGeometry*, GeoClaimCacheEntry> sGeoClaimCache;
 	UInt32                       sGeoClaimCacheRev = 0u;
 	UInt32                       sGeoClaimCacheMatRev = 0u;
-	uint32_t                     sGeoClaimCacheOuterGen = 0u;
 	UInt64                       sGeoClaimCacheDynKey = 0ull;
 	double                       sCamOrigin[3] = {};
 	bool                         sUseHdr       = false;
@@ -1054,22 +1097,23 @@ namespace {
 		}
 	}
 
-	UInt32 EvictStaleInnerMeshes(UInt32 minAgeFrames, UInt32 targetFreeVerts, UInt32 targetFreeIdx) {
+	UInt32 EvictStaleInnerMeshes(UInt32 minAgeFrames, UInt32 targetFreeVerts, UInt32 targetFreeIdx, bool useMainAge = false) {
 		struct Cand { MeshKey key; UInt32 lastUsed; UInt32 vOff; UInt32 vCnt; UInt32 iOff; UInt32 iCnt; };
 		std::vector<Cand> cands;
 		cands.reserve(sMeshCache.size());
 		for (auto it = sMeshCache.begin(); it != sMeshCache.end(); ) {
 			const CachedMesh& m = it->second;
+			const UInt32 ageRef = useMainAge ? m.lastMainFrame : m.lastUsedFrame;
 			if (m.indexCount == 0u || m.vertCount == 0u) {
-				if ((UInt32)(sInnerFrameSeq - m.lastUsedFrame) >= minAgeFrames) {
+				if ((UInt32)(sInnerFrameSeq - ageRef) >= minAgeFrames) {
 					it = sMeshCache.erase(it);
 					continue;
 				}
 				++it;
 				continue;
 			}
-			if (!m.pinned && (UInt32)(sInnerFrameSeq - m.lastUsedFrame) >= minAgeFrames)
-				cands.push_back({ it->first, m.lastUsedFrame, m.vertexOffset, m.vertCount, m.firstIndex, m.allocIndexCount ? m.allocIndexCount : m.indexCount });
+			if (!m.pinned && (UInt32)(sInnerFrameSeq - ageRef) >= minAgeFrames)
+				cands.push_back({ it->first, ageRef, m.vertexOffset, m.vertCount, m.firstIndex, m.allocIndexCount ? m.allocIndexCount : m.indexCount });
 			++it;
 		}
 		if (cands.empty()) {
@@ -1098,11 +1142,35 @@ namespace {
 			static uint32_t sEvictLogs = 0;
 			if (sEvictLogs < 16u) {
 				sEvictLogs++;
-				Logger::Log("UNOFFICIAL GpuDrivenWorld: LRU evicted %u stale inner meshes (age>=%u, freed=%uv/%ui, used=%u/%uv %u/%ui)",
-					evicted, minAgeFrames, freedV, freedI, sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices);
+				Logger::Log("UNOFFICIAL GpuDrivenWorld: LRU evicted %u stale inner meshes (age>=%u%s, freed=%uv/%ui, used=%u/%uv %u/%ui)",
+					evicted, minAgeFrames, useMainAge ? " main" : "", freedV, freedI, sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices);
 			}
 		}
 		return evicted;
+	}
+
+	void ResetGeometryPoolOnly() {
+		Logger::Log("UNOFFICIAL GpuDrivenWorld: ResetGeometryPoolOnly (verts=%u/%u idx=%u/%u tex=%u meshes=%u tufts=%u)",
+			sVertAlloc.used, kMaxVertices, sIdxAlloc.used, kMaxIndices, sTextureSlots, (unsigned)sMeshCache.size(), sGrassTuftCursor);
+		sMeshCache.clear();
+		sPendingPayload = {};
+		sFrameShadowSkinCache.Clear();
+		sFrameShadowRigidCache.Clear();
+		sFramePlantClassCache.Clear();
+		sPendingShadowSkins.clear();
+		sGrassPatchCache.clear();
+		sGrassTuftCpu.clear();
+		sGrassTuftCpu.shrink_to_fit();
+		sGeoClaimCache.clear();
+		sMeshPoolEpoch++;
+		sVertAlloc.Reset(kMaxVertices);
+		sIdxAlloc.Reset(kMaxIndices);
+		sRetiredMeshSpans.clear();
+		sRetiredVerts = 0u;
+		sRetiredIndices = 0u;
+		sGrassTuftCursor = 0;
+		sFramesSinceReset = 0;
+		sGeomPoolHitFull = false;
 	}
 
 	void ResetPools(bool clearAlphaMips = false) {
@@ -1122,6 +1190,7 @@ namespace {
 		sSourceTexSlots.clear();
 		sSteadyTexSlots.clear();
 		sFrameTexCache.Clear();
+		sFrameRawTexCache.Clear();
 		sGeoClaimCache.clear();
 		sMeshPoolEpoch++;
 		sVertAlloc.Reset(kMaxVertices);
@@ -1283,13 +1352,17 @@ namespace {
 		ok = ok && createBuf(sizeof(GpuWorldFrame), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld FrameBuf", &sFrameBuf);
 		ok = ok && createBuf(8u * kMaxInstances * sizeof(DrawIndexedIndirectCmd), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld IndirectBuf", &sIndirectBuf);
 		ok = ok && createBuf(kStatsBytes, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_SRC | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld CountBuf", &sCountBuf);
+		ok = ok && createBuf(sizeof(GpuWorldFrame), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld OuterFrameBuf", &sOuterFrameBuf);
+		ok = ok && createBuf(8u * kMaxInstances * sizeof(DrawIndexedIndirectCmd), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld OuterIndirectBuf", &sOuterIndirectBuf);
+		ok = ok && createBuf(kStatsBytes, NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuWorld OuterCountBuf", &sOuterCountBuf);
 		ok = ok && createBuf(kMaxInstances * sizeof(UInt32), NVR_EXT_BUFFER_STORAGE, "GpuWorld RejectedBuf", &sRejectedBuf);
 		ok = ok && createBuf(64u, NVR_EXT_BUFFER_STORAGE, "GpuWorld DummyPrevHiz", &sDummyHizBuf);
 		ok = ok && createBuf(kMaxShadowInstances * sizeof(GpuShadowInstance), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuShadow InstBuf", &sShadowInstBuf);
 		ok = ok && createBuf(kMaxShadowInstances * sizeof(DrawIndexedIndirectCmd), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuShadow IndBuf", &sShadowIndBuf);
 		ok = ok && createBuf(kMaxShadowBones * 12u * sizeof(float), NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuShadow BoneBuf", &sShadowBoneBuf);
 		ok = ok && EnsureMidHizCapacity(262144u);
-		if (ok && sIndirectBuf)   ext->ClearBuffer(sIndirectBuf, 0, 8u * kMaxInstances * sizeof(DrawIndexedIndirectCmd), 0);
+		if (ok && sIndirectBuf)      ext->ClearBuffer(sIndirectBuf, 0, 8u * kMaxInstances * sizeof(DrawIndexedIndirectCmd), 0);
+		if (ok && sOuterIndirectBuf) ext->ClearBuffer(sOuterIndirectBuf, 0, 8u * kMaxInstances * sizeof(DrawIndexedIndirectCmd), 0);
 		if (ok && sBoneBuf)       ext->ClearBuffer(sBoneBuf, 0, kMaxBones * 12u * sizeof(float), 0);
 		if (ok && sShadowIndBuf)  ext->ClearBuffer(sShadowIndBuf, 0, kMaxShadowInstances * sizeof(DrawIndexedIndirectCmd), 0);
 		if (ok && sShadowBoneBuf) ext->ClearBuffer(sShadowBoneBuf, 0, kMaxShadowBones * 12u * sizeof(float), 0);
@@ -1880,7 +1953,7 @@ namespace {
 		return h;
 	}
 
-	const CachedMesh* GetOrUploadMesh(const NiGeometryBufferData* data, bool isSkinned, UInt32 maxBones, UInt32 bonesPerVert, UInt32& budgetMeshes, UInt32& budgetBytes) {
+	const CachedMesh* GetOrUploadMesh(const NiGeometryBufferData* data, bool isSkinned, UInt32 maxBones, UInt32 bonesPerVert, UInt32& budgetMeshes, UInt32& budgetBytes, bool isMainPass = true, bool allowUpload = true) {
 		if (!data || !data->VertCount || !data->TriCount || !data->IB || !data->VBChip || !data->VertexStride || !data->StreamCount)
 			return nullptr;
 		if (!data->VBChip[0] || !data->VBChip[0]->VB)
@@ -1894,13 +1967,14 @@ namespace {
 		if (it != sMeshCache.end()) {
 			if (it->second.indexCount) {
 				it->second.lastUsedFrame = sInnerFrameSeq;
+				if (isMainPass) it->second.lastMainFrame = sInnerFrameSeq;
 				return &it->second;
 			}
 			return nullptr;
 		}
 
 		// Budget and capacity check before locking any D3D9 buffer
-		if (budgetMeshes >= kMeshBudgetCount || budgetBytes >= kMeshBudgetBytes)
+		if (!allowUpload || budgetMeshes >= kMeshBudgetCount || budgetBytes >= kMeshBudgetBytes)
 			return nullptr;
 		if ((kMaxVertices - sVertAlloc.used) < data->VertCount || (kMaxIndices - sIdxAlloc.used) < data->TriCount * 3u) {
 			sGeomPoolHitFull = true;
@@ -1910,6 +1984,7 @@ namespace {
 		auto failMesh = [&]() -> const CachedMesh* {
 			CachedMesh fail = {};
 			fail.lastUsedFrame = sInnerFrameSeq;
+			fail.lastMainFrame = sInnerFrameSeq;
 			sMeshCache.emplace(key, fail);
 			return nullptr;
 		};
@@ -2066,10 +2141,13 @@ namespace {
 			}
 
 			GpuWorldVertex& dst = sTmpVerts[v];
-			dst.posU[0]    = pos[0]; dst.posU[1]    = pos[1]; dst.posU[2]    = pos[2]; dst.posU[3]    = uv[0];
-			dst.normV[0]   = nrm[0]; dst.normV[1]   = nrm[1]; dst.normV[2]   = nrm[2]; dst.normV[3]   = uv[1];
-			dst.tanSign[0] = tan[0]; dst.tanSign[1] = tan[1]; dst.tanSign[2] = tan[2]; dst.tanSign[3] = tanOk;
-			dst.extra[0]   = col;    dst.extra[1]   = packedIdx; dst.extra[2] = packedWt; dst.extra[3] = 0u;
+			dst.px       = pos[0]; dst.py = pos[1]; dst.pz = pos[2];
+			dst.u        = uv[0];  dst.v  = uv[1];
+			dst.normOct  = PackOctSnorm2x16(nrm[0], nrm[1], nrm[2]);
+			dst.tanSnorm = PackSnorm4x8(tan[0], tan[1], tan[2], tanOk);
+			dst.color    = col;
+			dst.boneIdx  = packedIdx;
+			dst.boneWt   = packedWt;
 		}
 
 		// Extract and unwind indices
@@ -2158,6 +2236,7 @@ namespace {
 		cm.vertexOffset  = vOff;
 		cm.vertCount     = vc;
 		cm.lastUsedFrame = sInnerFrameSeq;
+		cm.lastMainFrame = isMainPass ? sInnerFrameSeq : 0u;
 		cm.bmin[0] = bmin[0]; cm.bmin[1] = bmin[1]; cm.bmin[2] = bmin[2];
 		cm.bmax[0] = bmax[0]; cm.bmax[1] = bmax[1]; cm.bmax[2] = bmax[2];
 		cm.hasTangent    = hasTan;
@@ -2241,18 +2320,28 @@ namespace {
 	bool RegisterRawTexture(IDirect3DTexture9* tex, UINT& outSlot) {
 		outSlot = 0;
 		if (!tex || !sBindless) return false;
+		if (const UINT* cached = sFrameRawTexCache.Find(tex)) {
+			outSlot = *cached;
+			sTexCacheHits++;
+			return outSlot != 0u;
+		}
 		auto it = sGrassNormalTexSlots.find(tex);
 		if (it != sGrassNormalTexSlots.end()) {
 			outSlot = it->second;
+			sFrameRawTexCache.InsertOrAssign(tex, outSlot);
+			sTexCacheHits++;
 			return outSlot != 0u;
 		}
+		sTexRegCalls++;
 		const HRESULT hr = sBindless->RegisterTexture(tex, FALSE, &outSlot);
 		if (FAILED(hr) || outSlot == 0u) {
 			outSlot = 0u;
 			if (hr == D3DERR_OUTOFVIDEOMEMORY) sBindlessHitFull = true;
+			sFrameRawTexCache.InsertOrAssign(tex, 0u);
 			return false;
 		}
 		sGrassNormalTexSlots.emplace(tex, outSlot);
+		sFrameRawTexCache.InsertOrAssign(tex, outSlot);
 		UpdateLiveTexSlots();
 		return true;
 	}
@@ -2433,6 +2522,7 @@ namespace {
 			cm.lod2IndexCount   = ic2;
 			cm.lod2VertexOffset = ic2 ? (vOff + vc + vc1) : 0u;
 			cm.lastUsedFrame    = sInnerFrameSeq;
+			cm.lastMainFrame    = sInnerFrameSeq;
 			cm.bmin[0] = bmin[0]; cm.bmin[1] = bmin[1]; cm.bmin[2] = bmin[2];
 			cm.bmax[0] = bmax[0]; cm.bmax[1] = bmax[1]; cm.bmax[2] = bmax[2];
 			cm.hasTangent       = hasCol;
@@ -2464,6 +2554,7 @@ namespace {
 			auto it = sMeshCache.find(key);
 			if (it != sMeshCache.end()) {
 				it->second.lastUsedFrame = sInnerFrameSeq;
+				it->second.lastMainFrame = sInnerFrameSeq;
 				return &it->second;
 			}
 
@@ -2555,9 +2646,10 @@ namespace {
 
 							oldToNew[v] = (SInt32)sTmpVerts.size();
 							GpuWorldVertex dst = {};
-							dst.posU[0]   = pos[0]; dst.posU[1]   = pos[1]; dst.posU[2]   = pos[2]; dst.posU[3]   = uv[0];
-							dst.normV[0]  = nrm[0]; dst.normV[1]  = nrm[1]; dst.normV[2]  = nrm[2]; dst.normV[3]  = uv[1];
-							dst.extra[0]  = col;
+							dst.px      = pos[0]; dst.py = pos[1]; dst.pz = pos[2];
+							dst.u       = uv[0];  dst.v  = uv[1];
+							dst.normOct = PackOctSnorm2x16(nrm[0], nrm[1], nrm[2]);
+							dst.color   = col;
 							sTmpVerts.push_back(dst);
 						}
 
@@ -2641,6 +2733,7 @@ namespace {
 		auto cpuIt = sMeshCache.find(cpuKey);
 		if (cpuIt != sMeshCache.end()) {
 			cpuIt->second.lastUsedFrame = sInnerFrameSeq;
+			cpuIt->second.lastMainFrame = sInnerFrameSeq;
 			return &cpuIt->second;
 		}
 
@@ -2695,9 +2788,10 @@ namespace {
 			}
 
 			GpuWorldVertex dst = {};
-			dst.posU[0]  = p.x; dst.posU[1]  = p.y; dst.posU[2]  = p.z; dst.posU[3]  = u0;
-			dst.normV[0] = n.x; dst.normV[1] = n.y; dst.normV[2] = n.z; dst.normV[3] = v0;
-			dst.extra[0] = col;
+			dst.px      = p.x; dst.py = p.y; dst.pz = p.z;
+			dst.u       = u0;  dst.v  = v0;
+			dst.normOct = PackOctSnorm2x16(n.x, n.y, n.z);
+			dst.color   = col;
 			sTmpVerts.push_back(dst);
 		}
 
@@ -3089,17 +3183,21 @@ namespace {
 			if (ce.cachedMesh && ce.meshEpoch == sMeshPoolEpoch && ce.gd == gd && ce.buffData == curBd) {
 				rigidMesh = ce.cachedMesh;
 				rigidMesh->lastUsedFrame = sInnerFrameSeq;
+				rigidMesh->lastMainFrame = sInnerFrameSeq;
+			} else if (ce.meshMissFrame == sInnerFrameSeq && ce.gd == gd && ce.buffData == curBd) {
+				return FailPass(FbMesh);
 			} else {
-				const CachedMesh* cm = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, budgetMeshes, budgetBytes);
+				const CachedMesh* cm = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, budgetMeshes, budgetBytes, true);
 				rigidMesh = const_cast<CachedMesh*>(cm);
 				ce.cachedMesh = rigidMesh;
 				ce.meshEpoch = sMeshPoolEpoch;
+				ce.meshMissFrame = rigidMesh ? 0u : sInnerFrameSeq;
 			}
 			if (!rigidMesh) return FailPass(FbMesh);
 		} else {
 			for (UInt32 i = 0; i < skinPrep.partCount; i++) {
 				const NiSkinPartition::Partition* part = skinPrep.parts[i];
-				skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, budgetMeshes, budgetBytes);
+				skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, budgetMeshes, budgetBytes, true);
 				if (!skinPrep.meshes[i]) return FailPass(FbMesh);
 			}
 		}
@@ -3614,6 +3712,7 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	sClaimedAdGeom.Clear();
 	sClaimedL30Geom.Clear();
 	sFrameTexCache.Clear();
+	sFrameRawTexCache.Clear();
 	sClaimedCount = 0;
 	sHasSunClaimed = false;
 	sSkinnedClaimed = 0;
@@ -3708,7 +3807,7 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 			const UInt32 remTargetV = ((kMaxVertices - midVerts) < kMaxVertices / 10u) ? (kMaxVertices / 5u) : 0u;
 			const UInt32 remTargetI = ((kMaxIndices  - midIdx)   < kMaxIndices  / 10u) ? (kMaxIndices  / 5u) : 0u;
 			if (remTargetV > 0u || remTargetI > 0u) {
-				evicted += EvictStaleInnerMeshes(12u, remTargetV, remTargetI);
+				evicted += EvictStaleInnerMeshes(12u, remTargetV, remTargetI, true);
 			}
 			const UInt32 remVerts = (sVertAlloc.used > sRetiredVerts) ? (sVertAlloc.used - sRetiredVerts) : 0u;
 			const UInt32 remIdx   = (sIdxAlloc.used > sRetiredIndices) ? (sIdxAlloc.used - sRetiredIndices) : 0u;
@@ -3719,24 +3818,24 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	}
 
 	// Log previous cell summary & recycle/reset mega-pools across transitions or bindless exhaustion
-	if ((sInnerFrameSeq % 300u) == 0u) sSteadyTexSlots.clear();
+	if (sSteadyTexSlots.size() > 8192u) sSteadyTexSlots.clear();
 	TESObjectCELL* cell = Player ? Player->parentCell : nullptr;
-	const uint32_t curOuterGen = OuterRingLod::GetShadowGeneration();
 	const uint32_t curMatRev = MaterialRules::MaterialRevision();
 	const UInt64 curDynKey = QueryDynamicStateKeyOf ? QueryDynamicStateKeyOf() : 0ull;
-	if (sGeoClaimCacheRev != sSettingsRev || sGeoClaimCacheMatRev != curMatRev || sGeoClaimCacheOuterGen != curOuterGen ||
-	    sGeoClaimCacheDynKey != curDynKey || (cell && cell != sLastCell) || sGeoClaimCache.size() > 8192u) {
+	if (sGeoClaimCacheRev != sSettingsRev || sGeoClaimCacheMatRev != curMatRev ||
+	    sGeoClaimCacheDynKey != curDynKey || (cell && cell != sLastCell) || sGeoClaimCache.size() > 32768u) {
 		sGeoClaimCache.clear();
 		sSteadyTexSlots.clear();
 		sGeoClaimCacheRev = sSettingsRev;
 		sGeoClaimCacheMatRev = curMatRev;
-		sGeoClaimCacheOuterGen = curOuterGen;
 		sGeoClaimCacheDynKey = curDynKey;
 	}
 	SyncCellAndPools();
 	sFramesSinceReset++;
-	if ((sTextureSlots > 7000u || sBindlessHitFull || needResetAfterEvict) && sFramesSinceReset >= 240u) {
+	if ((sTextureSlots > 7000u || sBindlessHitFull) && sFramesSinceReset >= 240u) {
 		ResetPools();
+	} else if (needResetAfterEvict && sFramesSinceReset >= 240u) {
+		ResetGeometryPoolOnly();
 	}
 	if (sGrassTuftCursor > (kMaxGrassTufts * 85u) / 100u) {
 		ResetGrassTuftPool();
@@ -3836,7 +3935,10 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 						sGrassFallback++;
 						continue;
 					}
-					if (patch.templateMesh) patch.templateMesh->lastUsedFrame = sInnerFrameSeq;
+					if (patch.templateMesh) {
+						patch.templateMesh->lastUsedFrame = sInnerFrameSeq;
+						patch.templateMesh->lastMainFrame = sInnerFrameSeq;
+					}
 					const float dcx = patch.center[0] - (float)sCamOrigin[0];
 					const float dcy = patch.center[1] - (float)sCamOrigin[1];
 					const float dcz = patch.center[2] - (float)sCamOrigin[2];
@@ -4642,17 +4744,20 @@ void RenderWorld(IDirect3DDevice9* dev) {
 				frame.outerDelta[2]  = (float)(sCamOrigin[2] - outerAnchor[2]);
 				frame.outerDelta[3]  = 0.0f;
 
+				ID3D9NvrExtBuffer* const outerFrm = sOuterFrameBuf ? sOuterFrameBuf : sFrameBuf;
+				ID3D9NvrExtBuffer* const outerInd = sOuterIndirectBuf ? sOuterIndirectBuf : sIndirectBuf;
+				ID3D9NvrExtBuffer* const outerCnt = sOuterCountBuf ? sOuterCountBuf : sCountBuf;
 				const NVR_EXT_RESOURCE_BINDING outerCullBindings[] = {
-					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, sFrameBuf,     0, 0, 0, FALSE },
+					{ 0, NVR_EXT_BIND_STORAGE_BUFFER, outerFrm,     0, 0, 0, FALSE },
 					{ 1, NVR_EXT_BIND_STORAGE_BUFFER, sOuterInstBuf, 0, 0, 0, FALSE },
 					{ 2, NVR_EXT_BIND_STORAGE_BUFFER, prevHizBuf,    0, 0, 0, FALSE },
 					{ 3, NVR_EXT_BIND_STORAGE_BUFFER, sMidHizBuf,    0, 0, 0, FALSE },
-					{ 4, NVR_EXT_BIND_STORAGE_BUFFER, sIndirectBuf,  0, 0, 0, FALSE },
-					{ 5, NVR_EXT_BIND_STORAGE_BUFFER, sCountBuf,     0, 0, 0, FALSE },
+					{ 4, NVR_EXT_BIND_STORAGE_BUFFER, outerInd,      0, 0, 0, FALSE },
+					{ 5, NVR_EXT_BIND_STORAGE_BUFFER, outerCnt,      0, 0, 0, FALSE },
 					{ 6, NVR_EXT_BIND_STORAGE_BUFFER, sRejectedBuf,  0, 0, 0, FALSE },
 				};
-				if (UploadBufferChunked(ext, sFrameBuf, 0, &frame, sizeof(frame)) &&
-					UploadBufferChunked(ext, sCountBuf, 0, zeros, kStatsBytes)) {
+				if (UploadBufferChunked(ext, outerFrm, 0, &frame, sizeof(frame)) &&
+					UploadBufferChunked(ext, outerCnt, 0, zeros, kStatsBytes)) {
 					NVR_EXT_DISPATCH_DESC ddo = {};
 					ddo.pPipeline    = sCull1Pipe;
 					ddo.BindingCount = _countof(outerCullBindings);
@@ -4663,9 +4768,12 @@ void RenderWorld(IDirect3DDevice9* dev) {
 					ext->Dispatch(&ddo);
 
 					const UInt32 pushOuter[4]   = { 1u, 0u, 0u, 0u };
+					drawDesc.pStorageBuffers[0] = outerFrm;
 					drawDesc.pStorageBuffers[1] = sOuterInstBuf;
 					drawDesc.pStorageBuffers[2] = outerVB;
 					drawDesc.pIndexBuffer       = outerIB;
+					drawDesc.pIndirectArgs      = outerInd;
+					drawDesc.pCountBuffer       = outerCnt;
 					drawDesc.pPushData          = pushOuter;
 					drawDesc.PushDataSize       = sizeof(pushOuter);
 					const UINT capDraws = (std::min<UINT>)(outerTotal, kMaxInstances);
@@ -4786,7 +4894,7 @@ void RenderDeferredPayload(IDirect3DDevice9* dev) {
 		}
 	};
 
-	// 1. Outer ring FIRST while sFrameBuf/sIndirectBuf/sCountBuf still hold outer's exact cull results (0 extra cull cost).
+	// 1. Outer ring using dedicated outer buffers so near sFrameBuf/sIndirectBuf/sCountBuf stay untouched (0 extra cull).
 	if (p.hasOuter && wantPayload && sOuterPayloadPipe && p.outerTotal > 0u) {
 		ID3D9NvrExtBuffer* outerVB = OuterRingLod::GetVertexBuffer();
 		ID3D9NvrExtBuffer* outerIB = OuterRingLod::GetIndexBuffer();
@@ -4797,9 +4905,12 @@ void RenderDeferredPayload(IDirect3DDevice9* dev) {
 			drawDesc.Targets[1]         = {};
 			drawDesc.Targets[2]         = {};
 			drawDesc.Targets[3]         = {};
+			drawDesc.pStorageBuffers[0] = sOuterFrameBuf ? sOuterFrameBuf : sFrameBuf;
 			drawDesc.pStorageBuffers[1] = sOuterInstBuf;
 			drawDesc.pStorageBuffers[2] = outerVB;
 			drawDesc.pIndexBuffer       = outerIB;
+			drawDesc.pIndirectArgs      = sOuterIndirectBuf ? sOuterIndirectBuf : sIndirectBuf;
+			drawDesc.pCountBuffer       = sOuterCountBuf ? sOuterCountBuf : sCountBuf;
 			drawDesc.pPushData          = pushOuter;
 			drawDesc.PushDataSize       = sizeof(pushOuter);
 			const UINT capDraws = (std::min<UINT>)(p.outerTotal, kMaxInstances);
@@ -4809,7 +4920,7 @@ void RenderDeferredPayload(IDirect3DDevice9* dev) {
 		}
 	}
 
-	// 2. Near GDW (re-culling near into sIndirectBuf only if outer ran and reused sIndirectBuf/sFrameBuf).
+	// 2. Near GDW (uses untouched sFrameBuf/sIndirectBuf/sCountBuf when outer buffers are active).
 	if (p.hasNear && !sInstances.empty()) {
 		ID3D9NvrExtBindlessPipeline* eqPipe = nullptr;
 		UINT eqTargets = 0u;
@@ -4848,7 +4959,7 @@ void RenderDeferredPayload(IDirect3DDevice9* dev) {
 
 		if (eqPipe) {
 			bool nearReady = true;
-			if (p.hasOuter) {
+			if (p.hasOuter && (!sOuterFrameBuf || !sOuterIndirectBuf || !sOuterCountBuf)) {
 				const UINT instCount = (UINT)sInstances.size();
 				const UInt32 zeros[kStatsBytes / 4] = {};
 				const NVR_EXT_RESOURCE_BINDING cullBindings[] = {
@@ -4886,9 +4997,12 @@ void RenderDeferredPayload(IDirect3DDevice9* dev) {
 			if (nearReady) {
 				const UInt32 push1[4]       = { 1u, 0u, 0u, 0u };
 				drawDesc.TargetCount        = eqTargets;
+				drawDesc.pStorageBuffers[0] = sFrameBuf;
 				drawDesc.pStorageBuffers[1] = sInstanceBuf;
 				drawDesc.pStorageBuffers[2] = sVertexBuf;
 				drawDesc.pIndexBuffer       = sIndexBuf;
+				drawDesc.pIndirectArgs      = sIndirectBuf;
+				drawDesc.pCountBuffer       = sCountBuf;
 				drawDesc.pPushData          = push1;
 				drawDesc.PushDataSize       = sizeof(push1);
 				emitEqDraws(eqPipe, 0u, 0u, p.opBackCount, 1u, 1u, p.opTwoCount);
@@ -4935,6 +5049,7 @@ void BeginShadowFrame() {
 	sCubeFaces          = 0u;
 	sCubeMs             = 0.0f;
 	sFrameTexCache.Clear();
+	sFrameRawTexCache.Clear();
 	sFrameShadowSkinCache.Clear();
 	sFrameShadowRigidCache.Clear();
 	sFramePlantClassCache.Clear();
@@ -5173,7 +5288,7 @@ namespace {
 							mesh = *rit;
 							mesh->lastUsedFrame = sInnerFrameSeq;
 						} else {
-							mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, sShadowBudgetMeshes, sShadowBudgetBytes);
+							mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, sShadowBudgetMeshes, sShadowBudgetBytes, false);
 							if (mesh) sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
 						}
 					}
@@ -5259,7 +5374,7 @@ namespace {
 					bool meshOk = true;
 					for (UInt32 i = 0; i < skinPrep.partCount; i++) {
 						const NiSkinPartition::Partition* part = skinPrep.parts[i];
-						skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, sShadowBudgetMeshes, sShadowBudgetBytes);
+						skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, sShadowBudgetMeshes, sShadowBudgetBytes, false);
 						if (!skinPrep.meshes[i]) { meshOk = false; break; }
 					}
 					if (!meshOk) {
@@ -5791,14 +5906,15 @@ void RenderReflCubePass(
 					pushFallback(fbCap);
 					continue;
 				}
-				const bool hitReflBudget = (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
+				const bool allowCubeUpload = (sVertAlloc.used <= (kMaxVertices * 75u) / 100u);
+				const bool hitReflBudget = !allowCubeUpload || (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
 				const CachedMesh* mesh = nullptr;
 				{
 					if (const CachedMesh* const* rit = sFrameShadowRigidCache.Find(gd->m_pkBuffData)) {
 						mesh = *rit;
 						mesh->lastUsedFrame = sInnerFrameSeq;
 					} else {
-						mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, reflBudgetMeshes, reflBudgetBytes);
+						mesh = GetOrUploadMesh(gd->m_pkBuffData, false, 0u, 0u, reflBudgetMeshes, reflBudgetBytes, false, allowCubeUpload);
 						if (mesh) sFrameShadowRigidCache.InsertOrAssign(gd->m_pkBuffData, mesh);
 					}
 				}
@@ -5867,11 +5983,12 @@ void RenderReflCubePass(
 					pushFallback(fbCap, false);
 					continue;
 				}
-				const bool hitSkinBudget = (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
+				const bool allowCubeSkinUpload = (sVertAlloc.used <= (kMaxVertices * 75u) / 100u);
+				const bool hitSkinBudget = !allowCubeSkinUpload || (reflBudgetMeshes >= kMeshBudgetCount || reflBudgetBytes >= kMeshBudgetBytes);
 				bool meshOk = true;
 				for (UInt32 i = 0; i < skinPrep.partCount; i++) {
 					const NiSkinPartition::Partition* part = skinPrep.parts[i];
-					skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, reflBudgetMeshes, reflBudgetBytes);
+					skinPrep.meshes[i] = GetOrUploadMesh(part->BuffData, true, part->Bones, part->BonesPerVertex ? part->BonesPerVertex : 4u, reflBudgetMeshes, reflBudgetBytes, false, allowCubeSkinUpload);
 					if (!skinPrep.meshes[i]) { meshOk = false; break; }
 				}
 				if (!meshOk) {
@@ -6810,6 +6927,7 @@ void ReleaseResources() {
 	sGrassBackBatches = 0;
 	sGrassTwoBatches = 0;
 	sFrameTexCache.Clear();
+	sFrameRawTexCache.Release();
 	sSteadyTexSlots.clear();
 	sGeoClaimCache.clear();
 	sGeoClaimCacheDynKey = 0ull;
@@ -6857,6 +6975,9 @@ void ReleaseResources() {
 	DxvkCompute::Drop(sFrameBuf);
 	DxvkCompute::Drop(sIndirectBuf);
 	DxvkCompute::Drop(sCountBuf);
+	DxvkCompute::Drop(sOuterFrameBuf);
+	DxvkCompute::Drop(sOuterIndirectBuf);
+	DxvkCompute::Drop(sOuterCountBuf);
 	DxvkCompute::Drop(sRejectedBuf);
 	DxvkCompute::Drop(sMidHizBuf);
 	sMidHizElems = 0;
@@ -6927,12 +7048,14 @@ void ReleaseResources() {
 
 void InvalidateMaterialCache() {
 	sFrameTexCache.Clear();
+	sFrameRawTexCache.Clear();
 	sGeoClaimCache.clear();
 }
 
 void ForgetRawTexture(IDirect3DTexture9* tex) {
 	if (!tex) return;
 	sFrameTexCache.Clear();
+	sFrameRawTexCache.Clear();
 	sSteadyTexSlots.erase(tex);
 	sGeoClaimCache.clear();
 	for (auto& kv : sGrassPatchCache) {

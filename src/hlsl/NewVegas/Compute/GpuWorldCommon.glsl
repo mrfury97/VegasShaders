@@ -2,11 +2,14 @@
 // Must match structs in src/core/GpuDrivenWorld.cpp byte-for-byte.
 
 struct GpuWorldVertex {
-    vec4  pos_u;     // xyz = object-space pos, w = u
-    vec4  norm_v;    // xyz = object-space smooth normal, w = v
-    vec4  tan_sign;  // xyz = object-space tangent, w = hasTangent (1.0 or 0.0)
-    uvec4 extra;     // x = packed ABGR vertex color, y = packed 4xuint8 local bone indices, z = packed 4xunorm8 bone weights, w = 0
-}; // 64 bytes
+    float px, py, pz; // object-space pos (12 B)
+    float u, v;       // full FP32 UVs (8 B)
+    uint  normOct;    // packSnorm2x16(octEncode(normal)) (4 B)
+    uint  tanSnorm;   // packSnorm4x8(tan.xyz, hasTangent) (4 B)
+    uint  color;      // packed ABGR vertex color (4 B)
+    uint  boneIdx;    // packed 4xuint8 local bone indices or terrain splat weights (4 B)
+    uint  boneWt;     // packed 4xunorm8 bone weights (4 B)
+}; // 40 bytes
 
 struct GpuOuterVertex {
     float px, py, pz; // object-space pos (explicit float3 avoids std430 vec3 padding ambiguity)

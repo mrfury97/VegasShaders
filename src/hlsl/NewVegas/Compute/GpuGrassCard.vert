@@ -32,7 +32,7 @@ float FoliageTranslucency(vec3 N, vec3 lback, vec3 pt, vec3 lsun) {
 void main() {
     const uint visIdx = uint(gl_InstanceIndex);
     const uint vtxIdx = uint(gl_VertexIndex);
-    if (visIdx >= f.limits.x || vtxIdx >= 4194304u) {
+    if (visIdx >= f.limits.x || vtxIdx >= 8388608u) {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
         v_worldPos = vec3(0.0); v_lightNormal = vec3(0.0, 0.0, 1.0);
         v_uv = vec2(0.0); v_color = vec4(1.0); v_amount = vec4(0.0);
@@ -52,7 +52,7 @@ void main() {
     const GpuWorldVertex vert = vertices[vtxIdx];
 
     // Unpack D3DCOLOR (A<<24 | R<<16 | G<<8 | B)
-    const uint c = vert.extra.x;
+    const uint c = vert.color;
     const bool hasVCol = (batch.geom.w & 8u) != 0u;
     const vec4 vcol = hasVCol ? vec4(
         float((c >> 16u) & 0xFFu) / 255.0,
@@ -81,7 +81,7 @@ void main() {
 
     // Phase 4: View-invariant root-to-tip canopy AO + world-locked per-tuft micro-variation
     const vec2 hz = unpackHalf2x16(floatBitsToUint(batch.lodBatch.z));
-    const float hFrac = clamp((vert.pos_u.z - hz.x) / max(hz.y, 1.0), 0.0, 1.0);
+    const float hFrac = clamp((vert.pz - hz.x) / max(hz.y, 1.0), 0.0, 1.0);
     const float instDist = length(relPos);
     const float distRelax = smoothstep(3000.0, 6500.0, instDist);
     const float baseAo = mix(0.45, 1.0, smoothstep(0.0, 0.72, hFrac));
@@ -112,7 +112,7 @@ void main() {
     const float addlX = f.sunDir.w;
     v_worldPos    = wp;
     v_lightNormal = lightN;
-    v_uv          = vec2(vert.pos_u.w, vert.norm_v.w);
+    v_uv          = vec2(vert.u, vert.v);
     v_color       = vcol;
     v_amount      = vec4(lightScale, lightScale * ndotl * addlX, lightScale * addlX, transF);
     v_fogAndFade  = vec4(f.fogColor.rgb, fade);

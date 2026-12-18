@@ -52,8 +52,8 @@ void main() {
     const GpuWorldVertex vert = vertices[vtxIdx];
     if ((inst.geom.w & GW_FLAG_SKINNED) != 0u) {
         const uint boneBase = (inst.geom.w >> 17u) & 0x3FFFu;
-        const uint bIdx = vert.extra.y;
-        const uint bWt  = vert.extra.z;
+        const uint bIdx = vert.boneIdx;
+        const uint bWt  = vert.boneWt;
         const uint i0 = bIdx & 0xFFu;
         const uint i1 = (bIdx >> 8u)  & 0xFFu;
         const uint i2 = (bIdx >> 16u) & 0xFFu;
@@ -74,17 +74,17 @@ void main() {
         r2 = boneRows[o0 + 2u] * w.x + boneRows[o1 + 2u] * w.y + boneRows[o2 + 2u] * w.z + boneRows[o3 + 2u] * w.w;
     }
 
-    vec3 lp = vert.pos_u.xyz;
+    vec3 lp = vec3(vert.px, vert.py, vert.pz);
     if ((inst.geom.w & GW_FLAG_SKINNED) == 0u && (inst.geom.w & GW_FLAG_PLANT_WIND) != 0u) {
         const uint wBase = min(((inst.geom.w >> 17u) & 0x1FFFu) * 6u, 49146u);
         lp += plantWindMove(lp, boneRows[wBase + 0u], boneRows[wBase + 1u], boneRows[wBase + 2u],
                             boneRows[wBase + 3u], boneRows[wBase + 4u], boneRows[wBase + 5u]);
     }
-    const vec3 ln   = vert.norm_v.xyz;
-    const vec4 tan4 = vert.tan_sign;
-    const vec2 uv   = vec2(vert.pos_u.w, vert.norm_v.w);
-    const uint c    = vert.extra.x;
-    const uint sw   = vert.extra.y;
+    const vec3 ln   = UnpackOctSnorm2x16(vert.normOct);
+    const vec4 tan4 = unpackSnorm4x8(vert.tanSnorm);
+    const vec2 uv   = vec2(vert.u, vert.v);
+    const uint c    = vert.color;
+    const uint sw   = vert.boneIdx;
 #endif
 
     const vec3 delta = (f.camWorldPos.w > 0.5) ? f.outerDelta.xyz : vec3(0.0);

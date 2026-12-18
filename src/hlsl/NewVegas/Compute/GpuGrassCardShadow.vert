@@ -22,7 +22,7 @@ layout(location = 2) flat out uint v_texSlot;
 void main() {
     const uint visIdx = uint(gl_InstanceIndex);
     const uint vtxIdx = uint(gl_VertexIndex);
-    if (visIdx >= pc.meta.x || vtxIdx >= 4194304u) {
+    if (visIdx >= pc.meta.x || vtxIdx >= 8388608u) {
         gl_Position = vec4(2.0, 2.0, 0.5, 1.0);
         v_uv = vec2(0.0); v_depthFadeAlpha = vec3(1.0, 0.0, 0.4); v_texSlot = 0u;
         return;
@@ -36,7 +36,7 @@ void main() {
     const float thinWiden = max(packedW.x, 1.0);
     const GpuWorldVertex vert = vertices[vtxIdx];
 
-    const uint c = vert.extra.x;
+    const uint c = vert.color;
     const float vertAlpha = ((batch.geom.w & 8u) != 0u) ? (float((c >> 24u) & 0xFFu) / 255.0) : 1.0;
 
     const vec3 relPos = inst.xyz - f.camPos.xyz;
@@ -54,7 +54,7 @@ void main() {
     const float pz = max(clip.z, 0.0);
     gl_Position = vec4(clip.x, -clip.y, pz, clip.w);
 
-    v_uv = vec2(vert.pos_u.w, vert.norm_v.w);
+    v_uv = vec2(vert.u, vert.v);
     const float rawAlphaRef = (batch.lodBatch.w > 0.0) ? batch.lodBatch.w : 0.4;
     const float alphaRef = max(rawAlphaRef * 0.72, 0.12);
     v_depthFadeAlpha = vec3(pz / max(clip.w, 1.0e-6), fade, alphaRef);
