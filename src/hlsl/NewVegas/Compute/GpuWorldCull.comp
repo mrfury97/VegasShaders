@@ -37,7 +37,7 @@ layout(set = 0, binding = 6, std430) buffer RejectBuf  { uint rejected[]; };
 void TransformCorners(in GpuWorldInstance inst, out vec3 c[8]) {
     const vec3 b0 = inst.bmin.xyz;
     const vec3 b1 = inst.bmax.xyz;
-    const vec3 delta = (f.camWorldPos.w > 0.5) ? f.outerDelta.xyz : vec3(0.0);
+    const vec3 delta = (f.camWorldPos.w > 0.5 || f.outerDelta.w > 0.5) ? f.outerDelta.xyz : vec3(0.0);
     for (int k = 0; k < 8; k++) {
         const vec3 p = vec3(
             (k & 1) != 0 ? b1.x : b0.x,
@@ -97,6 +97,7 @@ void main() {
     if (idx >= instCount) return;
 
     const GpuWorldInstance inst = instances[idx];
+    if (inst.geom.y == 0u) return;
     vec3 corners[8];
     TransformCorners(inst, corners);
     vec3 hizCorners[8];
@@ -164,6 +165,7 @@ void main() {
 #else
     if (gid >= instCount) return;
     const GpuWorldInstance inst = instances[gid];
+    if (inst.geom.y == 0u) return;
 
     vec3 corners[8];
     TransformCorners(inst, corners);

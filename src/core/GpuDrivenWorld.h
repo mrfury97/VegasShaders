@@ -93,6 +93,16 @@ namespace GpuDrivenWorld {
 		unsigned leafClaimed = 0;
 		unsigned leafFallback = 0;
 		float    leafMs = 0.0f;
+		unsigned companionFogClaimed = 0;
+		unsigned companionEnvClaimed = 0;
+		unsigned noLightClaimed = 0;
+		unsigned ring0Cells = 0;
+		unsigned ring0Refs = 0;
+		unsigned ring0WholeRefs = 0;
+		unsigned ring0Geoms = 0;
+		unsigned ring0Claimed = 0;
+		unsigned ring0Demoted = 0;
+		float    ring0Ms = 0.0f;
 		unsigned unclaimedCount = 0;
 		UnclaimedPassStat unclaimed[8] = {};
 	};

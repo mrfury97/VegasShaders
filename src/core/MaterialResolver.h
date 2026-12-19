@@ -27,6 +27,7 @@ namespace MaterialResolver {
 	constexpr uint32_t kMatFlagReplaceAuthored   = 1u << 3;
 	constexpr uint32_t kMatFlagRuleReflective    = 1u << 4;
 	constexpr uint32_t kMatFlagHasCoat           = 1u << 5;
+	constexpr uint32_t kMatFlagUnlit             = 1u << 6;
 	constexpr uint32_t kMatMetalModeShift        = 8u;
 
 	struct alignas(16) GpuMaterialDesc {

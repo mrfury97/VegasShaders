@@ -17,6 +17,7 @@
 #include "../src/core/FrameWarpMath.h"
 #include "../src/core/DeepProbeVerdict.h"
 #include "../src/core/GpuWorldEligibility.h"
+#include "../src/core/Ring0Classifier.h"
 #include "../tools/nvr-dlss-helper/NvrDlssProtocol.h"
 #include "../tools/nvr-rt-helper/NvrAssetProtocol.h"
 #include "../src/core/NvrDxvkExt.h"
@@ -1741,6 +1742,104 @@ static void TestGdwStep1Eligibility() {
 	std::printf("PASS: TestGdwStep1Eligibility\n");
 }
 
+static void TestStep1bCompanionAndNoLight() {
+	using namespace GpuWorldEligibility;
+
+	CHECK(IsCompanionFogPass(0x252u), "BSSM_FOG (0x252) must be companion fog");
+	CHECK(IsCompanionFogPass(0x254u), "BSSM_FOG_S (0x254) must be companion fog");
+	CHECK(!IsCompanionFogPass(0x253u), "Alpha fog pass must not be skipped as companion");
+
+	CHECK(IsCompanionEnvPass(0x244u) && IsCompanionEnvPass(0x248u) && IsCompanionEnvPass(0x24Bu),
+		"BSSM_2x_ENVMAP range 0x244..0x24B must be recognized");
+	CHECK(!IsCompanionEnvPass(0x243u) && !IsCompanionEnvPass(0x24Cu), "Out-of-range env pass IDs rejected");
+
+	CHECK(IsClaimableNoLightPassId(0x42u) && IsClaimableNoLightPassId(0x45u), "NoLight 0x42..0x45 claimable");
+	CHECK(!IsClaimableNoLightPassId(0x46u) && !IsClaimableNoLightPassId(0x4Au), "Skinned/falloff NoLight excluded");
+	CHECK(IsClaimableNoLightShader(kVtblNoLightingProp, kVtblNoLightingShader, false), "Rigid NoLighting shader claimable");
+	CHECK(!IsClaimableNoLightShader(kVtblNoLightingProp, kVtblNoLightingShader, true), "Skinned NoLighting rejected");
+
+	static_assert(MaterialResolver::kMatFlagUnlit == 0x0040u, "kMatFlagUnlit must match GW_MAT_UNLIT (0x0040)");
+	std::printf("PASS: TestStep1bCompanionAndNoLight\n");
+}
+
+static void TestRing0ClassifierAndEscapeHatch() {
+	using namespace Ring0Classifier;
+
+	// Static form types
+	CHECK(IsStaticFormType(kFormStat) && IsStaticFormType(kFormScol) && IsStaticFormType(kFormTree),
+		"STAT/SCOL/TREE must be static");
+	CHECK(IsStaticFormType(kFormMstt), "MSTT is conditionally static");
+	CHECK(!IsStaticFormType(0x1Cu) && !IsStaticFormType(0x2Au) && !IsStaticFormType(0x15u),
+		"DOOR/NPC/ACTI must never be retained");
+
+	auto setBit = [](uint8_t bits[0x15], uint8_t t) { bits[t >> 3u] |= (uint8_t)(1u << (t & 7u)); };
+
+	RefrClassifyInput r = {};
+	r.formType = kFormStat;
+	r.hasNode = true;
+	CHECK(ClassifyRefr(r) == RetainResult::Eligible, "Clean STAT must be Eligible");
+
+	r.formFlags = kFlagDisabled;
+	CHECK(ClassifyRefr(r) == RetainResult::EligibleDisabled, "Disabled STAT must be EligibleDisabled");
+
+	r.formFlags = kFlagDeleted;
+	CHECK(ClassifyRefr(r) == RetainResult::RejectDeleted, "Deleted STAT must be rejected");
+
+	r.formFlags = 0u;
+	setBit(r.extraPresence, kExtraEnableStateParent);
+	CHECK(!HasDynamicExtra(r.extraPresence) && ClassifyRefr(r) == RetainResult::Eligible,
+		"XESP (0x37) must NOT reject STAT (tracked live)");
+
+	for (uint8_t bad : { kExtraScript, kExtraAnim, kExtraHealth, kExtraRefraction, kExtraActivateRef }) {
+		RefrClassifyInput rd = {};
+		rd.formType = kFormStat;
+		rd.hasNode = true;
+		setBit(rd.extraPresence, bad);
+		CHECK(ClassifyRefr(rd) == RetainResult::RejectDynamicExtra, "Dynamic ExtraData must reject ref");
+	}
+
+	RefrClassifyInput m = {};
+	m.formType = kFormMstt;
+	m.hasNode = true;
+	m.baseDestructible = true;
+	CHECK(ClassifyRefr(m) == RetainResult::RejectDynamicExtra, "Destructible MSTT must be rejected");
+
+	// Node checks
+	NodeClassifyInput n = {};
+	CHECK(ClassifyNode(n) == RetainResult::Eligible, "Rigid controller-free node Eligible");
+	n.hasController = true;
+	CHECK(ClassifyNode(n) == RetainResult::RejectHasController, "Animated node rejected");
+	n = {}; n.isSwitchOrLod = true;
+	CHECK(ClassifyNode(n) == RetainResult::RejectDynamicNode, "Switch/LOD node rejected");
+	CHECK(IsDynamicNodeVtbl(kVtblNiSwitchNode) && IsDynamicNodeVtbl(kVtblNiLODNode) && IsDynamicNodeVtbl(kVtblNiParticles),
+		"Dynamic node vtables recognized");
+
+	// Enable/XESP state evaluation
+	CHECK(EvalEnableState(0u, false, 0u, 0u), "Enabled ref with no parent visible");
+	CHECK(!EvalEnableState(kFlagDisabled, false, 0u, 0u), "Disabled ref hidden");
+	CHECK(!EvalEnableState(0u, true, kFlagDisabled, 0u), "Disabled parent hides child");
+	CHECK(EvalEnableState(0u, true, kFlagDisabled, 1u), "Opposite XESP shows child when parent disabled");
+	CHECK(!EvalEnableState(0u, true, 0u, 1u), "Opposite XESP hides child when parent enabled");
+
+	// Transform change detection
+	TransformSnapshot t0 = { 10.0f, 20.0f, 30.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+	TransformSnapshot t1 = t0;
+	CHECK(!HasTransformChanged(t0, t1), "Identical transform unchanged");
+	t1.pz += 0.5f;
+	CHECK(HasTransformChanged(t0, t1), "SetPos delta detected");
+
+	// SlotAllocator reuse & capacity
+	SlotAllocator alloc;
+	alloc.Reset(3u);
+	CHECK(alloc.Alloc() == 0u && alloc.Alloc() == 1u && alloc.Alloc() == 2u, "Sequential slot alloc");
+	CHECK(alloc.Alloc() == SlotAllocator::kInvalid, "Capacity limit enforced");
+	alloc.Free(1u);
+	CHECK(alloc.LiveCount() == 2u && alloc.Alloc() == 1u, "Freed slot reused cleanly");
+	CHECK(alloc.HighWater() == 3u && alloc.LiveCount() == 3u, "HighWater/LiveCount accurate");
+
+	std::printf("PASS: TestRing0ClassifierAndEscapeHatch\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -1765,6 +1864,8 @@ int main() {
 	TestTier2AndTier3VramStreaming();
 	TestDeepProbeVerdictAndPresentSplit();
 	TestGdwStep1Eligibility();
+	TestStep1bCompanionAndNoLight();
+	TestRing0ClassifierAndEscapeHatch();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

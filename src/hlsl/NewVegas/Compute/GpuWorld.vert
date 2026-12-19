@@ -87,7 +87,7 @@ void main() {
     const uint sw   = vert.boneIdx;
 #endif
 
-    const vec3 delta = (f.camWorldPos.w > 0.5) ? f.outerDelta.xyz : vec3(0.0);
+    const vec3 delta = (f.camWorldPos.w > 0.5 || f.outerDelta.w > 0.5) ? f.outerDelta.xyz : vec3(0.0);
     const vec3 wp = vec3(
         dot(r0.xyz, lp) + r0.w,
         dot(r1.xyz, lp) + r1.w,

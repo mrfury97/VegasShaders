@@ -1,0 +1,707 @@
+#pragma once
+
+// UNOFFICIAL 2026-12-19 (Tier 3 Step 3): Retained-Mode Ring-0 Scene Database.
+// Maintains persistent GPU instance spans for static exterior refs inside loaded uGrids cells
+// (STAT / SCOL / TREE; dynamic, animated, scripted, or blended refs stay on Gamebryo / near GDW).
+// Zero per-frame instance upload once ingested: only dirty/toggled/evicted slots or >8192u anchor
+// shifts upload to the persistent sRing0InstBuf.
+
+#include <Windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "Ring0Classifier.h"
+#include "../NewVegas/nvse/Game.h"
+#include "../NewVegas/nvse/GameNi.h"
+
+namespace Ring0World {
+
+	constexpr uint32_t kMaxRing0Instances = 32768u; // 32768 * 144 B = 4.5 MiB persistent SSBO
+	constexpr uint32_t kMaxRefsPerFrame   = 64u;
+	constexpr double   kIngestBudgetMs    = 1.5;
+	constexpr uint32_t kPollRefsPerFrame  = 128u;
+	constexpr double   kReanchorDist      = 8192.0;
+
+	struct CellKey {
+		uint32_t wsFid = 0u;
+		int32_t  cx = 0;
+		int32_t  cy = 0;
+		bool operator==(const CellKey& o) const noexcept {
+			return wsFid == o.wsFid && cx == o.cx && cy == o.cy;
+		}
+	};
+
+	struct CellKeyHash {
+		size_t operator()(const CellKey& k) const noexcept {
+			size_t h = (size_t)k.wsFid * 2654435761u;
+			h ^= (size_t)(uint32_t)k.cx * 2246822519u + 0x9e3779b9u + (h << 6) + (h >> 2);
+			h ^= (size_t)(uint32_t)k.cy * 3266489917u + 0x9e3779b9u + (h << 6) + (h >> 2);
+			return h;
+		}
+	};
+
+	// Raw 144-byte copy of GpuWorldInstance so Ring0World.h stays independent of GDW internals.
+	struct alignas(16) RawInstance {
+		uint8_t data[144];
+	};
+	static_assert(sizeof(RawInstance) == 144, "RawInstance must match GpuWorldInstance (144 bytes)");
+
+	struct OwnedInfo {
+		uint32_t cellIdx = 0u;
+		uint32_t geomIdx = 0u;
+		uint32_t refIdx  = 0u;
+		uint32_t slotIdx = 0u;
+		uint32_t refFid  = 0u;
+		const NiGeometryData*       gd = nullptr;
+		const NiGeometryBufferData* bd = nullptr;
+		Ring0Classifier::TransformSnapshot snap = {};
+		bool isSpecular = false;
+		bool hasRmaos   = false;
+		bool active     = false;
+	};
+
+	struct Ring0GeomEntry {
+		const NiGeometry*           geom = nullptr;
+		const NiGeometryData*       gd   = nullptr;
+		const NiGeometryBufferData* bd   = nullptr;
+		const void*                 shadeProp = nullptr;
+		const void*                 shader    = nullptr;
+		uint32_t                    slotIdx   = Ring0Classifier::SlotAllocator::kInvalid;
+		uint32_t                    savedIndexCount = 0u;
+		uint32_t                    refIdx    = 0u;
+		uint32_t                    refFid    = 0u;
+		double                      wx = 0.0, wy = 0.0, wz = 0.0; // exact world translation for re-anchoring
+		Ring0Classifier::TransformSnapshot snap = {};
+		bool                        isSpecular       = false;
+		bool                        hasRmaos         = false;
+		bool                        castsShadow      = false;
+		bool                        currentlyVisible = false;
+		bool                        active           = false;
+		RawInstance                 instTemplate     = {};
+	};
+
+	struct Ring0RefEntry {
+		uint32_t refFid = 0u;
+		TESObjectREFR* refr = nullptr;
+		NiNode*  node   = nullptr;
+		Ring0Classifier::TransformSnapshot snap = {};
+		uint32_t xespParentFid = 0u;
+		uint8_t  xespFlags     = 0u;
+		uint32_t geomBegin     = 0u;
+		uint32_t geomCount     = 0u;
+		bool     disabledCached   = false;
+		bool     demoted          = false;
+		bool     wholeRefRetained = false;
+	};
+
+	struct Ring0Cell {
+		CellKey key = {};
+		TESObjectCELL* cellPtr = nullptr;
+		std::vector<TESObjectREFR*> pendingRefs;
+		uint32_t ingestCursor = 0u;
+		bool     ingested     = false;
+		bool     alive        = false;
+		std::vector<Ring0RefEntry>  refs;
+		std::vector<Ring0GeomEntry> geoms;
+		std::vector<uint32_t>       shadowInstSlots;
+	};
+
+	struct Stats {
+		uint32_t cells     = 0u;
+		uint32_t refs      = 0u;
+		uint32_t wholeRefs = 0u;
+		uint32_t geoms     = 0u;
+		uint32_t demoted   = 0u;
+		uint32_t highWater = 0u;
+	};
+
+	namespace detail {
+		inline Ring0Classifier::SlotAllocator sSlots;
+		inline std::vector<Ring0Cell>         sCells;
+		inline std::unordered_map<const NiGeometry*, OwnedInfo> sOwned;
+		inline std::vector<uint32_t>          sDirtySlots;
+		inline std::vector<uint8_t>           sDirtyMark; // dedup dirty slot uploads within a frame
+		inline double   sAnchor[3]      = {};
+		inline bool     sAnchorValid    = false;
+		inline uint32_t sActiveWsFid    = 0u;
+		inline uint32_t sPollCellCursor = 0u;
+		inline uint32_t sPollRefCursor  = 0u;
+		inline uint32_t sDemotedTotal   = 0u;
+		inline bool     sNeedFullReupload = false;
+		inline double   sQpcInvMs       = 0.0;
+		inline std::vector<RawInstance> sReuploadScratch;
+
+		inline void EnsureQpc() {
+			if (sQpcInvMs > 0.0) return;
+			LARGE_INTEGER freq = {};
+			if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0)
+				sQpcInvMs = 1000.0 / (double)freq.QuadPart;
+		}
+
+		inline void MarkSlotDirty(uint32_t slot) {
+			if (slot == Ring0Classifier::SlotAllocator::kInvalid || slot >= kMaxRing0Instances) return;
+			if (sDirtyMark.size() < kMaxRing0Instances) sDirtyMark.assign(kMaxRing0Instances, 0u);
+			if (!sDirtyMark[slot]) {
+				sDirtyMark[slot] = 1u;
+				sDirtySlots.push_back(slot);
+			}
+		}
+
+		inline void WriteInstOffset(RawInstance& raw, float ox, float oy, float oz) {
+			std::memcpy(raw.data + 12u, &ox, 4u); // row0.w
+			std::memcpy(raw.data + 28u, &oy, 4u); // row1.w
+			std::memcpy(raw.data + 44u, &oz, 4u); // row2.w
+		}
+
+		inline void WriteInstIndexCount(RawInstance& raw, uint32_t idxCnt) {
+			std::memcpy(raw.data + 84u, &idxCnt, 4u); // geom.y (offset 5*16 + 4 = 84)
+		}
+
+		inline Ring0Classifier::TransformSnapshot SnapshotRef(const TESObjectREFR* r) {
+			Ring0Classifier::TransformSnapshot s;
+			s.px = r->pos.x; s.py = r->pos.y; s.pz = r->pos.z;
+			s.rx = r->rot.x; s.ry = r->rot.y; s.rz = r->rot.z;
+			s.scale = r->scale;
+			return s;
+		}
+
+		inline Ring0Classifier::TransformSnapshot SnapshotGeom(const NiGeometry* g) {
+			Ring0Classifier::TransformSnapshot s;
+			s.px = g->m_worldTransform.pos.x;
+			s.py = g->m_worldTransform.pos.y;
+			s.pz = g->m_worldTransform.pos.z;
+			s.rx = g->m_worldTransform.rot.data[0][0];
+			s.ry = g->m_worldTransform.rot.data[1][1];
+			s.rz = g->m_worldTransform.rot.data[2][2];
+			s.scale = g->m_worldTransform.scale;
+			return s;
+		}
+
+		inline void ReadExtraEnableParent(TESObjectREFR* refr, uint32_t& outParentFid, uint8_t& outFlags) {
+			outParentFid = 0u;
+			outFlags = 0u;
+			if (!refr || !Ring0Classifier::HasExtraBit(refr->extraDataList.m_presenceBitfield, Ring0Classifier::kExtraEnableStateParent))
+				return;
+			__try {
+				BSExtraData* ed = refr->extraDataList.GetExtraData((BSExtraData::ExtraDataType)Ring0Classifier::kExtraEnableStateParent);
+				if (ed) {
+					TESObjectREFR* parent = *(TESObjectREFR* const*)((const uint8_t*)ed + 0x0Cu);
+					outFlags = *((const uint8_t*)ed + 0x10u);
+					if (parent) outParentFid = parent->refID;
+				}
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				outParentFid = 0u;
+				outFlags = 0u;
+			}
+		}
+
+		inline bool CollectCellRefPtrs(TESObjectCELL* cell, std::vector<TESObjectREFR*>& outRefs) {
+			outRefs.clear();
+			if (!cell) return false;
+			__try {
+				uint32_t guard = 0u;
+				for (auto* node = &cell->objectList.First; node && guard < 16384u; node = node->next, guard++) {
+					TESObjectREFR* refr = node->item;
+					if (!refr || !refr->baseForm) continue;
+					const uint8_t ft = refr->baseForm->formType;
+					if (ft == Ring0Classifier::kFormStat || ft == Ring0Classifier::kFormScol)
+						outRefs.push_back(refr);
+				}
+				return true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				outRefs.clear();
+				return false;
+			}
+		}
+
+		inline bool GatherStaticGeomsSafe(NiNode* root, std::vector<NiGeometry*>& outGeoms, bool& outSawDynamic) {
+			outGeoms.clear();
+			outSawDynamic = false;
+			if (!root) return false;
+			struct Frame { NiAVObject* obj; uint32_t depth; };
+			Frame stack[128];
+			uint32_t sp = 0u;
+			stack[sp++] = { root, 0u };
+			__try {
+				while (sp > 0u) {
+					const Frame cur = stack[--sp];
+					NiAVObject* obj = cur.obj;
+					if (!obj || cur.depth > 32u) { outSawDynamic = true; continue; }
+					if (cur.depth > 0u && (obj->m_flags & NiAVObject::APP_CULLED) != 0u) { outSawDynamic = true; continue; }
+					const uint32_t vt = *(const uint32_t*)obj;
+					if (obj->m_controller != nullptr) { outSawDynamic = true; continue; }
+					if (Ring0Classifier::IsDynamicNodeVtbl(vt)) { outSawDynamic = true; continue; }
+					if (NiNode* node = obj->IsNiNode()) {
+						if (!node->m_children.data) continue;
+						const uint16_t n = node->m_children.end;
+						for (uint16_t i = 0u; i < n; i++) {
+							NiAVObject* child = node->m_children.data[i];
+							if (!child) continue;
+							if (sp < 128u) stack[sp++] = { child, cur.depth + 1u };
+							else outSawDynamic = true;
+						}
+					} else if (vt == 0x0109D454u || vt == 0x0109CD44u) {
+						NiGeometry* g = (NiGeometry*)obj;
+						if (g->skinInstance != nullptr) { outSawDynamic = true; continue; }
+						if (!g->geomData || !g->geomData->m_pkBuffData) { outSawDynamic = true; continue; }
+						outGeoms.push_back(g);
+					} else {
+						outSawDynamic = true;
+					}
+				}
+				return true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				outGeoms.clear();
+				outSawDynamic = true;
+				return false;
+			}
+		}
+
+		inline void ClearGeomSlot(Ring0GeomEntry& ge) {
+			if (ge.geom) {
+				auto it = sOwned.find(ge.geom);
+				if (it != sOwned.end() && it->second.slotIdx == ge.slotIdx)
+					sOwned.erase(it);
+			}
+			if (ge.slotIdx != Ring0Classifier::SlotAllocator::kInvalid) {
+				WriteInstIndexCount(ge.instTemplate, 0u);
+				MarkSlotDirty(ge.slotIdx);
+				sSlots.Free(ge.slotIdx);
+				ge.slotIdx = Ring0Classifier::SlotAllocator::kInvalid;
+			}
+			ge.active = false;
+			ge.currentlyVisible = false;
+		}
+
+		inline void ReleaseCell(Ring0Cell& c) {
+			for (auto& ge : c.geoms) {
+				if (ge.active || ge.slotIdx != Ring0Classifier::SlotAllocator::kInvalid)
+					ClearGeomSlot(ge);
+			}
+			c.refs.clear();
+			c.geoms.clear();
+			c.shadowInstSlots.clear();
+			c.pendingRefs.clear();
+			c.ingested = false;
+			c.alive = false;
+		}
+
+		inline void DemoteRefInternal(Ring0Cell& c, uint32_t refIdx) {
+			if (refIdx >= c.refs.size()) return;
+			Ring0RefEntry& r = c.refs[refIdx];
+			if (r.demoted) return;
+			r.demoted = true;
+			r.wholeRefRetained = false;
+			sDemotedTotal++;
+			const uint32_t end = r.geomBegin + r.geomCount;
+			for (uint32_t gi = r.geomBegin; gi < end && gi < c.geoms.size(); gi++) {
+				if (c.geoms[gi].active)
+					ClearGeomSlot(c.geoms[gi]);
+			}
+		}
+
+		inline void SetRefVisibleInternal(Ring0Cell& c, uint32_t refIdx, bool visible) {
+			if (refIdx >= c.refs.size()) return;
+			Ring0RefEntry& r = c.refs[refIdx];
+			if (r.demoted) return;
+			const uint32_t end = r.geomBegin + r.geomCount;
+			for (uint32_t gi = r.geomBegin; gi < end && gi < c.geoms.size(); gi++) {
+				Ring0GeomEntry& ge = c.geoms[gi];
+				if (!ge.active || ge.currentlyVisible == visible) continue;
+				ge.currentlyVisible = visible;
+				WriteInstIndexCount(ge.instTemplate, visible ? ge.savedIndexCount : 0u);
+				MarkSlotDirty(ge.slotIdx);
+			}
+		}
+	} // namespace detail
+
+	inline void InvalidateAll() {
+		detail::sOwned.clear();
+		detail::sCells.clear();
+		detail::sDirtySlots.clear();
+		if (!detail::sDirtyMark.empty()) std::fill(detail::sDirtyMark.begin(), detail::sDirtyMark.end(), 0u);
+		detail::sSlots.Reset(kMaxRing0Instances);
+		detail::sAnchorValid = false;
+		detail::sActiveWsFid = 0u;
+		detail::sPollCellCursor = 0u;
+		detail::sPollRefCursor = 0u;
+		detail::sNeedFullReupload = false;
+	}
+
+	inline uint32_t HighWaterSlots() noexcept {
+		return detail::sSlots.HighWater();
+	}
+
+	inline void GetAnchor(double outAnchor[3]) noexcept {
+		outAnchor[0] = detail::sAnchor[0];
+		outAnchor[1] = detail::sAnchor[1];
+		outAnchor[2] = detail::sAnchor[2];
+	}
+
+	inline const OwnedInfo* LookupOwned(const NiGeometry* g) noexcept {
+		if (!g || detail::sOwned.empty()) return nullptr;
+		auto it = detail::sOwned.find(g);
+		if (it == detail::sOwned.end() || !it->second.active) return nullptr;
+		return &it->second;
+	}
+
+	inline void DemoteByGeom(const NiGeometry* g) {
+		if (!g) return;
+		auto it = detail::sOwned.find(g);
+		if (it == detail::sOwned.end()) return;
+		const uint32_t ci = it->second.cellIdx;
+		const uint32_t ri = it->second.refIdx;
+		if (ci < detail::sCells.size())
+			detail::DemoteRefInternal(detail::sCells[ci], ri);
+		else
+			detail::sOwned.erase(it);
+	}
+
+	inline Stats GetStats() noexcept {
+		Stats st;
+		st.highWater = detail::sSlots.HighWater();
+		st.demoted = detail::sDemotedTotal;
+		for (const auto& c : detail::sCells) {
+			if (!c.alive) continue;
+			st.cells++;
+			for (const auto& r : c.refs) {
+				if (r.demoted) continue;
+				st.refs++;
+				if (r.wholeRefRetained) st.wholeRefs++;
+			}
+			for (const auto& g : c.geoms) {
+				if (g.active) st.geoms++;
+			}
+		}
+		return st;
+	}
+
+	// BuildGeomFn: bool(NiGeometry* g, const double anchor[3], RawInstance& outInst, uint32_t& outIdxCount, bool& outSpec, bool& outHasRmaos, bool& outCastsShadow)
+	// FlushSlotFn: bool(uint32_t slotIdx, const RawInstance& inst)
+	// FlushAllFn:  bool(const RawInstance* src, uint32_t count)
+	template <typename BuildGeomFn, typename FlushSlotFn, typename FlushAllFn>
+	inline bool TickFrame(
+		bool enabled,
+		bool isExterior,
+		const double camOrigin[3],
+		BuildGeomFn&& buildGeom,
+		FlushSlotFn&& flushSlot,
+		FlushAllFn&& flushAll)
+	{
+		if (!enabled || !isExterior || !Tes || !Tes->gridCellArray || !Tes->gridCellArray->gridCells) {
+			if (!detail::sCells.empty()) InvalidateAll();
+			return false;
+		}
+		detail::EnsureQpc();
+		if (detail::sSlots.Capacity() != kMaxRing0Instances)
+			detail::sSlots.Reset(kMaxRing0Instances);
+
+		const uint32_t wsFid = Tes->worldSpace ? Tes->worldSpace->refID : 0u;
+		if (wsFid != detail::sActiveWsFid) {
+			InvalidateAll();
+			detail::sActiveWsFid = wsFid;
+		}
+
+		if (!detail::sAnchorValid) {
+			detail::sAnchor[0] = camOrigin[0];
+			detail::sAnchor[1] = camOrigin[1];
+			detail::sAnchor[2] = camOrigin[2];
+			detail::sAnchorValid = true;
+		} else {
+			const double dx = camOrigin[0] - detail::sAnchor[0];
+			const double dy = camOrigin[1] - detail::sAnchor[1];
+			const double dz = camOrigin[2] - detail::sAnchor[2];
+			if (dx * dx + dy * dy + dz * dz > kReanchorDist * kReanchorDist) {
+				detail::sAnchor[0] = camOrigin[0];
+				detail::sAnchor[1] = camOrigin[1];
+				detail::sAnchor[2] = camOrigin[2];
+				for (auto& c : detail::sCells) {
+					if (!c.alive) continue;
+					for (auto& ge : c.geoms) {
+						if (!ge.active) continue;
+						detail::WriteInstOffset(ge.instTemplate,
+							(float)(ge.wx - detail::sAnchor[0]),
+							(float)(ge.wy - detail::sAnchor[1]),
+							(float)(ge.wz - detail::sAnchor[2]));
+					}
+				}
+				detail::sNeedFullReupload = true;
+			}
+		}
+
+		// Sync loaded gridCellArray cells
+		const GridCellArray* grid = Tes->gridCellArray;
+		const uint32_t totalGrid = (uint32_t)grid->size * (uint32_t)grid->size;
+		std::unordered_set<CellKey, CellKeyHash> liveKeys;
+		liveKeys.reserve(totalGrid * 2u + 8u);
+		for (uint32_t i = 0u; i < totalGrid; i++) {
+			TESObjectCELL* cell = grid->gridCells[i];
+			if (!cell || cell->IsInterior() || !cell->coords) continue;
+			CellKey k = { wsFid, cell->coords->x, cell->coords->y };
+			liveKeys.insert(k);
+			bool found = false;
+			for (auto& ec : detail::sCells) {
+				if (ec.alive && ec.key == k) {
+					if (ec.cellPtr != cell) {
+						detail::ReleaseCell(ec);
+						ec.key = k;
+						ec.cellPtr = cell;
+						ec.alive = true;
+						detail::CollectCellRefPtrs(cell, ec.pendingRefs);
+					}
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				uint32_t dstIdx = (uint32_t)detail::sCells.size();
+				for (uint32_t ci = 0u; ci < (uint32_t)detail::sCells.size(); ci++) {
+					if (!detail::sCells[ci].alive) { dstIdx = ci; break; }
+				}
+				if (dstIdx == (uint32_t)detail::sCells.size()) detail::sCells.emplace_back();
+				Ring0Cell& nc = detail::sCells[dstIdx];
+				nc.key = k;
+				nc.cellPtr = cell;
+				nc.ingestCursor = 0u;
+				nc.ingested = false;
+				nc.alive = true;
+				detail::CollectCellRefPtrs(cell, nc.pendingRefs);
+			}
+		}
+
+		// Evict cells no longer in gridCellArray
+		for (auto& c : detail::sCells) {
+			if (c.alive && liveKeys.find(c.key) == liveKeys.end())
+				detail::ReleaseCell(c);
+		}
+
+		// Incremental budgeted cell ingestion
+		LARGE_INTEGER t0 = {}, t1 = {};
+		QueryPerformanceCounter(&t0);
+		uint32_t refsIngested = 0u;
+		std::vector<NiGeometry*> tmpGeoms;
+		tmpGeoms.reserve(32u);
+		for (uint32_t ci = 0u; ci < (uint32_t)detail::sCells.size() && refsIngested < kMaxRefsPerFrame; ci++) {
+			Ring0Cell& c = detail::sCells[ci];
+			if (!c.alive || c.ingested) continue;
+			while (c.ingestCursor < (uint32_t)c.pendingRefs.size() && refsIngested < kMaxRefsPerFrame) {
+				if (refsIngested > 0u && (refsIngested & 7u) == 0u) {
+					QueryPerformanceCounter(&t1);
+					if (detail::sQpcInvMs > 0.0 && (double)(t1.QuadPart - t0.QuadPart) * detail::sQpcInvMs >= kIngestBudgetMs)
+						break;
+				}
+				TESObjectREFR* refr = c.pendingRefs[c.ingestCursor++];
+				refsIngested++;
+				if (!refr || !refr->baseForm) continue;
+				NiNode* node = refr->GetNode();
+				Ring0Classifier::RefrClassifyInput rIn = {};
+				rIn.formType = refr->baseForm->formType;
+				rIn.formFlags = refr->flags;
+				std::memcpy(rIn.extraPresence, refr->extraDataList.m_presenceBitfield, 0x15u);
+				rIn.hasNode = (node != nullptr);
+				const auto rRes = Ring0Classifier::ClassifyRefr(rIn);
+				if (rRes != Ring0Classifier::RetainResult::Eligible &&
+				    rRes != Ring0Classifier::RetainResult::EligibleDisabled)
+					continue;
+				if (node->m_controller != nullptr) continue;
+
+				bool sawDynamic = false;
+				if (!detail::GatherStaticGeomsSafe(node, tmpGeoms, sawDynamic) || tmpGeoms.empty())
+					continue;
+
+				uint32_t xespParentFid = 0u;
+				uint8_t  xespFlags = 0u;
+				detail::ReadExtraEnableParent(refr, xespParentFid, xespFlags);
+				bool hasPar = false;
+				uint32_t parFlags = 0u;
+				if (xespParentFid) {
+					TESForm* par = CdeclCall<TESForm*>(0x004839C0u, xespParentFid);
+					if (par) { hasPar = true; parFlags = par->flags; }
+				}
+				const bool nodeCulled = (node->m_flags & NiAVObject::APP_CULLED) != 0u;
+				const bool isVis = !nodeCulled && Ring0Classifier::EvalEnableState(refr->flags, hasPar, parFlags, xespFlags);
+
+				const uint32_t refIdx = (uint32_t)c.refs.size();
+				const uint32_t gBegin = (uint32_t)c.geoms.size();
+				bool allOk = !sawDynamic;
+				for (NiGeometry* g : tmpGeoms) {
+					if (detail::sOwned.find(g) != detail::sOwned.end()) { allOk = false; continue; }
+					const uint32_t slot = detail::sSlots.Alloc();
+					if (slot == Ring0Classifier::SlotAllocator::kInvalid) { allOk = false; break; }
+					RawInstance raw = {};
+					uint32_t idxCnt = 0u;
+					bool isSpec = false, hasRmaos = false, castsSh = false;
+					if (!buildGeom(g, detail::sAnchor, raw, idxCnt, isSpec, hasRmaos, castsSh) || idxCnt < 3u) {
+						detail::sSlots.Free(slot);
+						allOk = false;
+						continue;
+					}
+					if (!isVis) detail::WriteInstIndexCount(raw, 0u);
+					const uint32_t gIdx = (uint32_t)c.geoms.size();
+					Ring0GeomEntry ge = {};
+					ge.geom = g;
+					ge.gd = g->geomData;
+					ge.bd = g->geomData->m_pkBuffData;
+					ge.shadeProp = g->propertyState.m_spShadeProperty;
+					ge.shader = g->shader;
+					ge.slotIdx = slot;
+					ge.savedIndexCount = idxCnt;
+					ge.refIdx = refIdx;
+					ge.refFid = refr->refID;
+					ge.wx = (double)g->m_worldTransform.pos.x;
+					ge.wy = (double)g->m_worldTransform.pos.y;
+					ge.wz = (double)g->m_worldTransform.pos.z;
+					ge.snap = detail::SnapshotGeom(g);
+					ge.isSpecular = isSpec;
+					ge.hasRmaos = hasRmaos;
+					ge.castsShadow = castsSh && ((refr->flags & Ring0Classifier::kFlagNoShadow) == 0u);
+					ge.currentlyVisible = isVis;
+					ge.active = true;
+					ge.instTemplate = raw;
+					c.geoms.push_back(ge);
+					if (ge.castsShadow) c.shadowInstSlots.push_back(slot);
+
+					OwnedInfo oi = {};
+					oi.cellIdx = ci;
+					oi.geomIdx = gIdx;
+					oi.refIdx  = refIdx;
+					oi.slotIdx = slot;
+					oi.refFid  = refr->refID;
+					oi.gd      = ge.gd;
+					oi.bd      = ge.bd;
+					oi.snap    = ge.snap;
+					oi.isSpecular = isSpec;
+					oi.hasRmaos   = hasRmaos;
+					oi.active     = true;
+					detail::sOwned[g] = oi;
+					detail::MarkSlotDirty(slot);
+				}
+				const uint32_t gCount = (uint32_t)c.geoms.size() - gBegin;
+				if (gCount > 0u) {
+					Ring0RefEntry re = {};
+					re.refFid = refr->refID;
+					re.refr = refr;
+					re.node = node;
+					re.snap = detail::SnapshotRef(refr);
+					re.xespParentFid = xespParentFid;
+					re.xespFlags = xespFlags;
+					re.geomBegin = gBegin;
+					re.geomCount = gCount;
+					re.disabledCached = !isVis;
+					re.demoted = false;
+					re.wholeRefRetained = allOk;
+					c.refs.push_back(re);
+				}
+			}
+			if (c.ingestCursor >= (uint32_t)c.pendingRefs.size()) {
+				c.ingested = true;
+				c.pendingRefs.clear();
+				c.pendingRefs.shrink_to_fit();
+			}
+		}
+
+		// Round-robin live escape-hatch poll (enable/disable/XESP, SetPos/SetAngle/SetScale, node swap, delete)
+		if (!detail::sCells.empty()) {
+			uint32_t polled = 0u;
+			const uint32_t nCells = (uint32_t)detail::sCells.size();
+			for (uint32_t step = 0u; step < nCells && polled < kPollRefsPerFrame; step++) {
+				const uint32_t ci = (detail::sPollCellCursor + step) % nCells;
+				Ring0Cell& c = detail::sCells[ci];
+				if (!c.alive || c.refs.empty()) continue;
+				const uint32_t start = (step == 0u) ? (detail::sPollRefCursor % (uint32_t)c.refs.size()) : 0u;
+				uint32_t ri = start;
+				for (; ri < (uint32_t)c.refs.size() && polled < kPollRefsPerFrame; ri++) {
+					polled++;
+					Ring0RefEntry& r = c.refs[ri];
+					if (r.demoted) continue;
+					TESObjectREFR* refr = r.refr;
+					if (!refr || (refr->flags & Ring0Classifier::kFlagDeleted) != 0u) {
+						detail::DemoteRefInternal(c, ri);
+						continue;
+					}
+					NiNode* curNode = refr->GetNode();
+					if (!curNode || curNode != r.node) {
+						detail::DemoteRefInternal(c, ri);
+						continue;
+					}
+					if (Ring0Classifier::HasTransformChanged(detail::SnapshotRef(refr), r.snap)) {
+						detail::DemoteRefInternal(c, ri);
+						continue;
+					}
+					bool hasPar = false;
+					uint32_t parFlags = 0u;
+					if (r.xespParentFid) {
+						TESForm* par = CdeclCall<TESForm*>(0x004839C0u, r.xespParentFid);
+						if (par) { hasPar = true; parFlags = par->flags; }
+					}
+					const bool nodeCulled = (curNode->m_flags & NiAVObject::APP_CULLED) != 0u;
+					const bool wantVis = !nodeCulled && Ring0Classifier::EvalEnableState(refr->flags, hasPar, parFlags, r.xespFlags);
+					if (wantVis != !r.disabledCached) {
+						r.disabledCached = !wantVis;
+						detail::SetRefVisibleInternal(c, ri, wantVis);
+					}
+				}
+				if (polled >= kPollRefsPerFrame) {
+					detail::sPollCellCursor = ci;
+					detail::sPollRefCursor = ri;
+					break;
+				}
+			}
+		}
+
+		// Flush either full re-anchor or only dirty slots
+		const uint32_t hw = detail::sSlots.HighWater();
+		if (hw == 0u) return false;
+		if (detail::sNeedFullReupload) {
+			detail::sReuploadScratch.assign(hw, RawInstance{});
+			for (const auto& c : detail::sCells) {
+				if (!c.alive) continue;
+				for (const auto& ge : c.geoms) {
+					if (ge.active && ge.slotIdx < hw)
+						detail::sReuploadScratch[ge.slotIdx] = ge.instTemplate;
+				}
+			}
+			if (!flushAll(detail::sReuploadScratch.data(), hw)) return false;
+			detail::sNeedFullReupload = false;
+			for (uint32_t s : detail::sDirtySlots) {
+				if (s < detail::sDirtyMark.size()) detail::sDirtyMark[s] = 0u;
+			}
+			detail::sDirtySlots.clear();
+		} else if (!detail::sDirtySlots.empty()) {
+			// Build quick slot->RawInstance lookup only for dirty slots (typically 0..few dozen/frame)
+			std::unordered_map<uint32_t, const RawInstance*> dirtyMap;
+			dirtyMap.reserve(detail::sDirtySlots.size() * 2u + 8u);
+			for (const auto& c : detail::sCells) {
+				if (!c.alive) continue;
+				for (const auto& ge : c.geoms) {
+					if (ge.slotIdx < detail::sDirtyMark.size() && detail::sDirtyMark[ge.slotIdx])
+						dirtyMap[ge.slotIdx] = &ge.instTemplate;
+				}
+			}
+			RawInstance zero = {};
+			for (uint32_t s : detail::sDirtySlots) {
+				auto it = dirtyMap.find(s);
+				const RawInstance& inst = (it != dirtyMap.end()) ? *it->second : zero;
+				if (!flushSlot(s, inst)) {
+					for (uint32_t ds : detail::sDirtySlots) {
+						if (ds < detail::sDirtyMark.size()) detail::sDirtyMark[ds] = 0u;
+					}
+					detail::sDirtySlots.clear();
+					return false;
+				}
+			}
+			for (uint32_t s : detail::sDirtySlots) {
+				if (s < detail::sDirtyMark.size()) detail::sDirtyMark[s] = 0u;
+			}
+			detail::sDirtySlots.clear();
+		}
+
+		return !detail::sOwned.empty();
+	}
+
+} // namespace Ring0World

@@ -382,6 +382,36 @@ void main() {
     const uint matIdx = (!isTerrainSplat && !isOuterWater && inst.matParams2.y > 0.5) ? uint(inst.matParams2.y + 0.5) : 0u;
     const GpuMaterialDesc mat = materials[matIdx];
     const uint matFlags = mat.meta.w;
+    const bool isUnlit = !isTerrainSplat && ((matFlags & GW_MAT_UNLIT) != 0u);
+    if (isUnlit) {
+        const vec3 emitColU = vec3(inst.matParams.z, inst.matParams.w, inst.matParams2.x);
+        vec3 unlitTint = vec3(1.0);
+        if (any(greaterThan(emitColU, vec3(0.0)))) {
+            const float emitPeak = max(emitColU.r, max(emitColU.g, emitColU.b));
+            const float emitScale = max(emitPeak, 1.0);
+            const vec3 emitNorm = emitColU / emitScale;
+            unlitTint = ((gamma > 1.0) ? pow(max(emitNorm, vec3(0.0)), vec3(gamma)) : emitNorm) * min(emitScale, 4.0);
+        }
+        vec3 unlitLit = baseColor * unlitTint;
+        vec3 unlitShaded = (gamma > 1.0) ? pow(max(unlitLit, vec3(0.0)), vec3(invGamma)) : unlitLit;
+        if (f.fogColor.w > 0.5) {
+            const float distU = length(v_worldPos);
+            const float rawFogU = clamp((distU - f.fogParams.x) * f.fogParams.y, 0.0, 1.0);
+            const float fogAmtU = (rawFogU > 0.0) ? pow(rawFogU, max(f.fogParams.z, 1.0e-4)) : 0.0;
+            unlitShaded = mix(unlitShaded, f.fogColor.rgb, fogAmtU);
+        }
+        const int dbgU = int(f.misc.y + 0.5);
+        if (dbgU == 1) unlitShaded = vec3(0.95, 0.35, 0.95);
+        else if (dbgU == 2) unlitShaded = (pc.params.x == 1u) ? vec3(0.15, 0.90, 0.25) : vec3(0.95, 0.85, 0.15);
+        const vec3 unlitOut = (f.misc.z > 0.5 && gamma > 1.0) ? pow(max(unlitShaded, vec3(0.0)), vec3(gamma)) : unlitShaded;
+        const vec2 unlitOct = encodeNormal(smoothN);
+        // Zero albedo prevents DeferredSun from adding sun; normAlpha = 2.0 (>= 1.5) tells DeferredLamps to skip as forward/unlit.
+        o_color    = vec4(unlitOut, 1.0);
+        o_albedo   = vec4(0.0, 0.0, 0.0, 1.0);
+        o_material = vec4(matClassPre, unlitOct.x, 1.0, unlitOct.y);
+        o_normal   = vec4(unlitOct.x, unlitOct.y, min(length(v_worldPos), 65000.0), 2.0);
+        return;
+    }
     const uint rmaosSlot = mat.meta.x;
     const uint envMaskSlot = mat.meta.y;
 

@@ -86,7 +86,7 @@ struct GpuWorldFrame {
     vec4  terrainVarData;  // TESR_TerrainVariationData: x=latticeScale (0 off), y=heightInfluence, z=startDist, w=fadeRange
     vec4  terrainVarExtra; // TESR_TerrainVariationExtra: x=normalMapsOn
     vec4  parallaxData;    // TESR_ParallaxData: x=heightScale (0 off), y=pbrOn, z=0, w=parallaxLite
-    vec4  outerDelta;      // xyz = curCam - outerAnchor, w = unused
+    vec4  outerDelta;      // xyz = curCam - anchor, w = applyDelta (>0.5 applies outerDelta even when camWorldPos.w <= 0.5, used by Ring-0)
     vec4  pbrMetal;        // TESR_PBRMetal (x=worldStrength, y=worldGreyMetal, z=colourStart, w=colourEnd) (total 1152 bytes)
 };
 
@@ -103,6 +103,7 @@ struct GpuMaterialDesc {
 #define GW_MAT_REPLACE_AUTHORED   0x0008u
 #define GW_MAT_RULE_REFLECTIVE    0x0010u
 #define GW_MAT_HAS_COAT           0x0020u
+#define GW_MAT_UNLIT              0x0040u
 
 // geom.w flags:
 // bit 0: twoSided

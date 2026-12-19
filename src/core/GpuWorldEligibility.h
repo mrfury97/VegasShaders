@@ -16,6 +16,8 @@ namespace GpuWorldEligibility {
 	constexpr uint32_t kVtblSpeedTreeBranchShader   = 0x010BC070u;
 	constexpr uint32_t kVtblSpeedTreeLeafProp       = 0x010B9700u;
 	constexpr uint32_t kVtblSpeedTreeLeafShader     = 0x010B9190u;
+	constexpr uint32_t kVtblNoLightingProp          = 0x010AE670u;
+	constexpr uint32_t kVtblNoLightingShader        = 0x010BB230u;
 
 	constexpr uint16_t kPassLeavesAd                = 0x03Eu; // BSSM_LEAVES_AD
 	constexpr uint16_t kPassLeavesAdPt              = 0x03Fu; // BSSM_LEAVES_ADPt
@@ -63,6 +65,24 @@ namespace GpuWorldEligibility {
 		if (passId == kPassLeavesAd) return true;
 		if (passId == kPassLeavesAdPt) return !(lampsLive && hasPointLight);
 		return false;
+	}
+
+	inline bool IsCompanionFogPass(uint16_t id) noexcept {
+		return id == 0x252u || id == 0x254u; // BSSM_FOG, BSSM_FOG_S
+	}
+
+	inline bool IsCompanionEnvPass(uint16_t id) noexcept {
+		return id >= 0x244u && id <= 0x24Bu; // BSSM_2x_ENVMAP*
+	}
+
+	// Non-skinned, non-falloff opaque BSShaderNoLighting passes:
+	// BSSM_NOLIGHTING (0x42), _VC (0x43), _MAT (0x44), _MAT_VC (0x45).
+	inline bool IsClaimableNoLightPassId(uint16_t id) noexcept {
+		return id >= 0x42u && id <= 0x45u;
+	}
+
+	inline bool IsClaimableNoLightShader(uint32_t propVt, uint32_t shaderVt, bool isSkinned) noexcept {
+		return !isSkinned && propVt == kVtblNoLightingProp && shaderVt == kVtblNoLightingShader;
 	}
 
 } // namespace GpuWorldEligibility
