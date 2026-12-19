@@ -55,8 +55,132 @@
 #include "EffectChain.h"
 #include "GpuDrivenWorld.h"
 #include "DeepProbeWriter.h"
+#include "DeepProbeVerdict.h"
 
 namespace DeepProbe {
+
+	// Lightweight dynamic 32-bit NVAPI GPU clock/P-state/thermal/throttle reader.
+	// Zero link dependencies; clean no-op returning false on non-NVIDIA GPUs.
+	namespace NvClockProbe {
+		struct Sample {
+			bool valid = false;
+			unsigned gpuClkMHz = 0;
+			unsigned memClkMHz = 0;
+			int pstate = -1;
+			int tempC = 0;
+			unsigned utilPct = 0;
+			unsigned throttleMask = 0;
+		};
+
+		// Binary-compatible with F:\Claude Brain\VS\lib\Nvidia\nvapi.h (32-bit x86).
+		struct ClockFreqsV2 {
+			unsigned version;
+			unsigned clockTypeAndReserved; // bits 0..1: 0 = CURRENT_FREQ
+			struct {
+				unsigned bIsPresent;
+				unsigned frequencyKHz;
+			} domain[32];
+		};
+		struct DynPstatesInfoEx {
+			unsigned version;
+			unsigned flags;
+			struct {
+				unsigned bIsPresent;
+				unsigned percentage;
+			} utilization[8];
+		};
+		struct ThermalSettingsV2 {
+			unsigned version;
+			unsigned count;
+			struct {
+				int controller;
+				int defaultMinTemp;
+				int defaultMaxTemp;
+				int currentTemp;
+				int target;
+			} sensor[3];
+		};
+
+		using QueryInterfaceFn = void* (__cdecl*)(unsigned);
+		using InitFn           = int (__cdecl*)();
+		using EnumGpusFn       = int (__cdecl*)(void* handles[64], unsigned* count);
+		using GetClocksFn      = int (__cdecl*)(void* gpu, ClockFreqsV2* freqs);
+		using GetPstateFn      = int (__cdecl*)(void* gpu, int* pstate);
+		using GetDynPstatesFn  = int (__cdecl*)(void* gpu, DynPstatesInfoEx* info);
+		using GetThermalFn     = int (__cdecl*)(void* gpu, unsigned sensorIdx, ThermalSettingsV2* settings);
+		using GetPerfDecrFn    = int (__cdecl*)(void* gpu, unsigned* mask);
+
+		struct State {
+			bool tried = false;
+			bool ok = false;
+			void* gpu = nullptr;
+			GetClocksFn getClocks = nullptr;
+			GetPstateFn getPstate = nullptr;
+			GetDynPstatesFn getDynPstates = nullptr;
+			GetThermalFn getThermal = nullptr;
+			GetPerfDecrFn getPerfDecr = nullptr;
+		};
+
+		inline State& GetState() {
+			static State s;
+			if (!s.tried) {
+				s.tried = true;
+				HMODULE mod = LoadLibraryA("nvapi.dll");
+				if (!mod) return s;
+				auto qi = (QueryInterfaceFn)GetProcAddress(mod, "nvapi_QueryInterface");
+				if (!qi) return s;
+				auto init = (InitFn)qi(0x0150E828u);
+				auto enumGpus = (EnumGpusFn)qi(0xE5AC921Fu);
+				if (!init || !enumGpus || init() != 0) return s;
+				void* gpus[64] = {};
+				unsigned count = 0;
+				if (enumGpus(gpus, &count) != 0 || count == 0 || !gpus[0]) return s;
+				s.gpu = gpus[0];
+				s.getClocks = (GetClocksFn)qi(0xDCB616C3u);
+				s.getPstate = (GetPstateFn)qi(0x927DA4F6u);
+				s.getDynPstates = (GetDynPstatesFn)qi(0x60DED2EDu);
+				s.getThermal = (GetThermalFn)qi(0xE3640A56u);
+				s.getPerfDecr = (GetPerfDecrFn)qi(0x7F7F4600u);
+				s.ok = (s.getClocks != nullptr);
+			}
+			return s;
+		}
+
+		inline Sample Read() {
+			Sample out;
+			State& s = GetState();
+			if (!s.ok || !s.gpu) return out;
+			ClockFreqsV2 cf = {};
+			cf.version = (unsigned)(sizeof(ClockFreqsV2) | (2u << 16));
+			cf.clockTypeAndReserved = 0u; // NV_GPU_CLOCK_FREQUENCIES_CURRENT_FREQ
+			if (s.getClocks(s.gpu, &cf) == 0 && (cf.domain[0].bIsPresent & 1u)) {
+				out.gpuClkMHz = cf.domain[0].frequencyKHz / 1000u;
+				if (cf.domain[4].bIsPresent & 1u) out.memClkMHz = cf.domain[4].frequencyKHz / 1000u;
+				out.valid = true;
+			}
+			if (s.getPstate) {
+				int ps = -1;
+				if (s.getPstate(s.gpu, &ps) == 0) out.pstate = ps;
+			}
+			if (s.getDynPstates) {
+				DynPstatesInfoEx dp = {};
+				dp.version = (unsigned)(sizeof(DynPstatesInfoEx) | (1u << 16));
+				if (s.getDynPstates(s.gpu, &dp) == 0 && (dp.utilization[0].bIsPresent & 1u))
+					out.utilPct = dp.utilization[0].percentage;
+			}
+			if (s.getThermal) {
+				ThermalSettingsV2 th = {};
+				th.version = (unsigned)(sizeof(ThermalSettingsV2) | (2u << 16));
+				if (s.getThermal(s.gpu, 0u, &th) == 0 && th.count > 0u)
+					out.tempC = th.sensor[0].currentTemp;
+			}
+			if (s.getPerfDecr) {
+				unsigned mask = 0u;
+				if (s.getPerfDecr(s.gpu, &mask) == 0) out.throttleMask = mask;
+			}
+			return out;
+		}
+	} // namespace NvClockProbe
 
 	static constexpr unsigned kMaxModules = 256;
 	static constexpr unsigned kNoModule = kMaxModules;			// tally index: code outside any listed module
@@ -191,6 +315,9 @@ namespace DeepProbe {
 		double vasUsedMB = 0.0, vasTotalMB = 0.0, texMemFreeMB = 0.0;
 		double probeMs = 0.0, probeSamplerMs = 0.0, probeScriptMs = 0.0, probeOwnMs = 0.0, stallUsPerSample = 0.0;
 		unsigned loadedPlugins = 0, loadedDlls = 0;
+		bool gpuClkValid = false;
+		unsigned gpuClkAvgMHz = 0, gpuClkMinMHz = 0, gpuClkMaxMHz = 0, gpuMemClkMHz = 0, gpuUtilPct = 0, gpuThrottleMask = 0;
+		int gpuPstate = -1, gpuTempC = 0;
 		unsigned censusWorldDraws = 0, censusFirstPersonDraws = 0, censusReflDraws = 0, censusOtherDraws = 0;
 		unsigned censusTotalDraws = 0, censusSkinnedDraws = 0, censusShaderBinds = 0;
 		unsigned activeLights = 0, totalLights = 0;
@@ -590,6 +717,9 @@ namespace DeepProbe {
 			unsigned actorsHigh, actorsMidHigh, actorsMidLow, actorsLow;
 			unsigned loadedPlugins;
 			double vasUsedMB, vasTotalMB, texMemFreeMB;
+			unsigned gpuSamples, gpuClkMinMHz, gpuClkMaxMHz, gpuMemClkMHz, gpuUtilPct, gpuThrottleMask;
+			unsigned long long gpuClkSumMHz;
+			int gpuPstate, gpuTempC;
 			char cellDesc[200];
 			CensusMod censusByMod[256];
 			GpuDrivenWorld::LiveStats gdw;
@@ -711,6 +841,7 @@ namespace DeepProbe {
 			SecSnap snaps[kSnapCount] = {};
 			unsigned snapCount = 0, snapNext = 0;
 			double lastSecondMs = 0.0, lastAutosaveMs = 0.0, secWorstMs = 0.0;
+			double lastGpuSampleMs = 0.0;
 			LONGLONG lastStallSeen = 0, lastOwnSeen = 0;
 			float recent[kRecent] = {};
 			int recentHead = 0;
@@ -1512,6 +1643,17 @@ namespace DeepProbe {
 			sum.vasUsedMB = d.vasUsedMB;
 			sum.vasTotalMB = d.vasTotalMB;
 			sum.texMemFreeMB = d.texMemFreeMB;
+			if (d.gpuSamples > 0u) {
+				sum.gpuClkValid = true;
+				sum.gpuClkAvgMHz = (unsigned)(d.gpuClkSumMHz / d.gpuSamples);
+				sum.gpuClkMinMHz = d.gpuClkMinMHz;
+				sum.gpuClkMaxMHz = d.gpuClkMaxMHz;
+				sum.gpuMemClkMHz = d.gpuMemClkMHz;
+				sum.gpuPstate = d.gpuPstate;
+				sum.gpuTempC = d.gpuTempC;
+				sum.gpuUtilPct = d.gpuUtilPct;
+				sum.gpuThrottleMask = d.gpuThrottleMask;
+			}
 			sum.dxvk = in.dxvk;
 			sum.gdw = d.gdw;
 			sum.cellDesc = d.cellDesc;
@@ -1793,54 +1935,40 @@ namespace DeepProbe {
 				sum.spikes.push_back(std::move(r));
 			}
 
-			// Compute plain-English Verdict (uses real DXVK GPU busy when available)
+			// Compute plain-English Verdict (Present-adjusted DXVK attribution + GPU downclock warning)
+			DeepProbeVerdict::AdjustedDxvk adjDxvk;
 			{
 				double pluginsMs = 0.0, vegasCpuMs = 0.0;
 				for (const auto& dl : sum.dlls) {
 					if (dl.role == "NVSE Plugin" || dl.role == "DLL / Overlay") pluginsMs += dl.exclMs;
 					else if (dl.role == "Vegas Shaders") vegasCpuMs += dl.exclMs;
 				}
-				char vbuf[512];
-				const double gpuBusyPct = (sum.dxvk.valid && sum.dxvk.frameMs > 0.0) ? (100.0 * sum.dxvk.gpuBusyMs / sum.dxvk.frameMs) : -1.0;
-				const double csBusyPct = (sum.dxvk.valid && sum.dxvk.frameMs > 0.0) ? (100.0 * sum.dxvk.csBusyMs / sum.dxvk.frameMs) : -1.0;
-				if (sum.avgMs <= 0.0) {
-					sprintf_s(vbuf, "Too few frames collected (%u) to diagnose.", sum.frames);
-				}
-				else if (sum.dxvk.valid && gpuBusyPct >= 80.0 && sum.dxvk.gpuBusyMs >= sum.renderCpuMs) {
-					sprintf_s(vbuf, "GPU-bound (DXVK GPU busy %.1f / %.1f ms = %.0f%%; Vegas Shaders GPU %.1f ms/f, DXVK CS %.1f ms/f, Game Render CPU %.1f ms/f).",
-						sum.dxvk.gpuBusyMs, sum.dxvk.frameMs, gpuBusyPct, sum.gpuVegasMs, sum.dxvk.csBusyMs, sum.renderCpuMs);
-				}
-				else if (sum.dxvk.valid && csBusyPct >= 75.0 && sum.dxvk.csBusyMs > sum.renderCpuMs) {
-					sprintf_s(vbuf, "DXVK command-thread bound (CS busy %.1f ms/f = %.0f%%; %.0f draws, %.0f barriers; GPU busy %.1f ms/f).",
-						sum.dxvk.csBusyMs, csBusyPct, sum.dxvk.draws, sum.dxvk.barriers, sum.dxvk.gpuBusyMs);
-				}
-				else if (sum.presentMs > sum.updateMs && sum.presentMs > sum.renderCpuMs && sum.presentMs > 0.45 * sum.avgMs) {
-					if (sum.dxvk.valid && gpuBusyPct < 70.0)
-						sprintf_s(vbuf, "VSync / frame-cap / Present idle-limited (Present %.1f ms/f, GPU busy %.1f ms/f = %.0f%% vs Update %.1f + Render CPU %.1f ms).",
-							sum.presentMs, sum.dxvk.gpuBusyMs, gpuBusyPct, sum.updateMs, sum.renderCpuMs);
-					else
-						sprintf_s(vbuf, "GPU / VSync / Present-limited: %.1f ms/f spent in Present/GPU wait vs %.1f ms Game Update + %.1f ms Render CPU (Vegas Shaders GPU ~%.1f ms).",
-							sum.presentMs, sum.updateMs, sum.renderCpuMs, sum.gpuVegasMs);
-				}
-				else if (sum.totalScriptSelfMs > 3.5 || (!sum.scriptMods.empty() && sum.scriptMods[0].selfMs > 2.0)) {
-					sprintf_s(vbuf, "Script-heavy CPU bottleneck: %.2f ms/f inside scripts (%.0f calls/frame), Update %.1f ms + Render %.1f ms (Vegas Shaders CPU ~%.1f ms).",
-						sum.totalScriptSelfMs, (double)sum.totalScriptCalls / frameDiv, sum.updateMs, sum.renderCpuMs, vegasCpuMs);
-				}
-				else if (pluginsMs > 3.5) {
-					sprintf_s(vbuf, "Native DLL / NVSE plugin CPU bottleneck: %.1f ms/f exclusive inside third-party DLLs, Update %.1f ms + Render %.1f ms (Vegas Shaders CPU ~%.1f ms).",
-						pluginsMs, sum.updateMs, sum.renderCpuMs, vegasCpuMs);
-				}
-				else if (sum.renderCpuMs > sum.updateMs && sum.renderCpuMs > 8.0) {
-					sprintf_s(vbuf, "CPU Draw-Call / Culling / Render submission bottleneck: Game Render CPU %.1f ms/f (%u draws, %u active lights), Game Update %.1f ms/f (Vegas Shaders CPU ~%.1f ms, GPU ~%.1f ms).",
-						sum.renderCpuMs, sum.censusTotalDraws, sum.activeLights, sum.updateMs, vegasCpuMs, sum.gpuVegasMs);
-				}
-				else {
-					char db[64] = {};
-					if (sum.dxvk.valid) sprintf_s(db, " (GPU busy %.1f ms)", sum.dxvk.gpuBusyMs);
-					sprintf_s(vbuf, "CPU Update %.1f ms/f | Render CPU %.1f ms/f | Present %.1f ms/f | Scripts %.2f ms/f | VS CPU ~%.1f ms | VS GPU %.1f ms/f%s",
-						sum.updateMs, sum.renderCpuMs, sum.presentMs, sum.totalScriptSelfMs, vegasCpuMs, sum.gpuVegasMs, db);
-				}
-				sum.verdict = vbuf;
+				DeepProbeVerdict::VerdictInput vi;
+				vi.frames = sum.frames;
+				vi.avgMs = sum.avgMs;
+				vi.updateMs = sum.updateMs;
+				vi.renderCpuMs = sum.renderCpuMs;
+				vi.presentMs = sum.presentMs;
+				vi.gpuVegasMs = sum.gpuVegasMs;
+				vi.totalScriptSelfMs = sum.totalScriptSelfMs;
+				vi.totalScriptCallsPerFrame = (double)sum.totalScriptCalls / frameDiv;
+				vi.topScriptModSelfMs = !sum.scriptMods.empty() ? sum.scriptMods[0].selfMs : 0.0;
+				vi.pluginsMs = pluginsMs;
+				vi.vegasCpuMs = vegasCpuMs;
+				vi.censusTotalDraws = sum.censusTotalDraws;
+				vi.activeLights = sum.activeLights;
+				vi.dxvkValid = sum.dxvk.valid;
+				vi.dxvkFrameMs = sum.dxvk.frameMs;
+				vi.dxvkGpuBusyMs = sum.dxvk.gpuBusyMs;
+				vi.dxvkCsBusyMs = sum.dxvk.csBusyMs;
+				vi.dxvkWorkMs = sum.dxvk.dxvkWorkMs;
+				vi.dxvkPresentWaitMs = sum.dxvk.presentWaitMs;
+				vi.dxvkDraws = sum.dxvk.draws;
+				vi.dxvkBarriers = sum.dxvk.barriers;
+				vi.gpuClkValid = sum.gpuClkValid;
+				vi.avgGpuClkMHz = sum.gpuClkAvgMHz;
+				vi.gpuPstate = sum.gpuPstate;
+				sum.verdict = DeepProbeVerdict::ClassifyVerdict(vi, &adjDxvk);
 			}
 
 			// Top FalloutNV.exe addresses
@@ -1872,6 +2000,12 @@ namespace DeepProbe {
 				sum.durationSec, sum.frames, sum.loadingFrames, sum.loadingMs / 1000.0, sum.loadedPlugins, sum.loadedDlls);
 			appendf("32-bit VAS   : %.0f / %.0f MB (%.1f%% used) | D3D9 TexMem Free: ~%.0f MB\n",
 				sum.vasUsedMB, sum.vasTotalMB, sum.vasTotalMB > 0.0 ? (100.0 * sum.vasUsedMB / sum.vasTotalMB) : 0.0, sum.texMemFreeMB);
+			if (sum.gpuClkValid) {
+				const std::string thr = DeepProbeVerdict::FormatThrottleMask(sum.gpuThrottleMask);
+				appendf("GPU Clocks   : avg %u MHz (min %u, max %u) | Mem %u MHz | P%d | %d C | util %u%% | throttle: %s\n",
+					sum.gpuClkAvgMHz, sum.gpuClkMinMHz, sum.gpuClkMaxMHz, sum.gpuMemClkMHz,
+					sum.gpuPstate, sum.gpuTempC, sum.gpuUtilPct, thr.c_str());
+			}
 			appendf("Probe cost   : ~%.3f ms/frame (sampler %.3f: %.1f us per sample at %u Hz; script timing ~%.3f; bookkeeping + drawing %.3f); %u samples missed\n",
 				sum.probeMs, sum.probeSamplerMs, sum.stallUsPerSample, in.sampleHz, sum.probeScriptMs, sum.probeOwnMs, sum.samplerMissed);
 			if (sum.watchdogTrips)
@@ -1891,6 +2025,10 @@ namespace DeepProbe {
 				appendf("DXVK Profile : GPU busy %.2f ms (%.0f%%) | CS busy %.2f ms | D3D9 API %.2f ms (work %.2f + pres %.2f + csSync %.2f + gpuSync %.2f, %.0f calls)\n",
 					sum.dxvk.gpuBusyMs, sum.dxvk.frameMs > 0.0 ? 100.0 * sum.dxvk.gpuBusyMs / sum.dxvk.frameMs : 0.0,
 					sum.dxvk.csBusyMs, sum.dxvk.apiMs, sum.dxvk.dxvkWorkMs, sum.dxvk.presentWaitMs, sum.dxvk.csSyncMs, sum.dxvk.gpuSyncMs, sum.dxvk.apiCalls);
+				if (adjDxvk.extPresentMs >= 2.0) {
+					appendf("Present Stall: %.2f ms/f inside D3D9 Present (driver/VSync/cap/overlay wait; est net DXVK work %.2f ms, net CS busy %.2f ms)\n",
+						adjDxvk.extPresentMs, adjDxvk.netDxvkWorkMs, adjDxvk.netCsBusyMs);
+				}
 				appendf("DXVK Counts  : draws %.0f/f | render passes %.0f/f | barriers %.0f/f | submits %.1f/f | chunks %.0f/f | new pipelines %llu\n",
 					sum.dxvk.draws, sum.dxvk.renderPasses, sum.dxvk.barriers, sum.dxvk.submits, sum.dxvk.csChunks, sum.dxvk.newPipelines);
 			}
@@ -2011,11 +2149,21 @@ namespace DeepProbe {
 			appendf("Actors       : High %u | Mid-High %u | Mid-Low %u | Low %u\n",
 				sum.actorsHigh, sum.actorsMidHigh, sum.actorsMidLow, sum.actorsLow);
 			if (sum.gdw.available) {
-				appendf("GpuDrivenWld : %s | claimed %u (skinned %u/%u, p1 %u/%u, p2 %u/%u, frustum %u, hiz %u) | grass %u (%u tufts, fb %u) | shadows %u (c=%u) | cube %u (f=%u) | fb %u\n",
+				appendf("GpuDrivenWld : %s | claimed %u (skinned %u/%u, p1 %u/%u, p2 %u/%u, frustum %u, hiz %u) | grass %u (%u tufts, fb %u) | leaves %u (fb %u) | shadows %u (c=%u) | cube %u (f=%u) | fb %u\n",
 					sum.gdw.active ? "active" : "idle", sum.gdw.claimed, sum.gdw.skinnedClaimed, sum.gdw.skinnedParts,
 					sum.gdw.pass1Back, sum.gdw.pass1TwoSided, sum.gdw.pass2Back, sum.gdw.pass2TwoSided,
 					sum.gdw.frustumCulled, sum.gdw.hizOccluded, sum.gdw.grassClaimed, sum.gdw.grassTufts, sum.gdw.grassFallback,
+					sum.gdw.leafClaimed, sum.gdw.leafFallback,
 					sum.gdw.shadowClaimed, sum.gdw.shadowCascades, sum.gdw.cubeClaimed, sum.gdw.cubeFaces, sum.gdw.fallbackPasses);
+				if (sum.gdw.unclaimedCount > 0u) {
+					appendf("  Top Unclaimed World Passes (GDW):\n");
+					for (unsigned i = 0u; i < sum.gdw.unclaimedCount && i < 8u; i++) {
+						const auto& u = sum.gdw.unclaimed[i];
+						const char* pn = Pointers::Functions::GetPassDescription(u.passId);
+						appendf("    0x%03X %-24.24s : %4u  prop=%08X shader=%08X  %s\n",
+							(unsigned)u.passId, pn ? pn : "?", u.count, u.propVt, u.shaderVt, u.sampleName);
+					}
+				}
 			}
 			if (!sum.drawMods.empty()) {
 				appendf("\n  Top Mods by Draw Calls (1 frame):\n");
@@ -2179,6 +2327,27 @@ namespace DeepProbe {
 			return res;
 		}
 
+		inline void SampleGpuClocks(CaptureState* st) {
+			if (!st) return;
+			const NvClockProbe::Sample s = NvClockProbe::Read();
+			if (!s.valid) return;
+			Counters& d = st->d;
+			if (d.gpuSamples == 0u) {
+				d.gpuClkMinMHz = s.gpuClkMHz;
+				d.gpuClkMaxMHz = s.gpuClkMHz;
+			} else {
+				if (s.gpuClkMHz < d.gpuClkMinMHz) d.gpuClkMinMHz = s.gpuClkMHz;
+				if (s.gpuClkMHz > d.gpuClkMaxMHz) d.gpuClkMaxMHz = s.gpuClkMHz;
+			}
+			d.gpuSamples++;
+			d.gpuClkSumMHz += s.gpuClkMHz;
+			d.gpuMemClkMHz = s.memClkMHz;
+			d.gpuPstate = s.pstate;
+			d.gpuTempC = s.tempC;
+			d.gpuUtilPct = s.utilPct;
+			d.gpuThrottleMask |= s.throttleMask;
+		}
+
 		inline void SnapshotEnvStats(CaptureState* st, IDirect3DDevice9* device) {
 			if (!st) return;
 			SafeCopyCellText(st->d.cellDesc, sizeof(st->d.cellDesc));
@@ -2191,6 +2360,7 @@ namespace DeepProbe {
 			IDirect3DDevice9* dev = device ? device : st->device;
 			if (dev) st->d.texMemFreeMB = (double)dev->GetAvailableTextureMem() / 1048576.0;
 			st->d.gdw = GpuDrivenWorld::GetStats();
+			SampleGpuClocks(st);
 		}
 
 		// Main thread: copies everything the report needs and hands it to the writer thread. No engine data is read there.
@@ -3115,6 +3285,10 @@ namespace DeepProbe {
 			InCensusFrame = true;
 		}
 
+		if (renderStartMs - st->lastGpuSampleMs >= 1000.0) {
+			st->lastGpuSampleMs = renderStartMs;
+			Detail::SampleGpuClocks(st);
+		}
 		if (st->live) {
 			if (renderStartMs - st->lastSecondMs >= 1000.0) {
 				st->lastSecondMs = renderStartMs;

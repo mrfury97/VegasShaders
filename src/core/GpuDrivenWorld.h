@@ -46,6 +46,14 @@ namespace GpuDrivenWorld {
 		"decal", "flags", "tex2-5", "matRule", "bip01", "texReg", "mesh", "cap"
 	};
 
+	struct UnclaimedPassStat {
+		UInt16   passId = 0;
+		UInt32   propVt = 0;
+		UInt32   shaderVt = 0;
+		unsigned count = 0;
+		char     sampleName[40] = {};
+	};
+
 	struct LiveStats {
 		bool     available = false;
 		bool     active = false;
@@ -82,6 +90,11 @@ namespace GpuDrivenWorld {
 		unsigned grassTufts = 0;
 		unsigned grassFallback = 0;
 		float    grassMs = 0.0f;
+		unsigned leafClaimed = 0;
+		unsigned leafFallback = 0;
+		float    leafMs = 0.0f;
+		unsigned unclaimedCount = 0;
+		UnclaimedPassStat unclaimed[8] = {};
 	};
 	inline LiveStats Stats = {};
 

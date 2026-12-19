@@ -18,7 +18,7 @@ for f in *.frag *.comp; do
   [ -e "$f" ] || continue
   b="${f%.*}"
   case "$f" in
-    GpuWorld.frag|GpuWorldCoat.frag|GpuWorldPayload.frag|GpuShadowOpaque.frag|GpuShadowAlpha.frag|GpuCubeShadowOpaque.frag|GpuCubeShadowAlpha.frag|GpuReflCubeOpaque.frag|GpuReflCubeAlpha.frag|GpuGrassCard.frag|GpuGrassCardShadow.frag|GpuWorldCull.comp|GpuWorldHizBuild.comp|DepthOfFieldPbrScatterFS.frag)
+    GpuWorld.frag|GpuWorldCoat.frag|GpuWorldPayload.frag|GpuShadowOpaque.frag|GpuShadowAlpha.frag|GpuCubeShadowOpaque.frag|GpuCubeShadowAlpha.frag|GpuReflCubeOpaque.frag|GpuReflCubeAlpha.frag|GpuGrassCard.frag|GpuGrassCardShadow.frag|GpuLeaf.frag|GpuWorldCull.comp|GpuWorldHizBuild.comp|DepthOfFieldPbrScatterFS.frag)
       continue ;;
   esac
   want "$b" || continue
@@ -29,11 +29,12 @@ for f in *.frag *.comp; do
   n=$((n+1))
 done
 
-# 2. Bindless GpuDrivenWorld / GpuGrassCard stage-named .vert/.frag -> <file>.spv (Vulkan 1.2)
+# 2. Bindless GpuDrivenWorld / GpuGrassCard / GpuLeaf stage-named .vert/.frag -> <file>.spv (Vulkan 1.2)
 for f in GpuWorld.vert GpuWorld.frag GpuWorldCoat.frag GpuWorldPayload.frag GpuShadow.vert GpuShadowOpaque.frag GpuShadowAlpha.frag \
          GpuCubeShadow.vert GpuCubeShadowOpaque.frag GpuCubeShadowAlpha.frag \
          GpuReflCube.vert GpuReflCubeOpaque.frag GpuReflCubeAlpha.frag \
-         GpuGrassCard.vert GpuGrassCard.frag GpuGrassCardShadow.vert GpuGrassCardShadow.frag; do
+         GpuGrassCard.vert GpuGrassCard.frag GpuGrassCardShadow.vert GpuGrassCardShadow.frag \
+         GpuLeaf.vert GpuLeaf.frag; do
   [ -e "$f" ] || continue
   b="${f%.*}"
   want "$f" || want "$b" || continue

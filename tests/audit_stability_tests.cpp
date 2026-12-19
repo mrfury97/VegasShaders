@@ -15,6 +15,8 @@
 #include "../src/core/GrassCardLod.h"
 #include "../src/core/AlphaCoverageMips.h"
 #include "../src/core/FrameWarpMath.h"
+#include "../src/core/DeepProbeVerdict.h"
+#include "../src/core/GpuWorldEligibility.h"
 #include "../tools/nvr-dlss-helper/NvrDlssProtocol.h"
 #include "../tools/nvr-rt-helper/NvrAssetProtocol.h"
 #include "../src/core/NvrDxvkExt.h"
@@ -1634,6 +1636,111 @@ static void TestTier2AndTier3VramStreaming() {
 	std::printf("PASS: TestTier2AndTier3VramStreaming\n");
 }
 
+static void TestDeepProbeVerdictAndPresentSplit() {
+	using namespace DeepProbeVerdict;
+
+	// Case 1: 14.8 ms Present stall inside D3D9 Present (dsafsadf.txt pattern) MUST NOT blame DXVK CS
+	{
+		VerdictInput vi;
+		vi.frames = 258;
+		vi.avgMs = 38.65;
+		vi.updateMs = 6.69;
+		vi.renderCpuMs = 17.15;
+		vi.presentMs = 14.81;
+		vi.dxvkValid = true;
+		vi.dxvkFrameMs = 38.65;
+		vi.dxvkGpuBusyMs = 13.53;
+		vi.dxvkCsBusyMs = 38.65;
+		vi.dxvkWorkMs = 14.68;
+		vi.dxvkPresentWaitMs = 0.0;
+		vi.dxvkDraws = 1890.0;
+		vi.dxvkBarriers = 244.0;
+		AdjustedDxvk adj;
+		const std::string v = ClassifyVerdict(vi, &adj);
+		CHECK(std::fabs(adj.extPresentMs - 14.81) < 1e-6, "extPresentMs must isolate external Present stall");
+		CHECK(std::fabs(adj.netCsBusyMs - 23.84) < 1e-6, "netCsBusyMs must subtract external Present stall");
+		CHECK(v.find("Present") != std::string::npos && v.find("DXVK command-thread bound") == std::string::npos,
+			"14.8 ms Present stall must be diagnosed as Present-limited, not DXVK CS-bound");
+	}
+
+	// Case 2: 31.9 ms Present stall + P3 810 MHz downclock (slotA 16:44 pattern) MUST warn about downclock
+	{
+		VerdictInput vi;
+		vi.frames = 120;
+		vi.avgMs = 42.31;
+		vi.updateMs = 3.34;
+		vi.renderCpuMs = 7.07;
+		vi.presentMs = 31.91;
+		vi.dxvkValid = true;
+		vi.dxvkFrameMs = 42.31;
+		vi.dxvkGpuBusyMs = 15.34;
+		vi.dxvkCsBusyMs = 38.13;
+		vi.dxvkWorkMs = 32.28;
+		vi.dxvkPresentWaitMs = 0.0;
+		vi.gpuClkValid = true;
+		vi.avgGpuClkMHz = 810;
+		vi.gpuPstate = 3;
+		const std::string v = ClassifyVerdict(vi);
+		CHECK(v.find("Present") != std::string::npos, "31.9 ms Present stall must be Present-limited");
+		CHECK(v.find("downclocked") != std::string::npos && v.find("810 MHz") != std::string::npos,
+			"810 MHz P3 telemetry must append GPU downclock warning");
+	}
+
+	// Case 3: Genuine DXVK CS-bound frame (0.1 ms Present, 35 ms net CS busy) MUST blame DXVK CS
+	{
+		VerdictInput vi;
+		vi.frames = 120;
+		vi.avgMs = 40.0;
+		vi.updateMs = 5.0;
+		vi.renderCpuMs = 18.0;
+		vi.presentMs = 0.1;
+		vi.dxvkValid = true;
+		vi.dxvkFrameMs = 40.0;
+		vi.dxvkGpuBusyMs = 12.0;
+		vi.dxvkCsBusyMs = 35.0;
+		vi.dxvkWorkMs = 16.0;
+		vi.dxvkPresentWaitMs = 0.0;
+		vi.dxvkDraws = 2500.0;
+		vi.dxvkBarriers = 400.0;
+		const std::string v = ClassifyVerdict(vi);
+		CHECK(v.find("DXVK command-thread bound") != std::string::npos,
+			"Low Present + 87%% net CS busy must be diagnosed as DXVK command-thread bound");
+	}
+
+	// Case 4: Throttle bitmask formatting
+	CHECK(FormatThrottleMask(0u) == "none", "Zero throttle mask must format as none");
+	CHECK(FormatThrottleMask(0x3u) == "thermal|power", "Thermal+power mask must format cleanly");
+
+	std::printf("PASS: TestDeepProbeVerdictAndPresentSplit\n");
+}
+
+static void TestGdwStep1Eligibility() {
+	using namespace GpuWorldEligibility;
+
+	CHECK(IsClaimableWorldShader(kVtblPPLighting, kVtblShadowLight, false, false), "ShadowLight must be claimable");
+	CHECK(IsClaimableWorldShader(kVtblLighting30Prop, kVtblLighting30Shader, false, false), "Lighting30 must be claimable");
+	CHECK(IsClaimableWorldShader(kVtblPPLighting, kVtblParallaxShader, false, false), "ParallaxShader must be claimable when ObjectDisplace off");
+	CHECK(!IsClaimableWorldShader(kVtblPPLighting, kVtblParallaxShader, true, false), "ParallaxShader must defer when ObjectDisplace active");
+	CHECK(!IsClaimableWorldShader(kVtblPPLighting, kVtblParallaxShader, false, true), "Skinned ParallaxShader must stay excluded");
+	CHECK(IsClaimableWorldShader(kVtblSpeedTreeBranchProp, kVtblSpeedTreeBranchShader, false, false), "Rigid SpeedTreeBranch must be claimable");
+	CHECK(!IsClaimableWorldShader(kVtblSpeedTreeBranchProp, kVtblSpeedTreeBranchShader, false, true), "Skinned SpeedTreeBranch must stay excluded");
+	CHECK(IsClaimableShadowProp(kVtblSpeedTreeBranchProp), "SpeedTreeBranch must be eligible for GPU shadow/cube passes");
+	CHECK(!RequiresNifZStateFlags(kVtblSpeedTreeBranchProp), "SpeedTreeBranch omits NIF Z flags and must bypass FbZState");
+	CHECK(RequiresNifZStateFlags(kVtblPPLighting), "Standard PPLighting must keep NIF Z flag requirement");
+
+	bool outPlx = false;
+	CHECK(ResolveParallaxState(true, false, false, true, outPlx) && outPlx, "Rigid parallax with height texture must enable GW_FLAG_PARALLAX");
+	CHECK(ResolveParallaxState(true, false, false, false, outPlx) && !outPlx, "Parallax flag without height texture must still claim without parallax");
+	CHECK(!ResolveParallaxState(true, true, false, true, outPlx), "Skinned parallax must still fallback");
+
+	CHECK(IsClaimableLeafPass(kPassLeavesAd, true, true), "BSSM_LEAVES_AD must always be claimable");
+	CHECK(IsClaimableLeafPass(kPassLeavesAdPt, false, true), "BSSM_LEAVES_ADPt claimable when DeferredFoliageLamps off");
+	CHECK(IsClaimableLeafPass(kPassLeavesAdPt, true, false), "BSSM_LEAVES_ADPt claimable when no point light attached");
+	CHECK(!IsClaimableLeafPass(kPassLeavesAdPt, true, true), "BSSM_LEAVES_ADPt with point light must defer when LampsLive");
+
+	std::printf("PASS: TestGdwStep1Eligibility\n");
+}
+
 int main() {
 	TestStalePresetValues();
 	TestSpanAllocator();
@@ -1656,6 +1763,8 @@ int main() {
 	TestFrameWarpMathAndProtocol();
 	TestVramGovernorAndSlabPools();
 	TestTier2AndTier3VramStreaming();
+	TestDeepProbeVerdictAndPresentSplit();
+	TestGdwStep1Eligibility();
 	std::printf(gFailures ? "audit_stability_tests: %d FAILED\n" : "audit_stability_tests: ALL PASSED\n", gFailures);
 	return gFailures ? 1 : 0;
 }

@@ -2,6 +2,8 @@
 // Hybrid Vulkan GPU-driven static world renderer paired with DXVK fork patch 0038 (ID3D9NvrExtBindless).
 
 #include "GpuDrivenWorld.h"
+#include "GpuWorldEligibility.h"
+#include "DeferredFoliage.h"
 #include "MaterialRules.h"
 #include "DxvkCompute.h"
 #include "GpuProfiler.h"
@@ -27,6 +29,7 @@
 #include "DdsTranscode.h"
 #include "../effects/Grass/Grass.h"
 #include "../effects/PBR/PBR.h"
+#include "../effects/Sandstorm/Sandstorm.h"
 #include "../effects/ShadowsExteriors/ShadowsExterior.h"
 #include "../effects/POM/POM.h"
 #include "../effects/Terrain/Terrain.h"
@@ -59,10 +62,15 @@ namespace {
 	constexpr UInt32 kVtblTriStrips       = 0x0109CD44u;
 	constexpr UInt32 kVtblTriShapeData    = 0x0109DAC4u;
 	constexpr UInt32 kVtblTriStripsData   = 0x0109D8ACu;
-	constexpr UInt32 kVtblPPLighting      = 0x010AE0D0u;
-	constexpr UInt32 kVtblShadowLight     = 0x010AF2F8u;
-	constexpr UInt32 kVtblLighting30Prop  = 0x010B9910u;
-	constexpr UInt32 kVtblLighting30Shader= 0x010BA0F8u;
+	constexpr UInt32 kVtblPPLighting          = GpuWorldEligibility::kVtblPPLighting;
+	constexpr UInt32 kVtblShadowLight         = GpuWorldEligibility::kVtblShadowLight;
+	constexpr UInt32 kVtblLighting30Prop      = GpuWorldEligibility::kVtblLighting30Prop;
+	constexpr UInt32 kVtblLighting30Shader    = GpuWorldEligibility::kVtblLighting30Shader;
+	constexpr UInt32 kVtblParallaxShader      = GpuWorldEligibility::kVtblParallaxShader;
+	constexpr UInt32 kVtblSpeedTreeBranchProp = GpuWorldEligibility::kVtblSpeedTreeBranchProp;
+	constexpr UInt32 kVtblSpeedTreeBranchShader = GpuWorldEligibility::kVtblSpeedTreeBranchShader;
+	constexpr UInt32 kVtblSpeedTreeLeafProp   = GpuWorldEligibility::kVtblSpeedTreeLeafProp;
+	constexpr UInt32 kVtblSpeedTreeLeafShader = GpuWorldEligibility::kVtblSpeedTreeLeafShader;
 	constexpr UInt32 kDefaultNormalMap    = 0x011F9510u;
 	constexpr UInt32 kDefaultNormalGloss  = 0x011F9518u;
 
@@ -80,6 +88,10 @@ namespace {
 	constexpr UInt32 kMaxGrassVisPerBucket = 524288u; // 1.04M total visible tufts/frame across both buckets (64 MiB VRAM, 0 B 32-bit VA)
 	constexpr UInt32 kGrassRingCount      = 4u;       // 0=near LOD0, 1=mid LOD0, 2=LOD1, 3=LOD2
 	constexpr UInt32 kGrassStatsBytes     = 48u;      // 12 uint32 counters (vis/fade/frustum/hiz/thin/lod0..2)
+	constexpr UInt32 kMaxLeafVerts        = 262144u;  // 12 MiB leaf vertex pool (0 B 32-bit VA)
+	constexpr UInt32 kMaxLeafIndices      = 524288u;  // 2 MiB leaf index pool
+	constexpr UInt32 kMaxLeafDataVec4     = 8192u;    // 128 KiB deduplicated leafBase[48] tables (~170 species)
+	constexpr UInt32 kMaxLeafInstances    = 4096u;    // 512 KiB per-frame leaf instances
 	constexpr UInt32 kMeshBudgetCount     = 32u;
 	constexpr UInt32 kMeshBudgetBytes     = 2u * 1024u * 1024u;
 	constexpr UINT   kUploadChunkBytes    = 65536u;
@@ -301,6 +313,48 @@ namespace {
 	};
 	static_assert(sizeof(GrassShadowPushData) == 80, "GrassShadowPushData must match GpuGrassCardShadow.vert (80 bytes)");
 
+	// SpeedTree leaf GPU-driven structs (must match GpuLeaf.vert / GpuLeaf.frag byte-for-byte)
+	struct alignas(4) GpuLeafVertex {
+		float px, py, pz;
+		float u, v;
+		float nx, ny, nz;
+		float bx, by, bz, bw;
+	};
+	static_assert(sizeof(GpuLeafVertex) == 48, "GpuLeafVertex must match GpuLeaf.vert (48 bytes)");
+
+	struct alignas(16) GpuLeafFrame {
+		float vpRows[4][4];
+		float camWorldPos[4];
+		float viewport[4];
+		float ambientColor[4];
+		float diffuseColor[4];
+		float fogColor[4];
+		float fogParams[4];
+		float sunDirWorld[4];
+		float translucency[4];
+		float alphaHash[4];
+		float leafStorm[4];
+		float plantWind[3][4];
+		float rockParams[4];
+		float rustleParams[4];
+		float windMatrixes[16][4];
+		float skySH[9][4];
+		float misc[4];
+	};
+	static_assert(sizeof(GpuLeafFrame) == 720, "GpuLeafFrame must match GpuLeaf.vert (720 bytes)");
+
+	struct alignas(16) GpuLeafInstance {
+		float  row0[4];
+		float  row1[4];
+		float  row2[4];
+		float  camRightModel[4];
+		float  camUpModel[4];
+		float  sunDirModel[4];
+		UInt32 geom[4];
+		UInt32 tex[4];
+	};
+	static_assert(sizeof(GpuLeafInstance) == 128, "GpuLeafInstance must match GpuLeaf.vert (128 bytes)");
+
 	struct MeshKey {
 		const NiGeometryBufferData* data;
 		const IDirect3DVertexBuffer9* vb0;
@@ -483,6 +537,7 @@ namespace {
 	ID3D9NvrExtPipeline*         sGrassCullPipe    = nullptr;
 	ID3D9NvrExtBindlessPipeline* sGrassDrawPipe    = nullptr;
 	ID3D9NvrExtBindlessPipeline* sGrassShadowPipe  = nullptr;
+	ID3D9NvrExtBindlessPipeline* sLeafDrawPipe     = nullptr;
 
 	ID3D9NvrExtBuffer*           sVertexBuf        = nullptr;
 	ID3D9NvrExtBuffer*           sIndexBuf         = nullptr;
@@ -511,9 +566,19 @@ namespace {
 	ID3D9NvrExtBuffer*           sGrassIndBuf      = nullptr;
 	ID3D9NvrExtBuffer*           sGrassCountBuf    = nullptr;
 	ID3D9NvrExtBuffer*           sGrassCountRb     = nullptr;
+	ID3D9NvrExtBuffer*           sLeafFrameBuf     = nullptr;
+	ID3D9NvrExtBuffer*           sLeafInstBuf      = nullptr;
+	ID3D9NvrExtBuffer*           sLeafVertBuf      = nullptr;
+	ID3D9NvrExtBuffer*           sLeafIdxBuf       = nullptr;
+	ID3D9NvrExtBuffer*           sLeafDataBuf      = nullptr;
+	ID3D9NvrExtBuffer*           sLeafIndBuf       = nullptr;
+	ID3D9NvrExtBuffer*           sLeafCountBuf     = nullptr;
 	ID3D9NvrExtBuffer*           sStatsRb[4]       = {};
 
 	bool                         sGrassReady       = false;
+	bool                         sLeafReady        = false;
+	bool                         sLeafActive       = false;
+	bool                         sObjDisplaceLive  = false;
 	bool                         sReflCubeReady    = false;
 	bool                         sGrassRbQueued    = false;
 	bool                         sGrassRbLogged    = false;
@@ -867,6 +932,228 @@ namespace {
 	UInt32                       sSkipMatSub[7] = {};
 	UInt32                       sSkipFl0Bits[32] = {};
 	UInt32                       sSkipFl1Bits[32] = {};
+	constexpr UInt32             kMaxUnclaimedSlots = 32u;
+	UnclaimedPassStat            sUnclaimed[kMaxUnclaimedSlots] = {};
+	UInt32                       sUnclaimedN = 0u;
+	UInt32                       sLeafClaimed = 0u;
+	UInt32                       sLeafFallback = 0u;
+	double                       sLeafMsSum = 0.0;
+	FlatPtrSet                   sClaimedLeafPasses;
+
+	bool UploadBufferChunked(ID3D9NvrExt* ext, ID3D9NvrExtBuffer* buf, UINT offset, const void* data, UINT bytes);
+
+	struct CachedLeafMesh {
+		UInt32 firstIndex = 0u;
+		UInt32 indexCount = 0u;
+		UInt32 vertexOffset = 0u;
+		const NiGeometryData* gd = nullptr;
+		const NiGeometryBufferData* bd = nullptr;
+		UInt32 vertCount = 0u;
+	};
+	std::unordered_map<const NiGeometryBufferData*, CachedLeafMesh> sLeafMeshCache;
+	struct CachedLeafTable {
+		UInt32 offset = 0u;
+		UInt32 count = 0u;
+		UInt64 hash = 0ull;
+	};
+	std::unordered_map<const float*, CachedLeafTable> sLeafTableCache;
+	UInt32                       sLeafVertCursor = 0u;
+	UInt32                       sLeafIdxCursor = 0u;
+	UInt32                       sLeafDataCursor = 0u;
+	std::vector<GpuLeafInstance> sLeafInstances;
+	std::vector<DrawIndexedIndirectCmd> sLeafIndirectCmds;
+	std::vector<GpuLeafVertex>   sTmpLeafVerts;
+	std::vector<UInt32>          sTmpLeafIndices;
+
+	inline void RecordUnclaimed(UInt16 passId, const UInt8* pass) {
+		UInt32 propVt = 0u, shaderVt = 0u;
+		const char* name = nullptr;
+		if (pass) {
+			const NiGeometry* g = *(const NiGeometry* const*)pass;
+			if (g && (uintptr_t)g > 0x10000u) {
+				const UInt8* prop = (const UInt8*)g->propertyState.m_spShadeProperty;
+				if (prop && (uintptr_t)prop > 0x10000u) propVt = *(const UInt32*)prop;
+				if (g->shader && (uintptr_t)g->shader > 0x10000u) shaderVt = *(const UInt32*)g->shader;
+				name = g->m_pcName;
+			}
+		}
+		for (UInt32 i = 0u; i < sUnclaimedN; i++) {
+			if (sUnclaimed[i].passId == passId && sUnclaimed[i].propVt == propVt && sUnclaimed[i].shaderVt == shaderVt) {
+				sUnclaimed[i].count++;
+				return;
+			}
+		}
+		if (sUnclaimedN < kMaxUnclaimedSlots) {
+			UnclaimedPassStat& u = sUnclaimed[sUnclaimedN++];
+			u.passId = passId;
+			u.propVt = propVt;
+			u.shaderVt = shaderVt;
+			u.count = 1u;
+			if (name && name[0]) strncpy_s(u.sampleName, sizeof(u.sampleName), name, _TRUNCATE);
+			else strcpy_s(u.sampleName, sizeof(u.sampleName), "?");
+		}
+	}
+
+	inline bool UploadLeafMesh(ID3D9NvrExt* ext, const NiGeometryBufferData* bd, CachedLeafMesh& out) {
+		out = {};
+		if (!ext || !sLeafVertBuf || !sLeafIdxBuf || !bd || !bd->VertexDeclaration || bd->FVF || !bd->IB) return false;
+		D3DVERTEXELEMENT9 elems[32];
+		UINT eCount = 0u;
+		if (FAILED(bd->VertexDeclaration->GetDeclaration(nullptr, &eCount)) || eCount == 0u || eCount > 32u) return false;
+		if (FAILED(bd->VertexDeclaration->GetDeclaration(elems, &eCount))) return false;
+		struct Elem { int stream = -1; WORD offset = 0; BYTE type = 0; };
+		Elem ePos, eNorm, eUv, eBlend;
+		for (UINT i = 0u; i < eCount && elems[i].Stream != 0xFF; i++) {
+			const D3DVERTEXELEMENT9& e = elems[i];
+			if (e.Usage == D3DDECLUSAGE_POSITION && e.UsageIndex == 0 && ePos.stream < 0)
+				ePos = { (int)e.Stream, e.Offset, e.Type };
+			else if (e.Usage == D3DDECLUSAGE_NORMAL && e.UsageIndex == 0 && eNorm.stream < 0)
+				eNorm = { (int)e.Stream, e.Offset, e.Type };
+			else if (e.Usage == D3DDECLUSAGE_TEXCOORD && e.UsageIndex == 0 && eUv.stream < 0)
+				eUv = { (int)e.Stream, e.Offset, e.Type };
+			else if (e.Usage == D3DDECLUSAGE_BLENDINDICES && e.UsageIndex == 0 && eBlend.stream < 0)
+				eBlend = { (int)e.Stream, e.Offset, e.Type };
+		}
+		if (ePos.stream < 0 || eUv.stream < 0 || eBlend.stream < 0) return false;
+		if (ePos.type != D3DDECLTYPE_FLOAT3 || eBlend.type != D3DDECLTYPE_FLOAT4) return false;
+		if (eUv.type != D3DDECLTYPE_FLOAT2 && eUv.type != D3DDECLTYPE_FLOAT16_2) return false;
+		const int strm = ePos.stream;
+		if (eUv.stream != strm || eBlend.stream != strm || (eNorm.stream >= 0 && eNorm.stream != strm)) return false;
+		if ((UInt32)strm >= bd->StreamCount || !bd->VBChip[strm] || !bd->VBChip[strm]->VB) return false;
+		const UInt32 vc = bd->VertCount;
+		const UInt32 tc = bd->TriCount;
+		if (!vc || !tc || sLeafVertCursor + vc > kMaxLeafVerts || sLeafIdxCursor + tc * 3u > kMaxLeafIndices) return false;
+
+		IDirect3DVertexBuffer9* vb = bd->VBChip[strm]->VB;
+		const UInt32 stride = bd->VertexStride[strm];
+		D3DVERTEXBUFFER_DESC vd = {};
+		D3DINDEXBUFFER_DESC id = {};
+		if (FAILED(vb->GetDesc(&vd)) || FAILED(bd->IB->GetDesc(&id))) return false;
+		const UInt32 vOffBytes = bd->BaseVertexIndex * stride;
+		if (vOffBytes + vc * stride > vd.Size) return false;
+
+		void* vBits = nullptr;
+		if (FAILED(vb->Lock(vOffBytes, vc * stride, &vBits, D3DLOCK_READONLY)) || !vBits) return false;
+		sTmpLeafVerts.resize(vc);
+		auto halfToF = [](UInt16 h) -> float {
+			const UInt32 sign = (h & 0x8000u) << 16u;
+			UInt32 exp = (h >> 10u) & 0x1Fu;
+			UInt32 man = h & 0x3FFu;
+			UInt32 bits = 0u;
+			if (exp == 0u) {
+				if (man != 0u) {
+					exp = 127u - 15u + 1u;
+					while (!(man & 0x400u)) { man <<= 1u; exp--; }
+					man &= 0x3FFu;
+					bits = sign | (exp << 23u) | (man << 13u);
+				} else bits = sign;
+			} else if (exp == 31u) {
+				bits = sign | 0x7F800000u | (man << 13u);
+			} else {
+				bits = sign | ((exp + 127u - 15u) << 23u) | (man << 13u);
+			}
+			float f; std::memcpy(&f, &bits, 4); return f;
+		};
+		const UInt8* base = (const UInt8*)vBits;
+		for (UInt32 i = 0u; i < vc; i++) {
+			const UInt8* v = base + (size_t)i * stride;
+			GpuLeafVertex& lv = sTmpLeafVerts[i];
+			std::memcpy(&lv.px, v + ePos.offset, 12u);
+			if (eUv.type == D3DDECLTYPE_FLOAT16_2) {
+				const UInt16* hu = (const UInt16*)(v + eUv.offset);
+				lv.u = halfToF(hu[0]);
+				lv.v = halfToF(hu[1]);
+			} else {
+				std::memcpy(&lv.u, v + eUv.offset, 8u);
+			}
+			if (eNorm.stream >= 0 && eNorm.type == D3DDECLTYPE_FLOAT3) {
+				std::memcpy(&lv.nx, v + eNorm.offset, 12u);
+			} else {
+				lv.nx = 0.0f; lv.ny = 0.0f; lv.nz = 1.0f;
+			}
+			std::memcpy(&lv.bx, v + eBlend.offset, 16u);
+		}
+		vb->Unlock();
+
+		const bool idx32 = (id.Format == D3DFMT_INDEX32);
+		const UInt32 idxStride = idx32 ? 4u : 2u;
+		const UInt32 totalIb = id.Size / idxStride;
+		void* iBits = nullptr;
+		if (FAILED(bd->IB->Lock(0u, 0u, &iBits, D3DLOCK_READONLY)) || !iBits) return false;
+		sTmpLeafIndices.clear();
+		sTmpLeafIndices.reserve((size_t)tc * 3u);
+		auto readIdx = [&](UInt32 k) -> UInt32 {
+			return idx32 ? ((const UInt32*)iBits)[k] : (UInt32)((const UInt16*)iBits)[k];
+		};
+		const bool isStrip = (bd->NumArrays > 0u && bd->TriCount > 0u && bd->IB && bd->ArrayLengths && bd->ArrayLengths[0] > 0u);
+		if (isStrip) {
+			UInt32 cursor = 0u;
+			for (UInt32 a = 0u; a < bd->NumArrays; a++) {
+				const UInt32 len = bd->ArrayLengths[a];
+				if (len < 3u || cursor + len > totalIb) { cursor += len; continue; }
+				for (UInt32 t = 0u; t + 2u < len; t++) {
+					UInt32 i0 = readIdx(cursor + t);
+					UInt32 i1 = readIdx(cursor + t + 1u);
+					UInt32 i2 = readIdx(cursor + t + 2u);
+					if (t & 1u) std::swap(i1, i2);
+					if (i0 >= vc || i1 >= vc || i2 >= vc || i0 == i1 || i1 == i2 || i0 == i2) continue;
+					sTmpLeafIndices.push_back(i0);
+					sTmpLeafIndices.push_back(i1);
+					sTmpLeafIndices.push_back(i2);
+				}
+				cursor += len;
+			}
+		} else {
+			const UInt32 need = tc * 3u;
+			if (need <= totalIb) {
+				for (UInt32 k = 0u; k < need; k++) {
+					const UInt32 idx = readIdx(k);
+					sTmpLeafIndices.push_back(idx < vc ? idx : 0u);
+				}
+			}
+		}
+		bd->IB->Unlock();
+
+		const UInt32 uploadedIdx = (UInt32)sTmpLeafIndices.size();
+		if (uploadedIdx < 3u || sLeafIdxCursor + uploadedIdx > kMaxLeafIndices) return false;
+		if (!UploadBufferChunked(ext, sLeafVertBuf, sLeafVertCursor * (UINT)sizeof(GpuLeafVertex),
+				sTmpLeafVerts.data(), vc * (UINT)sizeof(GpuLeafVertex)) ||
+			!UploadBufferChunked(ext, sLeafIdxBuf, sLeafIdxCursor * (UINT)sizeof(UInt32),
+				sTmpLeafIndices.data(), uploadedIdx * (UINT)sizeof(UInt32))) {
+			return false;
+		}
+		out.vertexOffset = sLeafVertCursor;
+		out.firstIndex   = sLeafIdxCursor;
+		out.indexCount   = uploadedIdx;
+		out.bd           = bd;
+		out.vertCount    = vc;
+		sLeafVertCursor += vc;
+		sLeafIdxCursor  += uploadedIdx;
+		return true;
+	}
+
+	inline bool UploadLeafTable(ID3D9NvrExt* ext, const float* leafBase, UInt32& outOffset, UInt32& outCount) {
+		outOffset = 0u; outCount = 0u;
+		if (!ext || !sLeafDataBuf || !leafBase) return false;
+		auto it = sLeafTableCache.find(leafBase);
+		if (it != sLeafTableCache.end()) {
+			outOffset = it->second.offset;
+			outCount  = it->second.count;
+			return true;
+		}
+		constexpr UInt32 kRows = 48u;
+		if (sLeafDataCursor + kRows > kMaxLeafDataVec4) return false;
+		if (!UploadBufferChunked(ext, sLeafDataBuf, sLeafDataCursor * 16u, leafBase, kRows * 16u))
+			return false;
+		CachedLeafTable t;
+		t.offset = sLeafDataCursor;
+		t.count  = kRows;
+		sLeafDataCursor += kRows;
+		sLeafTableCache[leafBase] = t;
+		outOffset = t.offset;
+		outCount  = t.count;
+		return true;
+	}
 	UInt32                       sTexRegCalls   = 0;
 	UInt32                       sTexCacheHits  = 0;
 	double                       sQpcInvMs      = 0.0;
@@ -1162,6 +1449,12 @@ namespace {
 		sFramePlantClassCache.Clear();
 		sPendingShadowSkins.clear();
 		sGrassPatchCache.clear();
+		sLeafMeshCache.clear();
+		sLeafTableCache.clear();
+		sLeafVertCursor = 0u;
+		sLeafIdxCursor = 0u;
+		sLeafDataCursor = 0u;
+		sLeafActive = false;
 		sGrassTuftCpu.clear();
 		sGrassTuftCpu.shrink_to_fit();
 		sGeoClaimCache.clear();
@@ -1189,6 +1482,12 @@ namespace {
 		sFramePlantClassCache.Clear();
 		sPendingShadowSkins.clear();
 		sGrassPatchCache.clear();
+		sLeafMeshCache.clear();
+		sLeafTableCache.clear();
+		sLeafVertCursor = 0u;
+		sLeafIdxCursor = 0u;
+		sLeafDataCursor = 0u;
+		sLeafActive = false;
 		sGrassTuftCpu.clear();
 		sGrassTuftCpu.shrink_to_fit();
 		sGrassNormalTexSlots.clear();
@@ -1753,6 +2052,56 @@ namespace {
 			}
 		}
 
+		// SpeedTree leaf GPU-driven buffers + pipeline (optional; leaves stay on D3D9 if init fails)
+		{
+			bool leafOk = true;
+			auto allocLeafBuf = [&](ID3D9NvrExtBuffer*& outBuf, UINT bytes, UINT usage, const char* name) {
+				if (!leafOk) return;
+				NVR_EXT_BUFFER_DESC bd = { bytes, usage, name };
+				if (FAILED(ext->CreateBuffer(&bd, &outBuf)) || !outBuf) {
+					leafOk = false;
+					outBuf = nullptr;
+				}
+			};
+			allocLeafBuf(sLeafFrameBuf, (UINT)sizeof(GpuLeafFrame),                               NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Frame");
+			allocLeafBuf(sLeafInstBuf,  kMaxLeafInstances * (UINT)sizeof(GpuLeafInstance),        NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Instances");
+			allocLeafBuf(sLeafVertBuf,  kMaxLeafVerts * (UINT)sizeof(GpuLeafVertex),              NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Vertices");
+			allocLeafBuf(sLeafIdxBuf,   kMaxLeafIndices * (UINT)sizeof(UInt32),                   NVR_EXT_BUFFER_INDEX   | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Indices");
+			allocLeafBuf(sLeafDataBuf,  kMaxLeafDataVec4 * 16u,                                   NVR_EXT_BUFFER_STORAGE | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Data");
+			allocLeafBuf(sLeafIndBuf,   kMaxLeafInstances * (UINT)sizeof(DrawIndexedIndirectCmd), NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Indirect");
+			allocLeafBuf(sLeafCountBuf, 16u,                                                      NVR_EXT_BUFFER_INDIRECT | NVR_EXT_BUFFER_TRANSFER_DST, "GpuLeaf Count");
+			if (leafOk) {
+				std::vector<char> lvs, lfs;
+				leafOk = DxvkCompute::LoadSpirv("GpuLeaf.vert", lvs) && DxvkCompute::LoadSpirv("GpuLeaf.frag", lfs);
+				if (leafOk) {
+					NVR_EXT_BINDLESS_PIPELINE_DESC lp = {};
+					lp.pVertexSpirv       = lvs.data();
+					lp.VertexSpirvSize    = (UINT)lvs.size();
+					lp.pFragmentSpirv     = lfs.data();
+					lp.FragmentSpirvSize  = (UINT)lfs.size();
+					lp.StorageBufferCount = 4u;
+					lp.PushConstantSize   = 0u;
+					lp.ColorTargetCount   = 4u;
+					lp.Blend              = NVR_EXT_BLEND_NONE;
+					lp.pDebugName         = "GpuLeaf Pipeline";
+					leafOk = SUCCEEDED(sBindless->CreateBindlessPipeline(&lp, &sLeafDrawPipe)) && sLeafDrawPipe;
+				}
+			}
+			if (!leafOk) {
+				DxvkCompute::Drop(sLeafDrawPipe);
+				DxvkCompute::Drop(sLeafCountBuf);
+				DxvkCompute::Drop(sLeafIndBuf);
+				DxvkCompute::Drop(sLeafDataBuf);
+				DxvkCompute::Drop(sLeafIdxBuf);
+				DxvkCompute::Drop(sLeafVertBuf);
+				DxvkCompute::Drop(sLeafInstBuf);
+				DxvkCompute::Drop(sLeafFrameBuf);
+				Logger::Log("[WARNING] GpuDrivenWorld: GPU SpeedTree leaf pipeline failed to init; leaving leaves on D3D9");
+			} else {
+				sLeafReady = true;
+			}
+		}
+
 		if (!ok) {
 			Logger::Log("[ERROR] GpuDrivenWorld: failed to allocate Vulkan buffers or pipelines; staying off");
 			ReleaseResources();
@@ -1767,9 +2116,9 @@ namespace {
 		sIdxAlloc.Reset(kMaxIndices);
 		sRetiredMeshSpans.clear();
 		Stats.available = true;
-		Logger::Log("UNOFFICIAL GpuDrivenWorld: initialized (maxTextures=%u, indirectCount=%s, grass=%s, grassShadow=%s)",
+		Logger::Log("UNOFFICIAL GpuDrivenWorld: initialized (maxTextures=%u, indirectCount=%s, grass=%s, grassShadow=%s, leaves=%s)",
 			info.MaxTextures, info.HasDrawIndirectCount ? "yes" : "fallback",
-			sGrassReady ? "ready" : "off", sGrassShadowPipe ? "ready" : "off");
+			sGrassReady ? "ready" : "off", sGrassShadowPipe ? "ready" : "off", sLeafReady ? "ready" : "off");
 		return true;
 	}
 
@@ -2265,14 +2614,10 @@ namespace {
 		return false;
 	}
 
-	// Claims Opt (0xFC/0xFD), Lit (0x95..0xC2, 0xFB, 0xFE..0x12B except 0x102), many-lamp (0xC3..0xD6),
+	// Claims Opt (0xFC/0xFD), Lit (0x95..0xC2, 0xFB, 0xFE..0x12B), many-lamp (0xC3..0xD6),
 	// light-only AD base passes (0xD7..0xFA), and Lighting30Shader passes (0x17F..0x1BA).
 	bool IsClaimablePassId(UInt16 id) {
-		if (id == 0xFCu || id == 0xFDu) return true;
-		if (id >= 0xC3u && id <= 0xFAu) return true;
-		if ((id >= 0x95u && id <= 0xC2u) || id == 0xFBu || (id >= 0xFEu && id <= 0x12Bu)) return true;
-		if (id >= 0x17Fu && id <= 0x1BAu) return true;
-		return false;
+		return GpuWorldEligibility::IsClaimableWorldPassId(id);
 	}
 
 	inline bool FailPass(FallbackReason r) {
@@ -2973,15 +3318,15 @@ namespace {
 		const UInt8* prop = (const UInt8*)g->propertyState.m_spShadeProperty;
 		const UInt32 propVt = prop ? *(const UInt32*)prop : 0u;
 		const UInt32 shaderVt = g->shader ? *(const UInt32*)g->shader : 0u;
-		const bool okShadowLight = (propVt == kVtblPPLighting && shaderVt == kVtblShadowLight);
-		const bool okLighting30  = (propVt == kVtblLighting30Prop && shaderVt == kVtblLighting30Shader);
-		if (!okShadowLight && !okLighting30) {
+		const bool okShader = GpuWorldEligibility::IsClaimableWorldShader(propVt, shaderVt, sObjDisplaceLive, isSkinned);
+		if (!okShader) {
 			static UInt32 sLoggedShaderSamples = 0;
 			if (sLoggedShaderSamples < 12u) {
 				sLoggedShaderSamples++;
 				Logger::Log("GPU DRIVEN WORLD shaderSample: '%s' pass=0x%X prop=0x%08X shader=0x%08X",
 					g->m_pcName ? g->m_pcName : "?", (unsigned)passId, propVt, shaderVt);
 			}
+			RecordUnclaimed(passId, pass);
 			return FailPass(FbShaderProp);
 		}
 
@@ -3030,7 +3375,8 @@ namespace {
 
 		const UInt32 fl0 = pp->ulFlags[0];
 		const UInt32 fl1 = pp->ulFlags[1];
-		if ((fl0 & 0x80000000u) == 0u || (fl1 & 0x00000001u) == 0u) return FailPass(FbZState); // require ZBuffer_Test & ZBuffer_Write
+		if (GpuWorldEligibility::RequiresNifZStateFlags(propVt) &&
+			((fl0 & 0x80000000u) == 0u || (fl1 & 0x00000001u) == 0u)) return FailPass(FbZState); // require ZBuffer_Test & ZBuffer_Write
 
 		constexpr UInt32 kSpecialEnv = (1u << BSSP_EYE_ENVIRONMENT_MAPPING) | (1u << BSSP_WINDOW_ENVIRONMENT_MAPPING);
 		constexpr UInt32 kParallax = BSShaderProperty::Parallax_Shader | BSShaderProperty::Parallax_Occlusion;
@@ -3104,6 +3450,7 @@ namespace {
 				TextureOffload::ObserveWorldTexture(TheRenderManager->device, diffuseTex, distSq);
 			if (!skipNorm && rawNormTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawNormTex, distSq);
 			if (rawGlowTex) TextureOffload::ObserveWorldTexture(TheRenderManager->device, rawGlowTex, distSq);
+			if (tex[3] && *tex[3]) TextureOffload::ObserveWorldTexture(TheRenderManager->device, *tex[3], distSq);
 		}
 		bool hangsOnSkeleton = false;
 		MaterialInfo matInfo = {};
@@ -3168,8 +3515,9 @@ namespace {
 		const bool hasRmaos = (matInfo.rmaosTex != nullptr);
 		const bool hasCoat  = (matInfo.coatTex != nullptr);
 		const bool useEnvMap = isEnvMapped && matInfo.envLive && (!hasRmaos || !matInfo.rmaosMetalFromMap);
-		const bool isParallax = wantParallax && !isSkinned && !isStaticDecal && !hasRmaos && !useEnvMap && (tex[3] && *tex[3]);
-		if (wantParallax && !isParallax) return FailPass(FbParallax);
+		bool isParallax = false;
+		if (!GpuWorldEligibility::ResolveParallaxState(wantParallax, isSkinned, isStaticDecal, (tex[3] && *tex[3]), isParallax))
+			return FailPass(FbParallax);
 		UINT rmaosSlot = 0u;
 		UINT envMaskSlot = 0u;
 		UINT parallaxSlot = 0u;
@@ -3182,7 +3530,8 @@ namespace {
 		}
 		if (isParallax) {
 			if (!RegisterSourceTexture(*tex[3], parallaxSlot)) return FailPass(FbTexReg);
-		} else if ((useEnvMap || matInfo.metalMode == 2u) && tex[5] && *tex[5]) {
+		}
+		if ((useEnvMap || matInfo.metalMode == 2u) && tex[5] && *tex[5]) {
 			if (!RegisterSourceTexture(*tex[5], envMaskSlot)) return FailPass(FbTexReg);
 		}
 
@@ -3690,9 +4039,10 @@ namespace {
 				char fbBuf[256], flBuf[256];
 				FormatFallbackReasons(sLastCellStats.fallbackReasons, fbBuf, sizeof(fbBuf));
 				FormatFlagBits(sLastCellStats.skipFl0Bits, sLastCellStats.skipFl1Bits, flBuf, sizeof(flBuf));
-				Logger::Log("GPU DRIVEN WORLD (cell): claimed=%u skinned=%u(%u) grass=%u(t=%u fb=%u) meshes=%u texSlots=%u texReg=%u hit=%u begin=%.2fms fallback=%u [%s]%s",
+				Logger::Log("GPU DRIVEN WORLD (cell): claimed=%u skinned=%u(%u) grass=%u(t=%u fb=%u) leaves=%u(fb=%u) meshes=%u texSlots=%u texReg=%u hit=%u begin=%.2fms fallback=%u [%s]%s",
 					sLastCellStats.claimed, sLastCellStats.skinnedClaimed, sLastCellStats.skinnedParts,
 					sLastCellStats.grassClaimed, sLastCellStats.grassTufts, sLastCellStats.grassFallback,
+					sLastCellStats.leafClaimed, sLastCellStats.leafFallback,
 					sLastCellStats.cachedMeshes, sLastCellStats.textureSlots,
 					sLastCellStats.texRegCalls, sLastCellStats.texCacheHits, sLastCellStats.beginMs,
 					sLastCellStats.fallbackPasses, fbBuf, flBuf);
@@ -3746,6 +4096,14 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	std::memset(sSkipMatSub, 0, sizeof(sSkipMatSub));
 	std::memset(sSkipFl0Bits, 0, sizeof(sSkipFl0Bits));
 	std::memset(sSkipFl1Bits, 0, sizeof(sSkipFl1Bits));
+	sUnclaimedN = 0u;
+	sLeafClaimed = 0u;
+	sLeafFallback = 0u;
+	sLeafActive = false;
+	sLeafInstances.clear();
+	sLeafIndirectCmds.clear();
+	sClaimedLeafPasses.Clear();
+	sObjDisplaceLive = DxvkCompute::DisplaceObjectsActive();
 	sTexRegCalls = 0;
 	sTexCacheHits = 0;
 
@@ -3911,6 +4269,25 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	sGrassCandidates.clear();
 	if (wantGrass && sGrassCandidates.capacity() < 2048u) sGrassCandidates.reserve(2048u);
 
+	const bool wantLeaves = sLeafReady && DeferredFoliage::Live && !RtPathTrace::Replacing() && !IsMaterialDebugViewActive();
+	const bool leafLampsLive = DeferredFoliage::LampsLive;
+	ID3D9NvrExt* leafExt = wantLeaves ? DxvkCompute::Extension() : nullptr;
+
+	// Camera axes in world space for SpeedTree leaf billboard expansion
+	NiCamera* leafCam = (wantLeaves && WorldSceneGraph) ? WorldSceneGraph->camera : nullptr;
+	float camRightW[3] = { 1.0f, 0.0f, 0.0f }, camUpW[3] = { 0.0f, 0.0f, 1.0f };
+	float sunDirW[3] = { 0.0f, 0.0f, 1.0f };
+	if (leafCam) {
+		const auto& axes = leafCam->m_worldTransform.rot.data;
+		camRightW[0] = axes[0][2]; camRightW[1] = axes[1][2]; camRightW[2] = axes[2][2];
+		camUpW[0]    = axes[0][1]; camUpW[1]    = axes[1][1]; camUpW[2]    = axes[2][1];
+	}
+	if (TheShaderManager) {
+		const D3DXVECTOR4& sd = TheShaderManager->ShaderConst.SunDir;
+		const float sl = sqrtf(sd.x * sd.x + sd.y * sd.y + sd.z * sd.z);
+		if (sl > 1.0e-6f) { sunDirW[0] = sd.x / sl; sunDirW[1] = sd.y / sl; sunDirW[2] = sd.z / sl; }
+	}
+
 	const UInt32 count = *(const UInt32*)(acc + 0x18C);
 	for (UInt32 r = 0; r < count && r < 2u; r++) {
 		UInt8* renderer = *(UInt8* const*)(acc + 0x174 + 4u * r);
@@ -3920,8 +4297,23 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 		for (PassSort::PassIdNode* p = list; p; p = p->next) {
 			const bool isClaimable = IsClaimablePassId(p->id);
 			const bool isGrass = wantGrass && (p->id >= 0x25Cu && p->id <= 0x287u);
-			if (!isClaimable && !isGrass) continue;
+			const bool isLeafPass = (p->id == GpuWorldEligibility::kPassLeavesAd || p->id == GpuWorldEligibility::kPassLeavesAdPt);
+			const bool isLeaf = wantLeaves && isLeafPass;
 			UInt32 index = 0;
+			if (!isClaimable && !isGrass && !isLeaf) {
+				if (p->id != 0u && !(p->id >= 0x25Cu && p->id <= 0x287u)) {
+					if ((UInt8)ThisCall(0x00853130, renderer + 0x0C, (UInt32)p->id, &index)) {
+						UInt8* grp = *(UInt8**)(renderer + 8) + index * 0x68u;
+						for (unsigned b = 0; b < 5u; b++) {
+							for (UInt32* node = *(UInt32**)(grp + b * 0x14u + 4u); node; node = (UInt32*)node[0]) {
+								const UInt8* pass = (const UInt8*)node[2];
+								if (pass) RecordUnclaimed(p->id, pass);
+							}
+						}
+					}
+				}
+				continue;
+			}
 			if (!(UInt8)ThisCall(0x00853130, renderer + 0x0C, (UInt32)p->id, &index)) continue;
 			UInt8* grp = *(UInt8**)(renderer + 8) + index * 0x68u;
 			for (unsigned b = 0; b < 5u; b++) {
@@ -3930,6 +4322,96 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 					if (!pass) continue;
 					if (isClaimable) {
 						TryClaimPass(pass, p->id, budgetMeshes, budgetBytes, isExterior);
+						continue;
+					}
+					if (isLeaf) {
+						const auto* rpv = (const PointShadowForward::RenderPassView*)pass;
+						const bool hasPtLight = (rpv->numLights > 0u && rpv->lights && rpv->lights[0] && rpv->lights[0]->bPointLight);
+						if (!GpuWorldEligibility::IsClaimableLeafPass(p->id, leafLampsLive, hasPtLight)) {
+							sLeafFallback++;
+							RecordUnclaimed(p->id, pass);
+							continue;
+						}
+						NiGeometry* lg = *(NiGeometry* const*)pass;
+						if (!lg || !lg->geomData || !lg->geomData->m_pkBuffData || sLeafInstances.size() >= kMaxLeafInstances) {
+							sLeafFallback++;
+							continue;
+						}
+						const NiShadeProperty* lshade = (const NiShadeProperty*)lg->propertyState.m_spShadeProperty;
+						if (!lshade || *(const UInt32*)lshade != kVtblSpeedTreeLeafProp) {
+							sLeafFallback++;
+							continue;
+						}
+						const SpeedTreeLeafShaderProperty* st = (const SpeedTreeLeafShaderProperty*)lshade;
+						const float* leafBase = st->leafData ? st->leafData->leafBase : nullptr;
+						const BSTreeNode* tree = (lg->m_parent && lg->m_parent->m_parent) ? (const BSTreeNode*)lg->m_parent->m_parent : nullptr;
+						NiSourceTexture* ltex = (tree && tree->TreeModel) ? (NiSourceTexture*)tree->TreeModel->LeavesTexture : nullptr;
+						if (!leafBase || !ltex || st->fAlpha < 0.999f || st->fFadeAlpha < 0.01f) {
+							sLeafFallback++;
+							continue;
+						}
+						const NiAlphaProperty* lalpha = lg->propertyState.m_spAlphaProperty;
+						if (lalpha && (lalpha->flags & NiAlphaProperty::ALPHA_BLEND_MASK)) {
+							sLeafFallback++;
+							continue;
+						}
+						UINT diffSlot = 0u;
+						if (!RegisterSourceTexture(ltex, diffSlot)) { sLeafFallback++; continue; }
+						UInt32 tblOff = 0u, tblCnt = 0u;
+						if (!UploadLeafTable(leafExt, leafBase, tblOff, tblCnt)) { sLeafFallback++; continue; }
+						const NiGeometryBufferData* lbd = lg->geomData->m_pkBuffData;
+						CachedLeafMesh lm;
+						auto lmit = sLeafMeshCache.find(lbd);
+						if (lmit != sLeafMeshCache.end() && lmit->second.bd == lbd && lmit->second.vertCount == lbd->VertCount) {
+							lm = lmit->second;
+						} else {
+							if (!UploadLeafMesh(leafExt, lbd, lm)) { sLeafFallback++; continue; }
+							sLeafMeshCache[lbd] = lm;
+						}
+						const NiTransform& xf = lg->m_worldTransform;
+						const float sc = xf.scale;
+						const auto& mr = xf.rot.data;
+						GpuLeafInstance li = {};
+						li.row0[0] = mr[0][0] * sc; li.row0[1] = mr[0][1] * sc; li.row0[2] = mr[0][2] * sc;
+						li.row0[3] = (float)((double)xf.pos.x - sCamOrigin[0]);
+						li.row1[0] = mr[1][0] * sc; li.row1[1] = mr[1][1] * sc; li.row1[2] = mr[1][2] * sc;
+						li.row1[3] = (float)((double)xf.pos.y - sCamOrigin[1]);
+						li.row2[0] = mr[2][0] * sc; li.row2[1] = mr[2][1] * sc; li.row2[2] = mr[2][2] * sc;
+						li.row2[3] = (float)((double)xf.pos.z - sCamOrigin[2]);
+						auto toModel = [&](const float w[3], float out[3]) {
+							const float tx = mr[0][0] * w[0] + mr[1][0] * w[1] + mr[2][0] * w[2];
+							const float ty = mr[0][1] * w[0] + mr[1][1] * w[1] + mr[2][1] * w[2];
+							const float tz = mr[0][2] * w[0] + mr[1][2] * w[1] + mr[2][2] * w[2];
+							const float len = sqrtf(tx * tx + ty * ty + tz * tz);
+							if (len > 1.0e-6f) { out[0] = tx / len; out[1] = ty / len; out[2] = tz / len; }
+							else { out[0] = w[0]; out[1] = w[1]; out[2] = w[2]; }
+						};
+						toModel(camRightW, li.camRightModel);
+						toModel(camUpW, li.camUpModel);
+						toModel(sunDirW, li.sunDirModel);
+						const bool lAlphaTest = lalpha && (lalpha->flags & NiAlphaProperty::TEST_ENABLE_MASK) != 0u;
+						li.camRightModel[3] = lAlphaTest ? ((float)lalpha->alphaTestRef / 255.0f) : 0.35f;
+						li.camUpModel[3] = std::clamp(st->fFadeAlpha, 0.0f, 1.0f);
+						li.sunDirModel[3] = 0.0f;
+						UInt32 lFlags = (lAlphaTest ? 4u : 0u) | (isExterior ? 8u : 0u);
+						li.geom[0] = lm.firstIndex;
+						li.geom[1] = lm.indexCount;
+						li.geom[2] = lm.vertexOffset;
+						li.geom[3] = lFlags;
+						li.tex[0] = diffSlot;
+						li.tex[1] = tblOff;
+						li.tex[2] = tblCnt;
+						const UInt32 instIdx = (UInt32)sLeafInstances.size();
+						sLeafInstances.push_back(li);
+						DrawIndexedIndirectCmd cmd = {};
+						cmd.indexCount    = lm.indexCount;
+						cmd.instanceCount = 1u;
+						cmd.firstIndex    = lm.firstIndex;
+						cmd.vertexOffset  = (SInt32)lm.vertexOffset;
+						cmd.firstInstance = instIdx;
+						sLeafIndirectCmds.push_back(cmd);
+						sClaimedLeafPasses.Insert(pass);
+						sLeafClaimed++;
 						continue;
 					}
 					NiGeometry* g = *(NiGeometry* const*)pass;
@@ -4145,6 +4627,11 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	const float beginMs = sQpcInvMs > 0.0 ? (float)((double)(t1.QuadPart - t0.QuadPart) * sQpcInvMs) : 0.0f;
 
 	Active = !sInstances.empty();
+	sLeafActive = !sLeafInstances.empty() && sLeafReady;
+	if (sUnclaimedN > 1u) {
+		std::sort(sUnclaimed, sUnclaimed + sUnclaimedN,
+			[](const UnclaimedPassStat& a, const UnclaimedPassStat& b) { return a.count > b.count; });
+	}
 	Stats.claimed        = sClaimedCount;
 	Stats.skinnedClaimed = sSkinnedClaimed;
 	Stats.skinnedParts   = sSkinnedParts;
@@ -4157,6 +4644,10 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 	Stats.grassTufts     = sGrassTufts;
 	Stats.grassFallback  = sGrassFallback;
 	Stats.grassMs        = 0.0f;
+	Stats.leafClaimed    = sLeafClaimed;
+	Stats.leafFallback   = sLeafFallback;
+	Stats.unclaimedCount = (std::min)(sUnclaimedN, (UInt32)8u);
+	for (unsigned i = 0u; i < Stats.unclaimedCount; i++) Stats.unclaimed[i] = sUnclaimed[i];
 	Stats.beginMs        = beginMs;
 	std::memcpy(Stats.fallbackReasons, sFallbackReasons, sizeof(Stats.fallbackReasons));
 	std::memcpy(Stats.skipFl0Bits, sSkipFl0Bits, sizeof(Stats.skipFl0Bits));
@@ -4168,9 +4659,11 @@ void BeginFrame(IDirect3DDevice9* dev, void* accumulator, UInt32 first, UInt32 l
 
 void EndList() {
 	Active = false;
+	sLeafActive = false;
 	sListReady = false;
 	sPendingPayload.valid = false;
 	sClaimedPasses.Clear();
+	sClaimedLeafPasses.Clear();
 }
 
 bool HasDeferredPayload() {
@@ -4178,7 +4671,7 @@ bool HasDeferredPayload() {
 }
 
 bool ShouldRenderWorld() {
-	return Active || (sListReady && sWanted && sReady && sAssetExt != nullptr &&
+	return Active || sLeafActive || (sListReady && sWanted && sReady && sAssetExt != nullptr &&
 		TheShaderManager && TheShaderManager->GameState.isExterior && DeferredRenderer::SunRuns() &&
 		OnePassDepth::Mode == 0 && !IsMaterialDebugViewActive());
 }
@@ -4220,6 +4713,7 @@ bool ShouldSkipPass(const void* pass) {
 		}
 	}
 	if (sGrassActive && sClaimedGrassPasses.Contains(pass)) return true;
+	if (sLeafActive && sClaimedLeafPasses.Contains(pass)) return true;
 	return false;
 }
 
@@ -4234,17 +4728,20 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		if (outerBindlessFull) sBindlessHitFull = true;
 	}
 
-	const bool hasNear  = Active && !sInstances.empty();
-	const bool hasOuter = sWanted && sAssetExt && outerEnvOk && OuterRingLod::HasRenderableData();
+	const bool hasNear   = Active && !sInstances.empty();
+	const bool hasLeaves = sLeafActive && sLeafReady && !sLeafInstances.empty() && sLeafDrawPipe != nullptr;
+	const bool hasOuter  = sWanted && sAssetExt && outerEnvOk && OuterRingLod::HasRenderableData();
 	auto unclaimWorld = [&]() {
 		Active = false;
+		sLeafActive = false;
 		sClaimedPasses.Clear();
 		sClaimedAdGeom.Clear();
 		sClaimedL30Geom.Clear();
+		sClaimedLeafPasses.Clear();
 		Stats.active = false;
 	};
-	if ((!hasNear && !hasOuter) || !sReady || !CapturedNormals::InSpan || !dev) {
-		if (Active) unclaimWorld();
+	if ((!hasNear && !hasOuter && !hasLeaves) || !sReady || !CapturedNormals::InSpan || !dev) {
+		if (Active || sLeafActive) unclaimWorld();
 		return;
 	}
 
@@ -4815,6 +5312,126 @@ void RenderWorld(IDirect3DDevice9* dev) {
 		}
 	}
 
+	// Draw GPU-driven SpeedTree leaves into the exact same 4-MRT GBufferV2 + reversed-Z depth buffer
+	if (hasLeaves && d0.MultiSampleType == D3DMULTISAMPLE_NONE) {
+		static GpuTimer gdwLeafTimer("  GDW: leaf cards");
+		GpuProfileScope gdwLeafGpu(gdwLeafTimer, dev);
+		LARGE_INTEGER lf0, lf1;
+		QueryPerformanceCounter(&lf0);
+
+		const PBRShaders* pbr = TheShaderManager ? TheShaderManager->Shaders.PBR : nullptr;
+		const SkyShaders* sky = TheShaderManager ? TheShaderManager->Shaders.Sky : nullptr;
+		const SandstormEffect* sandstorm = TheShaderManager ? TheShaderManager->Effects.Sandstorm : nullptr;
+		const TAAEffect* taa = TheShaderManager ? TheShaderManager->Effects.TAA : nullptr;
+
+		GpuLeafFrame lf = {};
+		std::memcpy(lf.vpRows, frame.vpRows, sizeof(lf.vpRows));
+		lf.camWorldPos[0] = (float)sCamOrigin[0];
+		lf.camWorldPos[1] = (float)sCamOrigin[1];
+		lf.camWorldPos[2] = (float)sCamOrigin[2];
+		lf.camWorldPos[3] = LinearScene::Linear ? 1.0f : 0.0f;
+		const float gamma = (std::max)(LinearScene::Gamma, 1.0f);
+		lf.viewport[0] = (float)activeW;
+		lf.viewport[1] = (float)activeH;
+		lf.viewport[2] = gamma;
+		lf.viewport[3] = 1.0f / gamma;
+		const D3DXVECTOR4& sunAmb = TheShaderManager->ShaderConst.sunAmbient;
+		const D3DXVECTOR4& sunCol = TheShaderManager->ShaderConst.sunColor;
+		lf.ambientColor[0] = sunAmb.x; lf.ambientColor[1] = sunAmb.y; lf.ambientColor[2] = sunAmb.z;
+		float fogCols[4] = {};
+		const bool fogOn = DeferredFog::Params(fogCols);
+		const D3DXVECTOR4& fogDist = TheShaderManager->ShaderConst.fogData;
+		lf.ambientColor[3] = fogOn ? 1.0f : 0.0f;
+		lf.diffuseColor[0] = sunCol.x; lf.diffuseColor[1] = sunCol.y; lf.diffuseColor[2] = sunCol.z;
+		lf.diffuseColor[3] = 1.0f;
+		lf.fogColor[0] = fogCols[0]; lf.fogColor[1] = fogCols[1]; lf.fogColor[2] = fogCols[2];
+		lf.fogColor[3] = isExterior ? 1.0f : 0.0f;
+		lf.fogParams[0] = fogDist.x;
+		lf.fogParams[1] = 1.0f / (std::max)(fogDist.y - fogDist.x, 1.0e-3f);
+		lf.fogParams[2] = (std::max)(fogDist.w, 1.0e-4f);
+		lf.fogParams[3] = taa ? (std::clamp)(taa->WorldMipBias(), -3.0f, 0.0f) : 0.0f;
+		const D3DXVECTOR4& sd = TheShaderManager->ShaderConst.SunDir;
+		const float sl = sqrtf(sd.x * sd.x + sd.y * sd.y + sd.z * sd.z);
+		if (sl > 1.0e-6f) { lf.sunDirWorld[0] = sd.x / sl; lf.sunDirWorld[1] = sd.y / sl; lf.sunDirWorld[2] = sd.z / sl; }
+		else { lf.sunDirWorld[0] = 0.0f; lf.sunDirWorld[1] = 0.0f; lf.sunDirWorld[2] = 1.0f; }
+		lf.sunDirWorld[3] = 0.5f;
+		lf.translucency[0] = pbr ? pbr->Constants.Translucency.x : 0.0f;
+		lf.translucency[1] = pbr ? (std::max)(pbr->Constants.Translucency.y, 1.0e-4f) : 1.0f;
+		lf.translucency[2] = pbr ? pbr->Constants.Translucency.z : 0.0f;
+		lf.translucency[3] = AlphaHash::Live ? 1.0f : 0.0f;
+		lf.alphaHash[0] = AlphaHash::Constant.x; lf.alphaHash[1] = AlphaHash::Constant.y;
+		lf.alphaHash[2] = AlphaHash::Constant.z; lf.alphaHash[3] = AlphaHash::Constant.w;
+		if (sandstorm) {
+			lf.leafStorm[0] = sandstorm->Constants.LeafStorm.x;
+			lf.leafStorm[1] = sandstorm->Constants.LeafStorm.y;
+			lf.leafStorm[2] = sandstorm->Constants.LeafStorm.z;
+		} else {
+			lf.leafStorm[0] = 1.0f;
+		}
+		lf.plantWind[0][0] = PlantWind::LeafA.x; lf.plantWind[0][1] = PlantWind::LeafA.y; lf.plantWind[0][2] = PlantWind::LeafA.z; lf.plantWind[0][3] = PlantWind::LeafA.w;
+		lf.plantWind[1][0] = PlantWind::LeafB.x; lf.plantWind[1][1] = PlantWind::LeafB.y; lf.plantWind[1][2] = PlantWind::LeafB.z; lf.plantWind[1][3] = PlantWind::LeafB.w;
+		lf.plantWind[2][0] = PlantWind::LeafC.x; lf.plantWind[2][1] = PlantWind::LeafC.y; lf.plantWind[2][2] = PlantWind::LeafC.z; lf.plantWind[2][3] = PlantWind::LeafC.w;
+		if (Pointers::ShaderParams::RockParams) std::memcpy(lf.rockParams, Pointers::ShaderParams::RockParams, 16u);
+		if (Pointers::ShaderParams::RustleParams) std::memcpy(lf.rustleParams, Pointers::ShaderParams::RustleParams, 16u);
+		if (Pointers::ShaderParams::WindMatrixes) std::memcpy(lf.windMatrixes, Pointers::ShaderParams::WindMatrixes, 16u * 16u);
+		if (sky) {
+			for (int i = 0; i < 9; i++) {
+				lf.skySH[i][0] = sky->Constants.IrradianceObjects[i].x;
+				lf.skySH[i][1] = sky->Constants.IrradianceObjects[i].y;
+				lf.skySH[i][2] = sky->Constants.IrradianceObjects[i].z;
+				lf.skySH[i][3] = sky->Constants.IrradianceObjects[i].w;
+			}
+		}
+		const UINT leafCnt = (UINT)sLeafInstances.size();
+		lf.misc[0] = (float)leafCnt;
+		lf.misc[1] = (pbr && pbr->Constants.Data.w > 0.0f) ? pbr->Constants.Data.w : 1.0f;
+		lf.misc[2] = pbr ? pbr->Constants.LinearScales.z : 0.0f;
+		lf.misc[3] = (float)DebugMode;
+
+		const UInt32 leafCountData[4] = { leafCnt, 0u, 0u, 0u };
+		if (UploadBufferChunked(ext, sLeafFrameBuf, 0u, &lf, (UINT)sizeof(lf)) &&
+			UploadBufferChunked(ext, sLeafInstBuf, 0u, sLeafInstances.data(), leafCnt * (UINT)sizeof(GpuLeafInstance)) &&
+			UploadBufferChunked(ext, sLeafIndBuf, 0u, sLeafIndirectCmds.data(), leafCnt * (UINT)sizeof(DrawIndexedIndirectCmd)) &&
+			UploadBufferChunked(ext, sLeafCountBuf, 0u, leafCountData, sizeof(leafCountData))) {
+			NVR_EXT_BINDLESS_DRAW_DESC ldd = {};
+			ldd.pPipeline          = sLeafDrawPipe;
+			ldd.TargetCount        = 4u;
+			ldd.Targets[0]         = { rt0.ptr, 0, 0, FALSE };
+			ldd.Targets[1]         = { rt1,     0, 0, FALSE };
+			ldd.Targets[2]         = { rt2,     0, 0, FALSE };
+			ldd.Targets[3]         = { rt3,     0, 0, FALSE };
+			ldd.pDepthStencil      = &dsDesc;
+			ldd.ViewportX          = (INT)activeX;
+			ldd.ViewportY          = (INT)activeY;
+			ldd.ViewportWidth      = activeW;
+			ldd.ViewportHeight     = activeH;
+			ldd.Multisample        = (d0.MultiSampleType != D3DMULTISAMPLE_NONE) ? TRUE : FALSE;
+			ldd.CullMode           = NVR_EXT_CULL_NONE;
+			ldd.StorageBufferCount = 4u;
+			ldd.pStorageBuffers[0] = sLeafFrameBuf;
+			ldd.pStorageBuffers[1] = sLeafInstBuf;
+			ldd.pStorageBuffers[2] = sLeafVertBuf;
+			ldd.pStorageBuffers[3] = sLeafDataBuf;
+			ldd.pIndexBuffer       = sLeafIdxBuf;
+			ldd.pIndirectArgs      = sLeafIndBuf;
+			ldd.IndirectStride     = sizeof(DrawIndexedIndirectCmd);
+			ldd.pCountBuffer       = sLeafCountBuf;
+			ldd.CountOffset        = 0u;
+			ldd.MaxDrawCount       = leafCnt;
+			if (FAILED(sBindless->DrawBindlessIndirectCount(&ldd))) {
+				sLeafActive = false;
+				sClaimedLeafPasses.Clear();
+			}
+		} else {
+			sLeafActive = false;
+			sClaimedLeafPasses.Clear();
+		}
+		QueryPerformanceCounter(&lf1);
+		const float leafMs = sQpcInvMs > 0.0 ? (float)((double)(lf1.QuadPart - lf0.QuadPart) * sQpcInvMs) : 0.0f;
+		Stats.leafMs = leafMs;
+		sLeafMsSum += leafMs;
+	}
+
 	// Defer ZFUNC=EQUAL MaterialPayload (+ Coat) until AFTER kRenderBatches / terrain / roads / grass finish
 	// writing final world depth (prevents buried GDW objects under terrain/roads from stamping MaterialPayload through the ground).
 	if (nearPayloadQueued || outerPayloadQueued) {
@@ -5219,7 +5836,7 @@ namespace {
 
 				const BSShaderProperty* shade = (const BSShaderProperty*)g->propertyState.m_spShadeProperty;
 				const UInt32 shadeVt = shade ? *(const UInt32*)shade : 0u;
-				if (shadeVt != kVtblPPLighting && shadeVt != 0x010B9910u) {
+				if (!GpuWorldEligibility::IsClaimableShadowProp(shadeVt)) {
 					sShadowKeepScratch.push_back(g);
 					fallbackStat++;
 					continue;
@@ -5872,7 +6489,7 @@ void RenderReflCubePass(
 
 			const BSShaderProperty* shade = preShade;
 			const UInt32 shadeVt = shade ? *(const UInt32*)shade : 0u;
-			if (shadeVt != kVtblPPLighting && shadeVt != 0x010B9910u) {
+			if (!GpuWorldEligibility::IsClaimableShadowProp(shadeVt)) {
 				pushFallback(fbNoPpl);
 				continue;
 			}
@@ -6899,26 +7516,40 @@ void OnFrameEnd() {
 			const double avgShadowMs = sShadowMsSum / (double)logFrames;
 			const double avgCubeMs   = sCubeMsSum / (double)logFrames;
 			const double avgGrassMs  = sGrassMsSum / (double)logFrames;
+			const double avgLeafMs   = sLeafMsSum / (double)logFrames;
 			sBeginMsSum  = 0.0;
 			sRenderMsSum = 0.0;
 			sShadowMsSum = 0.0;
 			sCubeMsSum   = 0.0;
 			sGrassMsSum  = 0.0;
+			sLeafMsSum   = 0.0;
 			logFrames = 0;
 			char fbBuf[256], flBuf[256];
 			FormatFallbackReasons(Stats.fallbackReasons, fbBuf, sizeof(fbBuf));
 			FormatFlagBits(Stats.skipFl0Bits, Stats.skipFl1Bits, flBuf, sizeof(flBuf));
-			Logger::Log("GPU DRIVEN WORLD: claimed=%u skinned=%u(%u) (p1Back=%u p1Two=%u p2Back=%u p2Two=%u, frustum=%u hiz=%u), grass=%u(t=%u fb=%u %.2fms), meshes=%u, texSlots=%u, texReg=%u hit=%u, begin=%.2fms render=%.2fms, shadow=%u(skin=%u fb=%u c=%u %.2fms), cube=%u(skin=%u fb=%u f=%u %.2fms), fallback=%u [%s matSub(rmaos=%u cloth=%u tree=%u plant=%u pb=%u dbg=%u)]%s",
+			Logger::Log("GPU DRIVEN WORLD: claimed=%u skinned=%u(%u) (p1Back=%u p1Two=%u p2Back=%u p2Two=%u, frustum=%u hiz=%u), grass=%u(t=%u fb=%u %.2fms), leaves=%u(fb=%u %.2fms), meshes=%u, texSlots=%u, texReg=%u hit=%u, begin=%.2fms render=%.2fms, shadow=%u(skin=%u fb=%u c=%u %.2fms), cube=%u(skin=%u fb=%u f=%u %.2fms), fallback=%u [%s matSub(rmaos=%u cloth=%u tree=%u plant=%u pb=%u dbg=%u)]%s",
 				Stats.claimed, Stats.skinnedClaimed, Stats.skinnedParts,
 				Stats.pass1Back, Stats.pass1TwoSided, Stats.pass2Back, Stats.pass2TwoSided,
 				Stats.frustumCulled, Stats.hizOccluded,
 				Stats.grassClaimed, Stats.grassTufts, Stats.grassFallback, avgGrassMs,
+				Stats.leafClaimed, Stats.leafFallback, avgLeafMs,
 				Stats.cachedMeshes, Stats.textureSlots,
 				Stats.texRegCalls, Stats.texCacheHits, avgBeginMs, avgRenderMs,
 				Stats.shadowClaimed, Stats.shadowSkinned, Stats.shadowFallback, Stats.shadowCascades, avgShadowMs,
 				Stats.cubeClaimed, Stats.cubeSkinned, Stats.cubeFallback, Stats.cubeFaces, avgCubeMs,
 				Stats.fallbackPasses, fbBuf,
 				sSkipMatSub[1], sSkipMatSub[2], sSkipMatSub[3], sSkipMatSub[4], sSkipMatSub[5], sSkipMatSub[6], flBuf);
+			if (Stats.unclaimedCount > 0u) {
+				char ucBuf[512] = {};
+				int upos = 0;
+				for (unsigned i = 0u; i < Stats.unclaimedCount && upos < (int)sizeof(ucBuf) - 80; i++) {
+					const auto& u = Stats.unclaimed[i];
+					const char* pn = Pointers::Functions::GetPassDescription(u.passId);
+					upos += sprintf_s(ucBuf + upos, sizeof(ucBuf) - (size_t)upos, "%s0x%X(%s):%u[p=%08X s=%08X %s]",
+						i ? " | " : "", (unsigned)u.passId, pn ? pn : "?", u.count, u.propVt, u.shaderVt, u.sampleName);
+				}
+				Logger::Log("GPU DRIVEN WORLD unclaimed: %s", ucBuf);
+			}
 		}
 	}
 }
@@ -7039,6 +7670,21 @@ void ReleaseResources() {
 	DxvkCompute::Drop(sGrassVisBuf);
 	DxvkCompute::Drop(sGrassIndBuf);
 	DxvkCompute::Drop(sGrassCountBuf);
+	DxvkCompute::Drop(sLeafDrawPipe);
+	DxvkCompute::Drop(sLeafCountBuf);
+	DxvkCompute::Drop(sLeafIndBuf);
+	DxvkCompute::Drop(sLeafDataBuf);
+	DxvkCompute::Drop(sLeafIdxBuf);
+	DxvkCompute::Drop(sLeafVertBuf);
+	DxvkCompute::Drop(sLeafInstBuf);
+	DxvkCompute::Drop(sLeafFrameBuf);
+	sLeafMeshCache.clear();
+	sLeafTableCache.clear();
+	sLeafVertCursor = 0u;
+	sLeafIdxCursor = 0u;
+	sLeafDataCursor = 0u;
+	sLeafReady = false;
+	sLeafActive = false;
 	DxvkCompute::Drop(sDrawOpaquePipe);
 	DxvkCompute::Drop(sDrawPipe);
 	DxvkCompute::Drop(sOuterDrawOpaquePipe);
